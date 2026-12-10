@@ -1331,6 +1331,25 @@ static void test_addChain() {
     }
 }
 
+static void test_replaceWithReaction_failureLeavesDocument() {
+    std::printf("--- Test: replaceWithReaction failure leaves the document unchanged ---\n");
+    DocumentState doc("");
+    doc.addAtom(QStringLiteral("N"), 0.0, 0.0);
+    doc.clearHistory();
+    const int atomsBefore = doc.molecule().atomIds().size();
+
+    CHECK(!doc.replaceWithReaction(QStringLiteral("not a reaction")), "replaceWithReaction rejects unparseable text");
+    CHECK(doc.molecule().atomIds().size() == atomsBefore, "failed replaceWithReaction keeps the existing atoms");
+    CHECK(doc.molecule().rxnArrowIds().isEmpty(), "failed replaceWithReaction adds no arrow");
+    CHECK(!doc.canUndo(), "failed replaceWithReaction pushes no history entry");
+
+    CHECK(doc.replaceWithReaction(QStringLiteral("CCO>>CC=O")), "replaceWithReaction accepts a valid reaction");
+    CHECK(doc.molecule().rxnArrowIds().size() == 1, "valid replaceWithReaction adds the arrow");
+    doc.undo();
+    CHECK(doc.molecule().atomIds().size() == atomsBefore, "undo restores the pre-replace atoms");
+    CHECK(doc.molecule().rxnArrowIds().isEmpty(), "undo removes the arrow");
+}
+
 static void test_importReaction() {
     std::printf("--- Test: importReaction ---\n");
     DocumentState doc("");
@@ -4722,6 +4741,57 @@ static void test_historyStaysConsistentAcrossDeleteAndRedo() {
     }
 }
 
+static void test_deleteSelectionWithNothingSelectedIsNoOp() {
+    std::printf("--- Test: deleteSelectionEntities with nothing selected pushes no history step ---\n");
+    DocumentState doc;
+    AtomId a = doc.addAtom(QStringLiteral("C"), 0, 0);
+    AtomId b = doc.addAtom(QStringLiteral("C"), 1.5, 0);
+    doc.addBond(a, b, 1);
+    doc.undo();
+    CHECK(doc.canRedo(), "setup: a redo step exists");
+    doc.markClean();
+    doc.clearSelection();
+    const quint64 revBefore = doc.editRevision();
+    doc.deleteSelectionEntities();
+    CHECK(doc.canRedo(), "empty-selection delete keeps the redo stack");
+    CHECK(!doc.isDirty(), "empty-selection delete does not mark the document dirty");
+    CHECK(doc.editRevision() == revBefore, "empty-selection delete does not bump the edit revision");
+    int undoSteps = 0;
+    while (doc.canUndo()) { doc.undo(); ++undoSteps; }
+    CHECK(undoSteps == 2, "empty-selection delete added no undo step (2 steps: add, add)");
+    // stale ids only
+    DocumentState doc2;
+    AtomId c = doc2.addAtom(QStringLiteral("C"), 0, 0);
+    doc2.markClean();
+    doc2.selection().bonds.insert(9999);
+    doc2.deleteSelectionEntities();
+    CHECK(!doc2.isDirty() && doc2.molecule().atomCount() == 1 && c >= 0,
+          "a selection holding only a stale bond id is a no-op");
+    CHECK(doc2.selection().isEmpty(), "the stale selection is cleared");
+}
+
+static void test_biopolymerImportReachesDocumentAtoms() {
+    std::printf("--- Test: a biopolymer import puts atoms into the document and undo/redo restore them ---\n");
+    DocumentState doc;
+    doc.addAtom(QStringLiteral("N"), 0, 0);
+    doc.markClean();
+    CHECK(doc.importBiopolymerReplace(QStringLiteral("AC"), QStringLiteral("sequence")),
+          "importBiopolymerReplace succeeds");
+    const int importedAtoms = doc.molecule().atomCount();
+    CHECK(importedAtoms > 1, "the imported chain's atoms are in the document molecule");
+    CHECK(doc.biopolymerState().hasBiopolymerData(), "biopolymer state is populated");
+    doc.undo();
+    CHECK(doc.molecule().atomCount() == 1 && !doc.biopolymerState().hasBiopolymerData(),
+          "undo restores the one-atom document and clears biopolymer state");
+    doc.redo();
+    CHECK(doc.molecule().atomCount() == importedAtoms && doc.biopolymerState().hasBiopolymerData(),
+          "redo restores the imported atoms and biopolymer state");
+    DocumentState fresh;
+    CHECK(fresh.importBiopolymerAsNew(QStringLiteral("AC"), QStringLiteral("sequence")) &&
+              fresh.molecule().atomCount() > 0,
+          "importBiopolymerAsNew leaves atoms in the document molecule");
+}
+
 static void test_redoOfTemplateInsertKeepsIdsOnTheSameAtoms() {
     std::printf("--- Test: redoing a structure insert hands each id back to the atom that had it ---\n");
     // A two-atom O-C molfile: O is source atom 0, C is source atom 1.
@@ -4968,6 +5038,8 @@ static void test_round2BugSweepRegressions() {
 }
 
 int main() {
+    test_biopolymerImportReachesDocumentAtoms();
+    test_deleteSelectionWithNothingSelectedIsNoOp();
     test_redoOfTemplateInsertKeepsIdsOnTheSameAtoms();
     test_historyStaysConsistentAcrossDeleteAndRedo();
     test_applyDrawingStyleWithRescaleRejectsNonPositiveBondLength();
@@ -4997,6 +5069,7 @@ int main() {
     test_addRing();
     test_addChain();
     test_importReaction();
+    test_replaceWithReaction_failureLeavesDocument();
     test_importReactionRxnPlusGapCentering();
     test_importReactionRxnPlusGapCenteringSingleAtomFloor();
     test_importReactionRecentersOnPageOrigin();

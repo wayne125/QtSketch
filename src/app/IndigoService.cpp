@@ -897,7 +897,7 @@ void IndigoService::parseRdfBatch(const QUrl &fileUrl) {
         try {
             int reader = indigoIterateRDFile(path.toUtf8().constData());
             if (reader >= 0) {
-                int item;
+                int item = 0;
                 int count = 0;
                 const int limit = 500;  // same cap the SDF batch path already uses
                 while (count < limit && (item = indigoNext(reader)) > 0) {
@@ -915,6 +915,11 @@ void IndigoService::parseRdfBatch(const QUrl &fileUrl) {
                     }
                     indigoFree(item);
                     count++;
+                }
+                // A negative handle is a read error, not the end of the file.
+                if (item < 0) {
+                    error = QString("Read error in RDF file after %1 record(s): %2")
+                                .arg(count).arg(QString::fromUtf8(indigoGetLastError()));
                 }
                 indigoFree(reader);
             } else {
@@ -947,7 +952,7 @@ void IndigoService::parseIndigoBatchFile(const QUrl &fileUrl, const QString &for
             else if (format == "cml") reader = indigoIterateCMLFile(path.toUtf8().constData());
             else if (format == "cdx") reader = indigoIterateCDXFile(path.toUtf8().constData());
             if (reader >= 0) {
-                int item;
+                int item = 0;
                 int count = 0;
                 const int limit = 500;
                 while (count < limit && (item = indigoNext(reader)) > 0) {
@@ -966,6 +971,11 @@ void IndigoService::parseIndigoBatchFile(const QUrl &fileUrl, const QString &for
                     }
                     indigoFree(item);
                     count++;
+                }
+                // A negative handle is a read error, not the end of the file.
+                if (item < 0) {
+                    error = QString("Read error in %1 file after %2 record(s): %3")
+                                .arg(format).arg(count).arg(QString::fromUtf8(indigoGetLastError()));
                 }
                 indigoFree(reader);
             } else {
@@ -1248,13 +1258,13 @@ void IndigoService::ionizeAtPh(const QString &molfile, double pH) {
     });
 }
 
-void IndigoService::calcProperties(const QString &molfile) {
+void IndigoService::calcProperties(const QString &molfile, int requestId) {
     if (molfile.isEmpty() || isReactionFormat(molfile)) {
-        emit propertiesReady(0, 0, "", 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, false, 0, 0, 0);
+        emit propertiesReady(requestId, 0, 0, "", 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, false, 0, 0, 0);
         return;
     }
     QPointer<IndigoService> self = this;
-    (void)QtConcurrent::run([self, molfile]() {
+    (void)QtConcurrent::run([self, molfile, requestId]() {
         double mw = 0, mono = 0, tpsa = 0, logp = 0, molarRefractivity = 0, pka = 0, mostAbundantMass = 0;
         QString mf;
         int atoms = 0, bonds = 0, hba = 0, hbd = 0, rotBonds = 0;
@@ -1310,23 +1320,25 @@ void IndigoService::calcProperties(const QString &molfile) {
             }
         } catch (...) {}
         indigoReleaseSessionId(sid);
-        emitOnGuiThread(self, [=](IndigoService *s) { emit s->propertiesReady(mw, mono, mf, atoms, bonds, tpsa, logp, hba, hbd, rotBonds, molarRefractivity, pka, heavyAtoms, isChiral, mostAbundantMass, fragmentCount, ringCount); });
+        emitOnGuiThread(self, [=](IndigoService *s) { emit s->propertiesReady(requestId, mw, mono, mf, atoms, bonds, tpsa, logp, hba, hbd, rotBonds, molarRefractivity, pka, heavyAtoms, isChiral, mostAbundantMass, fragmentCount, ringCount); });
     });
 }
 
-void IndigoService::calcStereoDescriptors(const QString &molfile) {
+void IndigoService::calcStereoDescriptors(const QString &molfile, int requestId) {
     if (molfile.isEmpty() || isReactionFormat(molfile)) {
-        emit stereoDescriptorsReady("{\"atoms\":{},\"bonds\":{}}");
+        emit stereoDescriptorsReady(requestId, "{\"atoms\":{},\"bonds\":{}}");
         return;
     }
     QPointer<IndigoService> self = this;
-    (void)QtConcurrent::run([self, molfile]() {
+    (void)QtConcurrent::run([self, molfile, requestId]() {
         QString result = "{\"atoms\":{},\"bonds\":{}}";
         unsigned long long sid = indigoAllocSessionId();
         indigoSetSessionId(sid);
         try {
             int mol = indigoLoadMoleculeFromString(sanitizeMolfileForAnalysis(molfile).toUtf8().constData());
             if (mol >= 0) {
+                // Indigo's CIP ranking needs Kekule bonds (aromatic bonds get no duplicate atoms).
+                indigoDearomatize(mol);
                 indigoAddCIPStereoDescriptors(mol);
                 QJsonObject atomMap;
                 // R/S (and rare r/s pseudo-asymmetric) atom descriptors: these are
@@ -1390,7 +1402,7 @@ void IndigoService::calcStereoDescriptors(const QString &molfile) {
             }
         } catch (...) {}
         indigoReleaseSessionId(sid);
-        emitOnGuiThread(self, [result](IndigoService *s) { emit s->stereoDescriptorsReady(result); });
+        emitOnGuiThread(self, [result, requestId](IndigoService *s) { emit s->stereoDescriptorsReady(requestId, result); });
     });
 }
 
@@ -1439,11 +1451,11 @@ static QJsonArray parseCheckReport(const QString &rawReport) {
     return issuesArray;
 }
 
-void IndigoService::checkStructure(const QString &molfile) {
-    if (molfile.isEmpty()) { emit checkFinished("No structure to check."); emit checkIssuesReady("{\"issues\":[]}"); return; }
+void IndigoService::checkStructure(const QString &molfile, int requestId) {
+    if (molfile.isEmpty()) { emit checkFinished("No structure to check."); emit checkIssuesReady(requestId, "{\"issues\":[]}"); return; }
     bool isRxn = isReactionFormat(molfile);
     QPointer<IndigoService> self = this;
-    (void)QtConcurrent::run([self, molfile, isRxn]() {
+    (void)QtConcurrent::run([self, molfile, isRxn, requestId]() {
         QString report;
         QString structured;
         unsigned long long sid = indigoAllocSessionId();
@@ -1526,9 +1538,9 @@ void IndigoService::checkStructure(const QString &molfile) {
             report = QStringLiteral("Unknown exception during structure check.");
         }
         indigoReleaseSessionId(sid);
-        emitOnGuiThread(self, [report, structured](IndigoService *s) {
+        emitOnGuiThread(self, [report, structured, requestId](IndigoService *s) {
             emit s->checkFinished(report.isEmpty() ? "{}" : report);
-            emit s->checkIssuesReady(structured.isEmpty() ? "{\"issues\":[]}" : structured);
+            emit s->checkIssuesReady(requestId, structured.isEmpty() ? "{\"issues\":[]}" : structured);
         });
     });
 }
@@ -1721,7 +1733,7 @@ void IndigoService::loadBioHelm(const QString &text) {
     // The caller has already marked the app busy, so always answer.
     if (text.isEmpty()) { emit biopolymerLoadError("HELM loader: the input is empty."); return; }
     if (!BioInputGuards::helmIsSafe(text)) {
-        emit biopolymerLoadError("HELM loader: mixtures and alternatives such as (A,G) or (A+C) are not supported.");
+        emit biopolymerLoadError("HELM loader: mixtures and alternatives such as (A,G) or (A+C) are not supported, and quoted text must be closed.");
         return;
     }
     QPointer<IndigoService> self = this;
@@ -1752,6 +1764,10 @@ void IndigoService::loadBioIdt(const QString &text) {
     if (text.isEmpty()) { emit biopolymerLoadError("IDT loader: the input is empty."); return; }
     QString badChars;
     if (!BioInputGuards::idtIsSafe(text, badChars)) {
+        if (badChars == QLatin1String("/")) {
+            emit biopolymerLoadError("IDT loader: a '/' modification marker is not closed.");
+            return;
+        }
         emit biopolymerLoadError(QString("IDT loader: Invalid symbols in the sequence: %1 (ambiguity codes are not supported)").arg(badChars));
         return;
     }

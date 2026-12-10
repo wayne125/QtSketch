@@ -5,6 +5,7 @@
 // one property the design depends on (indigoClone preserves indices).
 #include <cstdio>
 #include <cstring>
+#include <string>
 #include <algorithm>
 #include <QPointF>
 #include <QJsonDocument>
@@ -1173,6 +1174,15 @@ static void test_stereoCipAccessors() {
         CHECK(m.stereocenterGroup(9999) == 0, "invalid id: stereocenterGroup returns 0");
         CHECK(m.bondStereoDirection(9999) == 0, "invalid id: bondStereoDirection returns 0");
         CHECK(m.atomCipDescriptor(9999) == 0, "invalid id: atomCipDescriptor returns 0");
+    }
+    {
+        // Aromatic bond notation must not change the ranking: phenyl outranks cyclohexyl.
+        for (const char* smi : { "C[C@H](C1CCCCC1)c1ccccc1", "C[C@H](C1CCCCC1)C1=CC=CC=C1" }) {
+            EditableMolecule ar(QString::fromLatin1(smi));
+            const QList<AtomId> ids = ar.atomIdsInIndigoOrder();
+            CHECK(ids.size() == 14 && ar.atomCipDescriptor(ids[1]) == 5,
+                  "1-cyclohexyl-1-phenylethane centre is R for aromatic and Kekule input");
+        }
     }
 }
 
@@ -2422,11 +2432,90 @@ static void test_round3SweepRegressions() {
     }
 }
 
+// Run Indigo fold/unfold hydrogens on a molfile, as IndigoService does for the foldH/unfoldH ops.
+static QString indigoHydrogenOp(const QString& molfile, bool unfold) {
+    int h = indigoLoadMoleculeFromString(molfile.toUtf8().constData());
+    if (h < 0) return QString();
+    QString out;
+    if ((unfold ? indigoUnfoldHydrogens(h) : indigoFoldHydrogens(h)) >= 0) {
+        const char* mf = indigoMolfile(h);
+        if (mf) out = QString::fromUtf8(mf);
+    }
+    indigoFree(h);
+    return out;
+}
+
+static AtomId findAtomBySymbol(const EditableMolecule& m, const QString& sym) {
+    for (AtomId a : m.atomIdsInIndigoOrder()) if (m.atomSymbol(a) == sym) return a;
+    return -1;
+}
+
+static void test_loadFromHydrogenOpsKeepMetadata() {
+    std::printf("--- Test: loadFrom keeps AAM, roles, reacting centres and E/Z intent across unfold/fold H ---\n");
+    EditableMolecule m(QStringLiteral("ClC=CBr"));
+    CHECK(m.isValid() && m.atomCount() == 4, "setup: ClC=CBr loads");
+    const AtomId cl = findAtomBySymbol(m, "Cl");
+    const AtomId br = findAtomBySymbol(m, "Br");
+    m.setAtomAAM(br, 7);
+    m.setAtomRxnRole(cl, 1);
+    QList<AtomId> carbons;
+    for (AtomId a : m.atomIdsInIndigoOrder()) if (m.atomSymbol(a) == "C") carbons.append(a);
+    const BondId dbl = m.findBond(carbons[0], carbons[1]);
+    CHECK(dbl >= 0 && m.bondOrder(dbl) == 2, "setup: found the C=C bond");
+    m.setBondReactingCenter(dbl, 4);
+    m.setEzIntentByBondOrder({ { m.bondIdsInIndigoOrder().indexOf(dbl), 5 } });
+
+    // Checks that the metadata sits on the right atoms and bond, whatever the atom count.
+    auto verify = [&](const char* tag) {
+        const AtomId nbr = findAtomBySymbol(m, "Br");
+        const AtomId ncl = findAtomBySymbol(m, "Cl");
+        CHECK(nbr >= 0 && m.atomAAM(nbr) == 7, (std::string(tag) + ": AAM stays on Br").c_str());
+        CHECK(ncl >= 0 && m.atomRxnRole(ncl) == 1, (std::string(tag) + ": role stays on Cl").c_str());
+        QList<AtomId> cs;
+        for (AtomId a : m.atomIdsInIndigoOrder()) if (m.atomSymbol(a) == "C") cs.append(a);
+        const BondId nb = cs.size() == 2 ? m.findBond(cs[0], cs[1]) : -1;
+        CHECK(nb >= 0 && m.bondReactingCenter(nb) == 4, (std::string(tag) + ": reacting centre stays on C=C").c_str());
+        const QMap<int, int> ez = m.ezIntentByBondOrder();
+        CHECK(nb >= 0 && ez.size() == 1 && ez.constBegin().key() == m.bondIdsInIndigoOrder().indexOf(nb) &&
+              ez.constBegin().value() == 5, (std::string(tag) + ": E/Z intent stays on the C=C bond").c_str());
+    };
+
+    const QString unfolded = indigoHydrogenOp(m.toMolfile().value, true);
+    CHECK(!unfolded.isEmpty(), "Indigo unfold produced a molfile");
+    CHECK(m.loadFrom(unfolded, true, true), "loadFrom accepts the unfolded molfile");
+    CHECK(m.atomCount() > 4, "unfold added hydrogens");
+    verify("unfold");
+
+    const QString folded = indigoHydrogenOp(m.toMolfile().value, false);
+    CHECK(!folded.isEmpty(), "Indigo fold produced a molfile");
+    CHECK(m.loadFrom(folded, true, true), "loadFrom accepts the folded molfile");
+    CHECK(m.atomCount() == 4, "fold removed the hydrogens");
+    verify("fold");
+
+    // Unverifiable correspondence: nothing is carried over, nothing is guessed.
+    CHECK(m.loadFrom(QStringLiteral("ClC=CI"), true, true), "loadFrom accepts a different structure");
+    CHECK(m.atomAAM(findAtomBySymbol(m, "I")) == 0 && m.atomRxnRole(findAtomBySymbol(m, "Cl")) == -1,
+          "same atom count but different elements: AAM and roles are not restored");
+    m.setAtomAAM(findAtomBySymbol(m, "I"), 9);
+    CHECK(m.loadFrom(QStringLiteral("ClC=CC(Br)I"), true, true), "loadFrom accepts a larger heavy-atom structure");
+    CHECK(m.atomAAM(findAtomBySymbol(m, "I")) == 0, "different heavy-atom count: AAM is not restored");
+}
+
+static void test_namingMolfileOfLargeStructure() {
+    std::printf("--- Test: molfileForNaming works above the 999-atom V2000 limit ---\n");
+    EditableMolecule small(QStringLiteral("CCO"));
+    CHECK(!small.molfileForNaming().isEmpty(), "small structure still gives a naming molfile");
+    EditableMolecule big(QString(1000, QLatin1Char('C')));
+    CHECK(big.isValid() && big.atomCount() == 1000, "setup: 1000-atom chain loads");
+    CHECK(!big.molfileForNaming().isEmpty(), "a 1000-atom structure still gives a naming molfile");
+}
+
 int main() {
     unsigned long long session = indigoAllocSessionId();
     indigoSetSessionId(session);
 
     spike_idBehavior();
+    test_namingMolfileOfLargeStructure();
     test_constructionAndMolfile();
     test_toKetJson();
     test_atomBondCrud();
@@ -2477,6 +2566,7 @@ int main() {
     test_setBondStereo();
     test_ezStereoIntent();
     test_loadFromClearsEzIntent();
+    test_loadFromHydrogenOpsKeepMetadata();
     
     // Phase 3: scaleAllCoordinates tests
     test_scaleAllCoordinates();
