@@ -1013,10 +1013,10 @@ bool ProjectFile::fromJson(const QJsonObject& json,
         molecule.setEzIntentByBondOrder(ordToStereo);
     } else if (json.contains(kEzIntent)) {
         // Legacy BondId-keyed `ezIntent`: migrate unambiguously when there is a single double bond
-        // and single entry; otherwise warn instead of guessing sparse IDs onto the wrong bond.
-        // The same list held the wedges of single bonds, so only a cis or trans value counts.
-        const QList<BondId> loadedBonds = molecule.bondIdsInIndigoOrder();
+        // and a single cis or trans entry; otherwise warn instead of guessing sparse IDs onto the
+        // wrong bond. The same list holds the wedges of single bonds, which the structure has already.
         QList<int> doubleBondOrds;
+        const QList<BondId> loadedBonds = molecule.bondIdsInIndigoOrder();
         for (int i = 0; i < loadedBonds.size(); ++i) {
             if (molecule.bondOrder(loadedBonds[i]) == 2) doubleBondOrds.append(i);
         }
@@ -1032,12 +1032,9 @@ bool ProjectFile::fromJson(const QJsonObject& json,
             if (rawVal != static_cast<double>(stereo)) { badEntry = true; continue; }
             if (stereo == INDIGO_CIS || stereo == INDIGO_TRANS) cisTransValues.append(stereo);
         }
-        bool applied = false;
         if (!badEntry && doubleBondOrds.size() == 1 && cisTransValues.size() == 1) {
             molecule.setEzIntentByBondOrder({{doubleBondOrds[0], cisTransValues[0]}});
-            applied = true;
-        }
-        if (!applied && !ezIntentV1.isEmpty()) {
+        } else if (badEntry || !cisTransValues.isEmpty()) {
             qWarning() << "ProjectFile::fromJson: legacy ezIntent could not be unambiguously matched to a double bond and was ignored";
         }
     }
