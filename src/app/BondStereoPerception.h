@@ -19,6 +19,19 @@
 // duplicate-symbol link errors for sketch.exe (which links both).
 std::map<std::pair<int,int>, QChar> computeIndigoBondCIP(int mol);
 
+// Native-only Indigo bond CIP extractor (no fallback overrides). Returns false
+// if Indigo's native CIP calculator fails on any component.
+bool computeNativeIndigoBondCIP(int mol, std::map<std::pair<int, int>, QChar> &outBonds);
+
+// Pure-C++ IUPAC 2013 CIP helpers. Keys are Indigo atom indices (or
+// sorted atom-index pairs for double bonds).
+std::map<int, QChar> computeFallbackAtomCIP(int mol);
+std::map<std::pair<int,int>, QChar> computeFallbackBondCIP(int mol);
+
+// Primary IUPAC-2013 digraph CIP atom resolver (falls back to Indigo only for
+// any unresolved INDIGO_ABS stereocenter). Keys are Indigo atom indices.
+std::map<int, QChar> computeAtomCIP(int mol);
+
 // Estimated work for Indigo's CIP ranking, in comparison steps over all stereocenters and stereo
 // double bonds; counting stops at `cap`.
 long cipRankingCost(int mol, long cap);
