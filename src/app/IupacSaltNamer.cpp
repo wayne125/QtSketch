@@ -337,13 +337,34 @@ bool handleThreeComponentSalt(int mol, IupacResult &outRes) {
         return true;
     }
     auto isSimpleSaltMonoAnion = [](const QString &nm) -> bool {
-        static const QRegularExpression reFixed(
-            QStringLiteral("^(formate|acetate|benzoate|methoxide|ethoxide|propoxide|butoxide|phenoxide|methanolate|ethanolate)$"));
+        static const QRegularExpression reFixed(QStringLiteral(
+            "^(formate|acetate|acrylate|propiolate|benzoate|benzenecarboxylate|"
+            "benzenesulfonate|benzenesulfinate|methanesulfonate|ethanesulfonate|"
+            "ethenesulfonate|ethynesulfonate|methanesulfinate|ethanesulfinate|"
+            "ethenesulfinate|ethynesulfinate|methoxide|ethoxide|propoxide|butoxide|"
+            "phenoxide|methanolate|ethanolate|phenolate)$"));
         if (reFixed.match(nm).hasMatch()) return true;
-        if (!nm.endsWith(QLatin1String("anoate"))) return false;
-        const QString stem = nm.left(nm.length() - 6);
-        for (int n = 1; n <= 100; ++n) {
-            if (stem == chainRoot(n)) return true;
+        auto isChainStem = [](const QString &stem, int minN) -> bool {
+            for (int n = minN; n <= 100; ++n) {
+                if (stem == chainRoot(n)) return true;
+            }
+            return false;
+        };
+        if (nm.endsWith(QLatin1String("anoate"))) {
+            return isChainStem(nm.left(nm.length() - 6), 1);
+        }
+        if (!nm.startsWith(QLatin1String("cyclo"))) return false;
+        const QString afterCyclo = nm.mid(5);
+        static const QLatin1String kCycloSuffixes[] = {
+            QLatin1String("anecarboxylate"),
+            QLatin1String("anesulfonate"),
+            QLatin1String("anesulfinate"),
+            QLatin1String("anolate"),
+        };
+        for (const QLatin1String suf : kCycloSuffixes) {
+            if (afterCyclo.endsWith(suf)) {
+                return isChainStem(afterCyclo.left(afterCyclo.length() - suf.size()), 3);
+            }
         }
         return false;
     };

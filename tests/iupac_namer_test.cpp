@@ -22100,6 +22100,47 @@ int main() {
                     }
                 }
             }
+            // F22 PR #30 review 6482934551 regression (F22_01)
+            {
+                // F22_01: Simple unsubstituted ring carboxylates/sulfonates/olates use di-, while substituted or locanted anions keep bis(...).
+                {
+                    auto runSmi = [](const char *s) -> IupacResult {
+                        int m = indigoLoadMoleculeFromString(s);
+                        if (m <= 0) return IupacResult{};
+                        IupacResult r = IupacNamer::generateName(m);
+                        indigoFree(m);
+                        return r;
+                    };
+                    const IupacResult rCyCooh = runSmi("[Ca+2].OC(=O)C1CCCCC1.OC(=O)C1CCCCC1");
+                    const IupacResult rPhCooh = runSmi("[Ca+2].OC(=O)c1ccccc1.OC(=O)c1ccccc1");
+                    const IupacResult rMsOh = runSmi("[Ca+2].OS(=O)(=O)C.OS(=O)(=O)C");
+                    const IupacResult rCySo3h = runSmi("[Ca+2].OS(=O)(=O)C1CCCCC1.OS(=O)(=O)C1CCCCC1");
+                    const IupacResult rCyOh = runSmi("[Ca+2].OC1CCCCC1.OC1CCCCC1");
+                    const IupacResult rClMs = runSmi("[Ca+2].OS(=O)(=O)CCl.OS(=O)(=O)CCl");
+                    const IupacResult rSubCy = runSmi("[Ca+2].OC(=O)C1CCC(C)CC1.OC(=O)C1CCC(C)CC1");
+                    const IupacResult rPyr = runSmi("[Ca+2].OC(=O)c1cccnc1.OC(=O)c1cccnc1");
+                    if (rCyCooh.success && rCyCooh.name == QStringLiteral("calcium dicyclohexanecarboxylate") &&
+                        rPhCooh.success && rPhCooh.name == QStringLiteral("calcium dibenzenecarboxylate") &&
+                        rMsOh.success && rMsOh.name == QStringLiteral("calcium dimethanesulfonate") &&
+                        rCySo3h.success && rCySo3h.name == QStringLiteral("calcium dicyclohexanesulfonate") &&
+                        rCyOh.success && rCyOh.name == QStringLiteral("calcium dicyclohexanolate") &&
+                        rClMs.success && rClMs.name == QStringLiteral("calcium bis(chloromethanesulfonate)") &&
+                        rSubCy.success && rSubCy.name == QStringLiteral("calcium bis(4-methylcyclohexanecarboxylate)") &&
+                        rPyr.success && rPyr.name == QStringLiteral("calcium bis(pyridine-3-carboxylate)")) {
+                        std::cout << "[PASS] F22_01_SALT_SIMPLE_RING_CARBOXYLATE_AND_SULFONATE\n"; passed++;
+                    } else {
+                        std::cout << "[FAIL] F22_01_SALT_SIMPLE_RING_CARBOXYLATE_AND_SULFONATE cy='" << rCyCooh.name.toStdString()
+                                  << "' ph='" << rPhCooh.name.toStdString()
+                                  << "' ms='" << rMsOh.name.toStdString()
+                                  << "' cyS='" << rCySo3h.name.toStdString()
+                                  << "' cyO='" << rCyOh.name.toStdString()
+                                  << "' clMs='" << rClMs.name.toStdString()
+                                  << "' subCy='" << rSubCy.name.toStdString()
+                                  << "' pyr='" << rPyr.name.toStdString() << "'\n";
+                        failed++;
+                    }
+                }
+            }
             // Warm up once, then measure delta
             const size_t leakCount = sizeof(leakSmiles) / sizeof(leakSmiles[0]);
             bool leakLoadOk = true;
