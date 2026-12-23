@@ -22031,14 +22031,33 @@ int main() {
                     }
                     if (mDex > 0) indigoFree(mDex);
 
+                    int mSulf = indigoLoadMoleculeFromString("O=C(O)c1ccc(Oc2ccc(C(=O)O)cc2S(=O)(=O)CC)c(S(=O)(=O)CC)c1");
+                    std::map<int, QString> locsSulf;
+                    IupacResult rSulf = (mSulf > 0) ? IupacNamer::generateNameWithAtomLocants(mSulf, locsSulf) : IupacResult{};
+                    if (mSulf > 0) indigoFree(mSulf);
+                    int unprimedSulf = 0, primedSulf = 0;
+                    std::set<QString> uniqueSulfLocs;
+                    for (const auto &kv : locsSulf) {
+                        uniqueSulfLocs.insert(kv.second);
+                        if (kv.second.endsWith(QLatin1Char('\''))) ++primedSulf;
+                        else ++unprimedSulf;
+                    }
+                    const bool sulfPrimingOk =
+                        rSulf.success &&
+                        rSulf.name == QStringLiteral("4,4'-oxybis(3-ethanesulfonylbenzenecarboxylic acid)") &&
+                        locsSulf.size() == 12 && unprimedSulf == 6 && primedSulf == 6 &&
+                        uniqueSulfLocs.size() == locsSulf.size();
+
                     if (rOxy.success && locsOxy.size() == 12 && unprimedOxy == 6 && primedOxy == 6 &&
-                        rDex.success && dexPrimingOk) {
+                        rDex.success && dexPrimingOk && sulfPrimingOk) {
                         std::cout << "[PASS] F21_05_SYMM_MULT_PAIR_ATOM_LOCANTS\n"; passed++;
                     } else {
                         std::cout << "[FAIL] F21_05_SYMM_MULT_PAIR_ATOM_LOCANTS oxyOk=" << rOxy.success
                                   << " oxyN=" << locsOxy.size() << " u=" << unprimedOxy << " p=" << primedOxy
                                   << " dexOk=" << rDex.success << " dexPrime=" << dexPrimingOk
-                                  << " dexN=" << locsDex.size() << "\n";
+                                  << " dexN=" << locsDex.size() << " sulfOk=" << sulfPrimingOk
+                                  << " sulfN=" << locsSulf.size() << " su=" << unprimedSulf
+                                  << " sp=" << primedSulf << " suniq=" << uniqueSulfLocs.size() << "\n";
                         failed++;
                     }
                 }

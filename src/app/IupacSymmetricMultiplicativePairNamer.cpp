@@ -262,20 +262,80 @@ IupacResult iupacTryNameSymmetricMultiplicativePair(const FusedRuntimeEnv &env, 
         for (const auto &r : allSSSRRings) allRingNodes.insert(r.begin(), r.end());
         const std::set<int> *halfSets[2] = {&half0, &half1};
         const int rootAtoms[2] = {rAtom0, rAtom1};
+        AtomLocantStrMap outLocs;
         for (int h = 0; h < 2; ++h) {
-            bool hasNonRing = false;
-            for (const auto &pl : halfLocs[h]) {
-                if (!allRingNodes.count(pl.first)) { hasNonRing = true; break; }
-            }
+            const std::set<int> &hSet = *halfSets[h];
             std::set<int> parentRingComp;
-            if (!hasNonRing) {
+            if (allRingNodes.count(rootAtoms[h])) {
                 std::vector<int> rq{rootAtoms[h]};
                 parentRingComp.insert(rootAtoms[h]);
                 for (size_t ri = 0; ri < rq.size(); ++ri) {
                     for (const auto &r : allSSSRRings) {
                         if (!r.count(rq[ri])) continue;
                         for (int rn : r) {
-                            if (halfSets[h]->count(rn) && parentRingComp.insert(rn).second) rq.push_back(rn);
+                            if (hSet.count(rn) && parentRingComp.insert(rn).second) rq.push_back(rn);
+                        }
+                    }
+                }
+            }
+            std::vector<std::set<int>> halfRings;
+            for (const auto &r : allSSSRRings) {
+                if (!r.empty() && std::all_of(r.begin(), r.end(), [&](int rn) { return hSet.count(rn) > 0; })) {
+                    halfRings.push_back(r);
+                }
+            }
+            FunctionalGroupClassification halfFgc;
+            int bestWinRank = 99;
+            for (const auto &kv : fgcSubScan.carbonGroup) {
+                if (!hSet.count(kv.first)) continue;
+                if (kv.first == rootAtoms[h] && kv.second == GroupType::AMINE) {
+                    bool hasHalfN = false;
+                    for (size_t ni = 0; ni < g.nodes[kv.first].neighbors.size(); ++ni) {
+                        const int nb = g.nodes[kv.first].neighbors[ni];
+                        if (hSet.count(nb) && g.nodes[nb].atomicNumber == 7 && g.nodes[kv.first].bondOrders[ni] == 1) {
+                            hasHalfN = true;
+                            break;
+                        }
+                    }
+                    if (!hasHalfN) continue;
+                }
+                if (kv.second == GroupType::ESTER) {
+                    const auto oxIt = fgcSubScan.esterOxygen.find(kv.first);
+                    if (oxIt == fgcSubScan.esterOxygen.end() || !hSet.count(oxIt->second)) continue;
+                    halfFgc.esterOxygen[kv.first] = oxIt->second;
+                }
+                halfFgc.carbonGroup[kv.first] = kv.second;
+                const int rk = rankToInt(kv.second);
+                if (rk < bestWinRank) {
+                    bestWinRank = rk;
+                    halfFgc.combinedWinner = kv.second;
+                }
+            }
+            int bestRingHeteroRank = 99;
+            for (int rn : parentRingComp) {
+                if (carbonSulfonicAcid.count(rn)) bestRingHeteroRank = std::min(bestRingHeteroRank, rankToInt(GroupType::SULFONIC_ACID));
+                if (carbonSulfinicAcid.count(rn)) bestRingHeteroRank = std::min(bestRingHeteroRank, rankToInt(GroupType::SULFINIC_ACID));
+                if (carbonPhosphonicAcid.count(rn)) bestRingHeteroRank = std::min(bestRingHeteroRank, rankToInt(GroupType::PHOSPHONIC_ACID));
+                if (carbonSulfonamide.count(rn)) bestRingHeteroRank = std::min(bestRingHeteroRank, rankToInt(GroupType::SULFONAMIDE));
+                if (carbonSulfinamide.count(rn)) bestRingHeteroRank = std::min(bestRingHeteroRank, rankToInt(GroupType::SULFINAMIDE));
+            }
+            const bool isChainParent =
+                parentRingComp.empty() ||
+                (bestRingHeteroRank > bestWinRank &&
+                 selectSeniorParent(g, parentRingComp, halfRings, halfFgc).kind == SeniorParentKind::CHAIN_PARENT);
+            std::set<int> chainParentComp;
+            if (isChainParent && halfFgc.combinedWinner != GroupType::NONE) {
+                std::vector<int> cq;
+                for (const auto &kv : halfFgc.carbonGroup) {
+                    if (kv.second != halfFgc.combinedWinner || allRingNodes.count(kv.first)) continue;
+                    if (isExocyclicPrincipalCarbonOnRing(g, kv.first, kv.second, parentRingComp)) continue;
+                    if (chainParentComp.insert(kv.first).second) cq.push_back(kv.first);
+                }
+                for (size_t ci = 0; ci < cq.size(); ++ci) {
+                    for (int nb : g.nodes[cq[ci]].neighbors) {
+                        if (hSet.count(nb) && !allRingNodes.count(nb) && g.nodes[nb].atomicNumber == 6 &&
+                            chainParentComp.insert(nb).second) {
+                            cq.push_back(nb);
                         }
                     }
                 }
@@ -283,12 +343,16 @@ IupacResult iupacTryNameSymmetricMultiplicativePair(const FusedRuntimeEnv &env, 
             for (const auto &pl : halfLocs[h]) {
                 const int gn = pl.first;
                 if (gn < 0 || gn >= static_cast<int>(g.nodes.size()) || g.nodes[gn].indigoIdx < 0) continue;
-                const bool isParent = hasNonRing ? !allRingNodes.count(gn) : (parentRingComp.count(gn) > 0);
+                const bool isParent = isChainParent
+                    ? (chainParentComp.empty() ? !allRingNodes.count(gn) : (chainParentComp.count(gn) > 0))
+                    : (parentRingComp.count(gn) > 0);
+                if (!isParent) continue;
                 QString finalLoc = pl.second;
-                if (h == primedHalf && isParent && !finalLoc.contains(QLatin1Char('\''))) finalLoc += QLatin1Char('\'');
-                multTrial.trialMap[g.nodes[gn].indigoIdx] = finalLoc;
+                if (h == primedHalf && !finalLoc.contains(QLatin1Char('\''))) finalLoc += QLatin1Char('\'');
+                outLocs[g.nodes[gn].indigoIdx] = finalLoc;
             }
         }
+        multTrial.trialMap = std::move(outLocs);
         multTrial.commit();
         return {true, fullName, ""};
 }
