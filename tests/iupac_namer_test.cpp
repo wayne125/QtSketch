@@ -21891,6 +21891,140 @@ int main() {
                         failed++;
                     }
                 }
+                // Sparse atom-index holes (from prior indigoRemove edits in the sketcher) across quat onium,
+                // protonated amine, isotope, N-oxide, zwitterion, and generateNameWithAtomLocants paths.
+                {
+                    bool sparseAllOk = true;
+                    for (const char *baseSmi : {
+                             "C[N+](C)(C)[C@H](C)CC",
+                             "CC[NH3+]",
+                             "CC[15NH2]",
+                             "[O-][n+]1ccccc1",
+                             "C[N+](C)(C)CC(=O)[O-]"}) {
+                        int mClean = indigoLoadMoleculeFromString(baseSmi);
+                        const QByteArray pref = QByteArray("Cl.") + QByteArray(baseSmi);
+                        int mSparse = indigoLoadMoleculeFromString(pref.constData());
+                        if (mSparse > 0) {
+                            int a0 = indigoGetAtom(mSparse, 0);
+                            if (a0 > 0) { indigoRemove(a0); indigoFree(a0); }
+                        }
+                        const IupacResult rClean = (mClean > 0) ? IupacNamer::generateName(mClean) : IupacResult{};
+                        const IupacResult rSparse = (mSparse > 0) ? IupacNamer::generateName(mSparse) : IupacResult{};
+                        if (mClean > 0) indigoFree(mClean);
+                        if (mSparse > 0) indigoFree(mSparse);
+                        if (!rClean.success || !rSparse.success || rClean.name != rSparse.name || rClean.name.isEmpty()) {
+                            std::cout << "[FAIL] SPARSE_INDEX_ENTRY_COMPACTION smi=" << baseSmi
+                                      << " clean='" << rClean.name.toStdString()
+                                      << "' sparse='" << rSparse.name.toStdString()
+                                      << "' err='" << rSparse.error.toStdString() << "'\n";
+                            sparseAllOk = false;
+                        }
+                    }
+                    int mLocSparse = indigoLoadMoleculeFromString("Cl.Fc1ccc(-c2ccc3ccccc3c2)cc1");
+                    int fCarbonSparseIdx = -1;
+                    if (mLocSparse > 0) {
+                        int a0 = indigoGetAtom(mLocSparse, 0);
+                        if (a0 > 0) { indigoRemove(a0); indigoFree(a0); }
+                        int aIt = indigoIterateAtoms(mLocSparse);
+                        for (int a = indigoNext(aIt); a > 0; a = indigoNext(aIt)) {
+                            if (indigoAtomicNumber(a) == 9) {
+                                int nIt = indigoIterateNeighbors(a);
+                                int nb = (nIt >= 0) ? indigoNext(nIt) : 0;
+                                if (nb > 0) { fCarbonSparseIdx = indigoIndex(nb); indigoFree(nb); }
+                                if (nIt >= 0) indigoFree(nIt);
+                            }
+                            indigoFree(a);
+                        }
+                        if (aIt >= 0) indigoFree(aIt);
+                    }
+                    std::map<int, QString> sparseLocs;
+                    const IupacResult rLoc = (mLocSparse > 0)
+                                                 ? IupacNamer::generateNameWithAtomLocants(mLocSparse, sparseLocs)
+                                                 : IupacResult{};
+                    if (mLocSparse > 0) indigoFree(mLocSparse);
+                    if (!rLoc.success || rLoc.name != QStringLiteral("2-(4-fluorophenyl)naphthalene") ||
+                        sparseLocs.size() != 16 || sparseLocs.count(0) != 0 ||
+                        fCarbonSparseIdx < 1 || !sparseLocs.count(fCarbonSparseIdx) ||
+                        sparseLocs.at(fCarbonSparseIdx) != QStringLiteral("4")) {
+                        std::cout << "[FAIL] SPARSE_INDEX_LOCANT_REMAP size=" << sparseLocs.size()
+                                  << " has0=" << sparseLocs.count(0)
+                                  << " fIdx=" << fCarbonSparseIdx << "\n";
+                        sparseAllOk = false;
+                    }
+                    if (sparseAllOk) {
+                        std::cout << "[PASS] SPARSE_INDEX_ENTRY_AND_LOCANT_REMAP\n"; passed++;
+                    } else {
+                        failed++;
+                    }
+                }
+                {
+                    bool pr25FollowupOk = true;
+                    struct SmiExp { const char *label; const char *smi; const char *exp; };
+                    const SmiExp followupCases[] = {
+                        {"CHIRAL_NSUB_LINKER_AMIDE", "c1ccccc1C(=O)NCCC(=O)N[C@@H](C)CC",
+                         "N-[(1S)-1-methylpropyl]-3-benzamidopropanamide"},
+                        {"P31_QUINOXALINE_OXO_ACID", "O=C1Nc2ccccc2NC1C(=O)O",
+                         "3-oxo-1,2,3,4-tetrahydroquinoxaline-2-carboxylic acid"},
+                        {"SALT_BIS_SUBSTITUTED_ANION_1", "[Ca+2].CC(C)C(=O)O.CC(C)C(=O)O",
+                         "calcium bis(2-methylpropanoate)"},
+                        {"SALT_BIS_SUBSTITUTED_ANION_2", "[Ca+2].ClCC(=O)O.ClCC(=O)O",
+                         "calcium bis(2-chloroethanoate)"},
+                        {"SALT_DI_SIMPLE_ANION", "[Ca+2].CC(=O)O.CC(=O)O",
+                         "calcium diethanoate"},
+                        {"VON_BAEYER_MIXED_ESTER_NUMERIC_LOC_A", "CCOC(=O)C1CC23CCCC1(CCC2)CC3C(=O)OC",
+                         "9-ethyl 11-methyl tricyclo[3.3.2.2^{1,5}]dodecane-9,11-dicarboxylate"},
+                        {"VON_BAEYER_MIXED_ESTER_NUMERIC_LOC_B", "COC(=O)C1CC23CCCC1(CCC2)CC3C(=O)OCC",
+                         "9-ethyl 11-methyl tricyclo[3.3.2.2^{1,5}]dodecane-9,11-dicarboxylate"},
+                    };
+                    for (const auto &fc : followupCases) {
+                        int m = indigoLoadMoleculeFromString(fc.smi);
+                        const IupacResult r = (m > 0) ? IupacNamer::generateName(m) : IupacResult{};
+                        if (m > 0) indigoFree(m);
+                        if (!r.success || r.name != QString::fromUtf8(fc.exp)) {
+                            std::cout << "[FAIL] " << fc.label << " expected '" << fc.exp
+                                      << "' got '" << r.name.toStdString()
+                                      << "' err='" << r.error.toStdString() << "'\n";
+                            pr25FollowupOk = false;
+                        }
+                    }
+                    // Retained fused parent keeps preparation-time N-substituent ring locants.
+                    {
+                        int mRet = indigoLoadMoleculeFromString("O=C(Nc1CCCCC1)c1cccc2nc3ccccc3nc12");
+                        std::map<int, QString> retLocs;
+                        const IupacResult rRet = (mRet > 0) ? IupacNamer::generateNameWithAtomLocants(mRet, retLocs) : IupacResult{};
+                        if (mRet > 0) indigoFree(mRet);
+                        if (!rRet.success || rRet.name != QStringLiteral("N-cyclohexylphenazine-1-carboxamide") ||
+                            retLocs.size() < 20) {
+                            std::cout << "[FAIL] RETAINED_PREP_ATOM_LOCANTS name='" << rRet.name.toStdString()
+                                      << "' size=" << retLocs.size() << "\n";
+                            pr25FollowupOk = false;
+                        }
+                    }
+                    // Symmetric multiplicative pair publishes unprimed + primed parent atom locants.
+                    {
+                        int mMult = indigoLoadMoleculeFromString("OC(=O)c1ccc(Cc2ccc(C(=O)O)cc2)cc1");
+                        std::map<int, QString> multLocs;
+                        const IupacResult rMult = (mMult > 0) ? IupacNamer::generateNameWithAtomLocants(mMult, multLocs) : IupacResult{};
+                        if (mMult > 0) indigoFree(mMult);
+                        bool hasUnprimed4 = false, hasPrimed4 = false;
+                        for (const auto &kv : multLocs) {
+                            if (kv.second == QStringLiteral("4")) hasUnprimed4 = true;
+                            if (kv.second == QStringLiteral("4'")) hasPrimed4 = true;
+                        }
+                        if (!rMult.success || rMult.name != QStringLiteral("4,4'-methylenebis(benzenecarboxylic acid)") ||
+                            multLocs.size() < 12 || !hasUnprimed4 || !hasPrimed4) {
+                            std::cout << "[FAIL] MULT_PAIR_ATOM_LOCANTS name='" << rMult.name.toStdString()
+                                      << "' size=" << multLocs.size()
+                                      << " has4=" << hasUnprimed4 << " has4p=" << hasPrimed4 << "\n";
+                            pr25FollowupOk = false;
+                        }
+                    }
+                    if (pr25FollowupOk) {
+                        std::cout << "[PASS] PR25_FOLLOWUP_REVIEW_FIXES\n"; passed++;
+                    } else {
+                        failed++;
+                    }
+                }
             }
             // Warm up once, then measure delta
             const size_t leakCount = sizeof(leakSmiles) / sizeof(leakSmiles[0]);
