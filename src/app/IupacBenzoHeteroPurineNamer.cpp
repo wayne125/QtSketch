@@ -48,17 +48,25 @@ std::optional<IupacResult> iupacTryFinishPhase31AndPhase32Purine(const FusedRunt
             return {false, "", prep.unsupportedError};
         }
 
+        RingSystemNameResult effP31 = p31;
+        const std::set<int> prepPrincNodes(prep.ctx.principalRingAtoms.begin(), prep.ctx.principalRingAtoms.end());
+        if (!prepPrincNodes.empty()) {
+            RingSystemNameResult p31Ref = namePhase31BenzoFusion(g, mol, indigoToGraphIdx, ringCount, nullptr, &prepPrincNodes);
+            if (p31Ref.success) effP31 = std::move(p31Ref);
+        }
+        const std::map<int, QString> &effLocantMap = effP31.locantMap;
+
         QString fullName, errMsg;
         ensureStereo();
         const std::map<std::pair<int, int>, QChar> p31BondCIP = computeGraphBondCIP();
         std::set<int> p31HandledStereo = prep.handledStereoIds;
         std::set<std::pair<int, int>> p31HandledBonds = prep.handledBonds;
-        if (!assembleFusedParentName(p31.baseName, p31LocantMap, prep, allSystemNodes, fullName, errMsg,
+        if (!assembleFusedParentName(effP31.baseName, effLocantMap, prep, allSystemNodes, fullName, errMsg,
                                      {nullptr, nullptr, nullptr, &p31HandledStereo, &p31HandledBonds, &p31BondCIP})) {
             return {false, "", errMsg};
         }
         std::map<int, int> p31StereoLocMap;
-        for (const auto &kv : p31LocantMap) {
+        for (const auto &kv : effLocantMap) {
             bool ok = false;
             int val = kv.second.toInt(&ok);
             if (ok) p31StereoLocMap[kv.first] = val;
@@ -70,11 +78,11 @@ std::optional<IupacResult> iupacTryFinishPhase31AndPhase32Purine(const FusedRunt
                 return {false, "", "Double-bond stereodescriptors on this substituted ring system are not supported."};
             }
         }
-        if ((p31.baseName == "2-benzofuran" || p31.baseName == "2-benzothiophene" ||
-             p31.baseName == "2-benzoselenophene" || p31.baseName == "2-benzotellurophene") &&
+        if ((effP31.baseName == "2-benzofuran" || effP31.baseName == "2-benzothiophene" ||
+             effP31.baseName == "2-benzoselenophene" || effP31.baseName == "2-benzotellurophene") &&
             prep.ctx.suffixWord == "one" && fullName.endsWith("-one")) {
             QString addedHLoc;
-            for (const auto &kv : p31LocantMap) {
+            for (const auto &kv : effLocantMap) {
                 int n = kv.first;
                 if (g.nodes[n].atomicNumber != 6) continue;
                 if (std::find(prep.ctx.principalRingAtoms.begin(), prep.ctx.principalRingAtoms.end(), n) != prep.ctx.principalRingAtoms.end()) continue;
@@ -96,13 +104,13 @@ std::optional<IupacResult> iupacTryFinishPhase31AndPhase32Purine(const FusedRunt
             }
         }
         p31Scope.reset();
-        for (const auto &kv : p31LocantMap) {
+        for (const auto &kv : effLocantMap) {
             if (kv.first >= 0 && kv.first < static_cast<int>(g.nodes.size()) && g.nodes[kv.first].indigoIdx >= 0) {
                 p31Capture[g.nodes[kv.first].indigoIdx] = kv.second;
             }
         }
         iupacCommitCapturedAtomLocants(mol, p31Capture);
-        return {true, prependFusedRingStereo(p31Stereo.prefix, iupacResolveFusedEsterPrefix(prep.ctx, p31.locantMap), fullName), ""};
+        return {true, prependFusedRingStereo(p31Stereo.prefix, iupacResolveFusedEsterPrefix(prep.ctx, effLocantMap), fullName), ""};
     }
 
     if (ringCount == 2) {

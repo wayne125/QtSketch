@@ -22,7 +22,8 @@ RingSystemNameResult namePhase31BenzoFusion(
     int mol,
     const std::map<int, int> &indigoToGraphIdx,
     int ringCount,
-    const std::vector<std::set<int>> *ringSubsetOverride = nullptr);
+    const std::vector<std::set<int>> *ringSubsetOverride = nullptr,
+    const std::set<int> *principalNodesOverride = nullptr);
 
 struct TwoRingHeteroResult {
     bool matched = false;
@@ -91,6 +92,9 @@ QString iupacResolveFusedEsterPrefixInt(
 std::vector<QString> iupacBuildFusedEsterAlphaLocs(
     const FusedParentContext &ctx,
     const std::map<int, QString> &locantMap);
+std::vector<int> iupacBuildFusedEsterAlphaLocsInt(
+    const FusedParentContext &ctx,
+    const std::map<int, int> &locantOf);
 
 struct FusionChainQuery {
     const Graph &g;

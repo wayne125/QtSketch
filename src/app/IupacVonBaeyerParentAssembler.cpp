@@ -2,6 +2,29 @@
 #include "IupacVonBaeyerNamer.h"
 #include "NameAssembly.h"
 #include <algorithm>
+#include <climits>
+
+std::vector<int> iupacBuildFusedEsterAlphaLocsInt(
+    const FusedParentContext &ctx,
+    const std::map<int, int> &locantOf) {
+    struct KeyLoc { QString key; QString base; int loc; };
+    std::vector<KeyLoc> items;
+    items.reserve(ctx.esterTerms.size());
+    for (const auto &t : ctx.esterTerms) {
+        auto it = locantOf.find(t.ringAtom);
+        items.push_back({alphabetizationKey(t.alkylName).toLower(), t.alkylName,
+                         it != locantOf.end() ? it->second : INT_MAX});
+    }
+    std::sort(items.begin(), items.end(), [](const KeyLoc &a, const KeyLoc &b) {
+        if (a.key != b.key) return a.key < b.key;
+        if (a.base != b.base) return a.base < b.base;
+        return a.loc < b.loc;
+    });
+    std::vector<int> out;
+    out.reserve(items.size());
+    for (const auto &it : items) out.push_back(it.loc);
+    return out;
+}
 
 namespace iupac_core {
 
@@ -151,6 +174,7 @@ using PolyAlphaKey = std::vector<std::pair<std::pair<QString, QString>, std::vec
 struct PolyKekCand {
     std::vector<std::pair<int, int>> dbLocs;
     PolyAlphaKey alphaKey;
+    std::vector<int> esterAlphaLocs;
     QString fullName;
     std::map<int, int> locantOf;
 };
@@ -208,10 +232,11 @@ for (const Graph &candG : polyCandidateGraphs) {
         if (!estPfx.isEmpty()) {
             fullName = estPfx + " " + fullName;
         }
-        PolyKekCand pk{best.doubleBondLocants, buildAlphabeticalLocantKey(best.namedSubs), fullName, best.locantOf};
+        PolyKekCand pk{best.doubleBondLocants, buildAlphabeticalLocantKey(best.namedSubs), iupacBuildFusedEsterAlphaLocsInt(prep.ctx, best.locantOf), fullName, best.locantOf};
         auto betterPoly = [](const PolyKekCand &a, const PolyKekCand &b) {
             if (a.dbLocs != b.dbLocs) return lessDoubleBondLocants(a.dbLocs, b.dbLocs);
             if (a.alphaKey != b.alphaKey) return a.alphaKey < b.alphaKey;
+            if (a.esterAlphaLocs != b.esterAlphaLocs) return a.esterAlphaLocs < b.esterAlphaLocs;
             return a.fullName < b.fullName;
         };
         if (!bestPolyCand || betterPoly(pk, *bestPolyCand)) {
@@ -346,6 +371,7 @@ using BicycAlphaKey = std::vector<std::pair<std::pair<QString, QString>, std::ve
 struct BicycKekCand {
     std::vector<std::pair<int, int>> dbLocs;
     BicycAlphaKey alphaKey;
+    std::vector<int> esterAlphaLocs;
     QString fullName;
     std::map<int, int> locantOf;
 };
@@ -403,10 +429,11 @@ for (const Graph &candG : bicycCandidateGraphs) {
         if (!estPfx.isEmpty()) {
             fullName = estPfx + " " + fullName;
         }
-        BicycKekCand bk{best.doubleBondLocants, buildAlphabeticalLocantKey(best.namedSubs), fullName, best.locantOf};
+        BicycKekCand bk{best.doubleBondLocants, buildAlphabeticalLocantKey(best.namedSubs), iupacBuildFusedEsterAlphaLocsInt(prep.ctx, best.locantOf), fullName, best.locantOf};
         auto betterBicyc = [](const BicycKekCand &a, const BicycKekCand &b) {
             if (a.dbLocs != b.dbLocs) return lessDoubleBondLocants(a.dbLocs, b.dbLocs);
             if (a.alphaKey != b.alphaKey) return a.alphaKey < b.alphaKey;
+            if (a.esterAlphaLocs != b.esterAlphaLocs) return a.esterAlphaLocs < b.esterAlphaLocs;
             return a.fullName < b.fullName;
         };
         if (!bestBicycCand || betterBicyc(bk, *bestBicycCand)) {

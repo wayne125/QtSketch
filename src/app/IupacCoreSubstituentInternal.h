@@ -56,6 +56,7 @@ struct DivalentLinkerQuery {
     const std::map<int, QChar> &stereoByGraphId;
     const std::function<void()> &ensureStereoFn;
     const std::map<std::pair<int, int>, QChar> &graphBondCIP;
+    bool *outFirstAttachLower = nullptr;
 };
 
 struct MultiEsterPrefixQuery {

@@ -12,18 +12,18 @@ static QString tokAlphaKey(const QString &tok) {
     QString s = tok;
     static const QRegularExpression reLeadLoc(QStringLiteral("^((?:\\d+[a-z]?|N'?)(?:,(?:\\d+[a-z]?|N'?))*)-"));
     const auto lm = reLeadLoc.match(s);
-    bool multiLoc = false;
+    int locCount = 1;
     if (lm.hasMatch()) {
-        multiLoc = lm.captured(1).contains(',');
+        locCount = static_cast<int>(lm.captured(1).count(QLatin1Char(','))) + 1;
         s = s.mid(lm.capturedLength());
     }
-    if (multiLoc) {
-        static const QRegularExpression reMult(QStringLiteral(
-            "^(?:tetrakis|pentakis|hexakis|heptakis|octakis|nonakis|decakis|bis|tris|"
-            "heptadeca|hexadeca|pentadeca|tetradeca|trideca|dodeca|undeca|octadeca|nonadeca|icosa|"
-            "hepta|hexa|penta|tetra|nona|octa|deca|tri|di)"));
-        const auto mm = reMult.match(s);
-        if (mm.hasMatch() && mm.capturedLength() < s.length()) s = s.mid(mm.capturedLength());
+    if (locCount >= 2) {
+        const QString simp = multiPrefix(locCount);
+        const QString comp = (locCount == 2) ? QStringLiteral("bis") : (locCount == 3) ? QStringLiteral("tris") : (simp.isEmpty() ? QString() : (simp + QStringLiteral("kis")));
+        const bool compEnc = comp.length() < s.length() &&
+                             (s[comp.length()] == QLatin1Char('(') || s[comp.length()] == QLatin1Char('[') || s[comp.length()] == QLatin1Char('{'));
+        if (!comp.isEmpty() && s.startsWith(comp) && compEnc) s = s.mid(comp.length());
+        else if (!simp.isEmpty() && s.startsWith(simp) && simp.length() < s.length()) s = s.mid(simp.length());
     }
     return cleanAlphaKey(s);
 }

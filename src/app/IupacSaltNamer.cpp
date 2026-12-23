@@ -1,5 +1,6 @@
 #include "IupacOniumSaltNamer.h"
 #include "IupacChargedNamer.h"
+#include "NameAssembly.h"
 #include "indigo.h"
 #include <QRegularExpression>
 
@@ -335,7 +336,24 @@ bool handleThreeComponentSalt(int mol, IupacResult &outRes) {
         outRes = {false, QString(), QStringLiteral("Unrecognized metal in salt.")};
         return true;
     }
-    outRes = {true, metalName + (usedIonicAnion ? QStringLiteral(" ") : QStringLiteral(" di")) + anionName, QString()};
+    auto isSimpleSaltMonoAnion = [](const QString &nm) -> bool {
+        static const QRegularExpression reFixed(
+            QStringLiteral("^(formate|acetate|benzoate|methoxide|ethoxide|propoxide|butoxide|phenoxide|methanolate|ethanolate)$"));
+        if (reFixed.match(nm).hasMatch()) return true;
+        if (!nm.endsWith(QLatin1String("anoate"))) return false;
+        const QString stem = nm.left(nm.length() - 6);
+        for (int n = 1; n <= 100; ++n) {
+            if (stem == chainRoot(n)) return true;
+        }
+        return false;
+    };
+    QString anionWord = anionName;
+    if (!usedIonicAnion) {
+        anionWord = isSimpleSaltMonoAnion(anionName)
+                        ? (QStringLiteral("di") + anionName)
+                        : (QStringLiteral("bis") + (isEntirelyBracketEnclosed(anionName) ? anionName : wrapWithNextEnclosingMark(anionName)));
+    }
+    outRes = {true, metalName + QLatin1Char(' ') + anionWord, QString()};
     return true;
 }
 

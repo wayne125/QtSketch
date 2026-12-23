@@ -75,6 +75,11 @@ auto bestIt = std::min_element(cands.begin(), cands.end(),
             auto bFullKey = buildAlphabeticalLocantKey(b.namedSubs);
             if (aFullKey != bFullKey) return aFullKey < bFullKey;
         }
+        if (prep && !prep->ctx.esterTerms.empty()) {
+            const auto aEst = iupacBuildFusedEsterAlphaLocsInt(prep->ctx, a.locantOf);
+            const auto bEst = iupacBuildFusedEsterAlphaLocsInt(prep->ctx, b.locantOf);
+            if (aEst != bEst) return aEst < bEst;
+        }
         return false;
     });
 

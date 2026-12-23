@@ -61,13 +61,14 @@ RingSystemNameResult namePhase31BenzoFusionImpl(const BenzoFusionQuery &q) {
             int nei = g.nodes[n].neighbors[k];
             if (st.allSystemNodes.count(nei)) continue;
             substituentBearingNodes.insert(n);
-            if (g.nodes[n].atomicNumber == 6 && g.nodes[n].bondOrders[k] == 2 &&
+            if (!q.principalNodesOverride && g.nodes[n].atomicNumber == 6 && g.nodes[n].bondOrders[k] == 2 &&
                 (g.nodes[nei].atomicNumber == 8 || g.nodes[nei].atomicNumber == 16) &&
                 g.nodes[nei].neighbors.size() == 1) {
                 p31PrincipalNodes.insert(n);
             }
         }
     }
+    if (q.principalNodesOverride) p31PrincipalNodes = *q.principalNodesOverride;
     PeripheralNumberingOptions basePnOpts;
     basePnOpts.substituentBearingNodes = substituentBearingNodes;
     basePnOpts.principalGroupBearingNodes = p31PrincipalNodes;

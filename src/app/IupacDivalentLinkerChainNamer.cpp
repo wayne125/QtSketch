@@ -141,7 +141,9 @@ QString iupacNameDivalentLinkerCaseD(const DivalentLinkerQuery &q)
                 std::vector<int> rev = bPath; std::reverse(rev.begin(), rev.end());
                 auto rRev = evalDir(rev);
                 if (!rFwd.second.isEmpty() && !rRev.second.isEmpty()) {
-                    return (rRev.first < rFwd.first) ? rRev.second : rFwd.second;
+                    const bool useRev = (rRev.first < rFwd.first);
+                    if (q.outFirstAttachLower) *q.outFirstAttachLower = !useRev;
+                    return useRev ? rRev.second : rFwd.second;
                 }
             }
         }
@@ -365,6 +367,14 @@ QString iupacNameDivalentLinkerCaseD(const DivalentLinkerQuery &q)
         if (a.subLocs != b.subLocs) return a.subLocs < b.subLocs;
         return a.formatted < b.formatted;
     });
+    if (q.outFirstAttachLower) {
+        int p0 = -1, p1 = -1;
+        for (int ci = 0; ci < static_cast<int>(bestIt->chain.size()); ++ci) {
+            if (bestIt->chain[ci] == e0 && p0 < 0) p0 = ci;
+            if (bestIt->chain[ci] == e1 && p1 < 0) p1 = ci;
+        }
+        *q.outFirstAttachLower = (p0 <= p1);
+    }
     return bestIt->formatted;
 }
 

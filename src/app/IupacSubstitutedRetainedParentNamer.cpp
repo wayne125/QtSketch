@@ -101,19 +101,26 @@ if (fgc.hasEarlyResult) return std::nullopt;
 if (iupacHasAcyclicChainSeniorGroup(env, allSystemNodes, fgc)) {
     ParentChoice pChoice = selectSeniorParent(g, allSystemNodes, allSSSRRings, fgc);
     if (pChoice.kind == SeniorParentKind::CHAIN_PARENT) {
+        AtomLocantTrialGuard chainTrial(mol);
         QString hardErr;
         QString chainName = iupacTryChainParentWithRingAndNSub(env, allSystemNodes, fgc, &hardErr);
         if (!hardErr.isEmpty()) {
             return IupacResult{false, "", hardErr};
         }
         if (!chainName.isEmpty()) {
+            chainTrial.commit();
             return IupacResult{true, chainName, "", NamingStatus::SystematicIupacName};
         }
         return std::nullopt;
     }
 }
 
-PreparedFusedContext prep = iupacPrepareFusedParentContext(env, allSystemNodes, fgc);
+AtomLocantStrMap prepCapture;
+PreparedFusedContext prep;
+{
+    ScopedAtomLocantCapture prepScope(&prepCapture, mol);
+    prep = iupacPrepareFusedParentContext(env, allSystemNodes, fgc);
+}
 if (!prep.supported) return std::nullopt;
 
 struct RetainedScore {
@@ -134,7 +141,7 @@ const std::map<std::pair<int, int>, QChar> subBondCIP = computeGraphBondCIP();
 for (const auto &cand : symCands) {
     if (!buildGraphLocantMap(cand, seedLocMap)) continue;
     QString fullName, errMsg;
-    AtomLocantStrMap candCapture;
+    AtomLocantStrMap candCapture = prepCapture;
     ScopedAtomLocantCapture candScope(&candCapture, mol);
     std::vector<QString> pLocs, allSubLocs, alphaSubLocs;
     std::set<int> candHandledStereo = prep.handledStereoIds;

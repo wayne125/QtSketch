@@ -75,6 +75,7 @@ struct BenzoFusionQuery {
     const IndigoToGraphMap &indigoToGraphIdx;
     int ringCount = 0;
     const RingNodeSetVec *ringSubsetOverride = nullptr;
+    const std::set<int> *principalNodesOverride = nullptr;
 };
 
 struct TwoRingHeteroQuery {

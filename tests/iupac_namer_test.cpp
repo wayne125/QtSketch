@@ -21892,6 +21892,214 @@ int main() {
                     }
                 }
             }
+            // F21 PR #25 review 6477431494 regressions (F21_01..F21_08)
+            {
+                // F21_01: Chiral N-substituent on chain parent with ring substituent; no chirality strip; N-hydroxy emitted once.
+                {
+                    auto runSmi = [](const char *s) -> IupacResult {
+                        int m = indigoLoadMoleculeFromString(s);
+                        if (m <= 0) return IupacResult{};
+                        IupacResult r = IupacNamer::generateName(m);
+                        indigoFree(m);
+                        return r;
+                    };
+                    const IupacResult rChiralRing = runSmi("C1CC2CCCCC2C1C[C@H](O)CC(=O)N[C@H](C)Cl");
+                    const IupacResult rNoStrip = runSmi("CC(=O)N[C@H](C)c1ccccc1");
+                    const IupacResult rNOH = runSmi("ONC(=O)Cc1ccccc1");
+                    if (rChiralRing.success && rChiralRing.name.contains(QLatin1String("(1S)-1-chloroethyl")) &&
+                        rChiralRing.name.contains(QLatin1String("(3S)-")) &&
+                        rNoStrip.success && rNoStrip.name == QStringLiteral("N-[(1R)-1-phenylethyl]ethanamide") &&
+                        rNOH.success && rNOH.name == QStringLiteral("N-hydroxy-2-phenylethanamide")) {
+                        std::cout << "[PASS] F21_01_CHAIN_PARENT_CHIRAL_NSUB\n"; passed++;
+                    } else {
+                        std::cout << "[FAIL] F21_01_CHAIN_PARENT_CHIRAL_NSUB r1='" << rChiralRing.name.toStdString()
+                                  << "' (ok=" << rChiralRing.success << " err='" << rChiralRing.error.toStdString()
+                                  << "') r2='" << rNoStrip.name.toStdString()
+                                  << "' r3='" << rNOH.name.toStdString() << "'\n";
+                        failed++;
+                    }
+                }
+                // F21_02: Benzo-fused heterocycle senior carboxylic acid takes lower locant over ring ketone.
+                {
+                    auto runSmi = [](const char *s) -> IupacResult {
+                        int m = indigoLoadMoleculeFromString(s);
+                        if (m <= 0) return IupacResult{};
+                        IupacResult r = IupacNamer::generateName(m);
+                        indigoFree(m);
+                        return r;
+                    };
+                    const IupacResult rQx = runSmi("O=c1n(C)c2ccccc2nc1C(=O)O");
+                    const IupacResult rBd = runSmi("O=c1[nH]c2ccccc2nc1C(=O)O");
+                    const IupacResult rBf = runSmi("O=C1OC(C(=O)O)c2ccccc12");
+                    if (rQx.success && rQx.name == QStringLiteral("4-methyl-3-oxoquinoxaline-2-carboxylic acid") &&
+                        rBd.success && rBd.name == QStringLiteral("3-oxo-1,4-benzodiazine-2-carboxylic acid") &&
+                        rBf.success && rBf.name == QStringLiteral("3-oxo-2-benzofuran-1-carboxylic acid")) {
+                        std::cout << "[PASS] F21_02_BENZO_HETERO_KETONE_VS_ACID\n"; passed++;
+                    } else {
+                        std::cout << "[FAIL] F21_02_BENZO_HETERO_KETONE_VS_ACID rQx='" << rQx.name.toStdString()
+                                  << "' rBd='" << rBd.name.toStdString()
+                                  << "' rBf='" << rBf.name.toStdString() << "'\n";
+                        failed++;
+                    }
+                }
+                // F21_03: Multiplied substituted/hydrogen salt anions use bis(...), simple alkanoates stay di-.
+                {
+                    auto runSmi = [](const char *s) -> IupacResult {
+                        int m = indigoLoadMoleculeFromString(s);
+                        if (m <= 0) return IupacResult{};
+                        IupacResult r = IupacNamer::generateName(m);
+                        indigoFree(m);
+                        return r;
+                    };
+                    const IupacResult rIso = runSmi("[Ca+2].CC(C)C(=O)O.CC(C)C(=O)O");
+                    const IupacResult rCarb = runSmi("[Ca].OC(=O)O.OC(=O)O");
+                    const IupacResult rHex = runSmi("[Ca+2].CCCCCC(=O)O.CCCCCC(=O)O");
+                    if (rIso.success && rIso.name == QStringLiteral("calcium bis(2-methylpropanoate)") &&
+                        rCarb.success && rCarb.name == QStringLiteral("calcium bis(hydrogen carbonate)") &&
+                        rHex.success && rHex.name == QStringLiteral("calcium dihexanoate")) {
+                        std::cout << "[PASS] F21_03_SALT_MULTIPLIED_ANION_ENCLOSURE\n"; passed++;
+                    } else {
+                        std::cout << "[FAIL] F21_03_SALT_MULTIPLIED_ANION_ENCLOSURE rIso='" << rIso.name.toStdString()
+                                  << "' rCarb='" << rCarb.name.toStdString()
+                                  << "' rHex='" << rHex.name.toStdString() << "'\n";
+                        failed++;
+                    }
+                }
+                // F21_04: Retained fused parent preserves preparation-time atom locants.
+                {
+                    int m = indigoLoadMoleculeFromString("O=C(NC1CCCCC1)c1cccc2nc3ccccc3nc12");
+                    std::map<int, QString> locs;
+                    IupacResult r = (m > 0) ? IupacNamer::generateNameWithAtomLocants(m, locs) : IupacResult{};
+                    if (m > 0) indigoFree(m);
+                    if (r.success && r.name == QStringLiteral("N-cyclohexylphenazine-1-carboxamide") && locs.size() == 20) {
+                        std::cout << "[PASS] F21_04_RETAINED_PARENT_PREP_ATOM_LOCANTS\n"; passed++;
+                    } else {
+                        std::cout << "[FAIL] F21_04_RETAINED_PARENT_PREP_ATOM_LOCANTS ok=" << r.success
+                                  << " name='" << r.name.toStdString() << "' locs=" << locs.size() << "\n";
+                        failed++;
+                    }
+                }
+                // F21_05: Symmetric multiplicative pair publishes parent atom locants with proper priming.
+                {
+                    int mOxy = indigoLoadMoleculeFromString("O=C(O)c1ccc(Oc2ccc(C(=O)O)cc2)cc1");
+                    std::map<int, QString> locsOxy;
+                    IupacResult rOxy = (mOxy > 0) ? IupacNamer::generateNameWithAtomLocants(mOxy, locsOxy) : IupacResult{};
+                    int unprimedOxy = 0, primedOxy = 0;
+                    for (const auto &kv : locsOxy) {
+                        if (kv.second.endsWith(QLatin1Char('\''))) ++primedOxy;
+                        else ++unprimedOxy;
+                    }
+                    if (mOxy > 0) indigoFree(mOxy);
+
+                    int mDex = indigoLoadMoleculeFromString("C[C@H](N1CC(=O)NC(=O)C1)CN1CC(=O)NC(=O)C1");
+                    std::map<int, QString> locsDex;
+                    IupacResult rDex = (mDex > 0) ? IupacNamer::generateNameWithAtomLocants(mDex, locsDex) : IupacResult{};
+                    bool dexPrimingOk = false;
+                    if (mDex > 0 && rDex.success) {
+                        int nLoc1 = -1, nLoc2 = -1;
+                        int aIt = indigoIterateAtoms(mDex);
+                        if (aIt >= 0) {
+                            int a = 0;
+                            while ((a = indigoNext(aIt)) > 0) {
+                                if (indigoAtomicNumber(a) == 7) {
+                                    int idx = indigoIndex(a);
+                                    int neiIt = indigoIterateNeighbors(a);
+                                    bool onCH = false, onCH2 = false;
+                                    if (neiIt >= 0) {
+                                        int nb = 0;
+                                        while ((nb = indigoNext(neiIt)) > 0) {
+                                            int bh = indigoBond(nb);
+                                            int topo = (bh > 0) ? indigoTopology(bh) : -1;
+                                            if (bh > 0) indigoFree(bh);
+                                            if (indigoAtomicNumber(nb) == 6 && topo == INDIGO_CHAIN) {
+                                                int deg = indigoDegree(nb);
+                                                if (deg == 3) onCH = true;
+                                                else if (deg == 2) onCH2 = true;
+                                            }
+                                            indigoFree(nb);
+                                        }
+                                        indigoFree(neiIt);
+                                    }
+                                    if (onCH && locsDex.count(idx)) nLoc2 = locsDex[idx].contains('\'') ? 1 : 0;
+                                    if (onCH2 && locsDex.count(idx)) nLoc1 = locsDex[idx].contains('\'') ? 1 : 0;
+                                }
+                                indigoFree(a);
+                            }
+                            indigoFree(aIt);
+                        }
+                        dexPrimingOk = (nLoc1 == 0 && nLoc2 == 1 && locsDex.size() == 12);
+                    }
+                    if (mDex > 0) indigoFree(mDex);
+
+                    if (rOxy.success && locsOxy.size() == 12 && unprimedOxy == 6 && primedOxy == 6 &&
+                        rDex.success && dexPrimingOk) {
+                        std::cout << "[PASS] F21_05_SYMM_MULT_PAIR_ATOM_LOCANTS\n"; passed++;
+                    } else {
+                        std::cout << "[FAIL] F21_05_SYMM_MULT_PAIR_ATOM_LOCANTS oxyOk=" << rOxy.success
+                                  << " oxyN=" << locsOxy.size() << " u=" << unprimedOxy << " p=" << primedOxy
+                                  << " dexOk=" << rDex.success << " dexPrime=" << dexPrimingOk
+                                  << " dexN=" << locsDex.size() << "\n";
+                        failed++;
+                    }
+                }
+                // F21_06: Von Baeyer polycyclic and bicyclic mixed ester locants sort numerically (2 < 10, 4 < 10).
+                {
+                    auto runSmi = [](const char *s) -> IupacResult {
+                        int m = indigoLoadMoleculeFromString(s);
+                        if (m <= 0) return IupacResult{};
+                        IupacResult r = IupacNamer::generateName(m);
+                        indigoFree(m);
+                        return r;
+                    };
+                    const IupacResult rPoly = runSmi("CCOC(=O)C1CCCC23CC1(C2)C(C(=O)OC)CCC3");
+                    const IupacResult rBicyc = runSmi("C1(=C2NCC(C(=O)OC)CN1)NCC(C(=O)OCC)CN2");
+                    if (rPoly.success && rPoly.name == QStringLiteral("2-ethyl 10-methyl tricyclo[4.4.1.1^{1,6}]dodecane-2,10-dicarboxylate") &&
+                        rBicyc.success && rBicyc.name == QStringLiteral("4-ethyl 10-methyl 2,6,8,12-tetraazabicyclo[5.5.0]dodec-1(7)-ene-4,10-dicarboxylate")) {
+                        std::cout << "[PASS] F21_06_VON_BAEYER_MIXED_ESTER_LOCANTS\n"; passed++;
+                    } else {
+                        std::cout << "[FAIL] F21_06_VON_BAEYER_MIXED_ESTER_LOCANTS rPoly='" << rPoly.name.toStdString()
+                                  << "' rBicyc='" << rBicyc.name.toStdString() << "'\n";
+                        failed++;
+                    }
+                }
+                // F21_07: Mono-spiro mixed ester locants are atom-order invariant (2-ethyl 8-methyl).
+                {
+                    auto runSmi = [](const char *s) -> IupacResult {
+                        int m = indigoLoadMoleculeFromString(s);
+                        if (m <= 0) return IupacResult{};
+                        IupacResult r = IupacNamer::generateName(m);
+                        indigoFree(m);
+                        return r;
+                    };
+                    const IupacResult rA = runSmi("CCOC(=O)C1CCCC2(C1)CCCC(C(=O)OC)C2");
+                    const IupacResult rB = runSmi("COC(=O)C1CCCC2(C1)CCCC(C(=O)OCC)C2");
+                    const QString exp = QStringLiteral("2-ethyl 8-methyl spiro[5.5]undecane-2,8-dicarboxylate");
+                    if (rA.success && rA.name == exp && rB.success && rB.name == exp) {
+                        std::cout << "[PASS] F21_07_MONOSPIRO_MIXED_ESTER_ORDER_INVARIANCE\n"; passed++;
+                    } else {
+                        std::cout << "[FAIL] F21_07_MONOSPIRO_MIXED_ESTER_ORDER_INVARIANCE rA='" << rA.name.toStdString()
+                                  << "' rB='" << rB.name.toStdString() << "'\n";
+                        failed++;
+                    }
+                }
+                // F21_08: tokAlphaKey strips tris only before an opening bracket in specialty prefix merges.
+                {
+                    const QString sUnenc = specialty_internal::specMergeLeadAndNSubsBeforeTail(
+                        QStringLiteral("2,4,6-trisilyl-"), QStringList{QStringLiteral("N-methyl")},
+                        QStringLiteral("benzenesulfonimidamide"));
+                    const QString sEnc = specialty_internal::specMergeLeadAndNSubsBeforeTail(
+                        QStringLiteral("2,4,6-tris(chloromethyl)-"), QStringList{QStringLiteral("N-methyl")},
+                        QStringLiteral("benzenesulfonimidamide"));
+                    if (sUnenc == QStringLiteral("N-methyl-2,4,6-trisilylbenzenesulfonimidamide") &&
+                        sEnc == QStringLiteral("2,4,6-tris(chloromethyl)-N-methylbenzenesulfonimidamide")) {
+                        std::cout << "[PASS] F21_08_SPECIALTY_TOK_ALPHA_TRISILYL\n"; passed++;
+                    } else {
+                        std::cout << "[FAIL] F21_08_SPECIALTY_TOK_ALPHA_TRISILYL sUnenc='" << sUnenc.toStdString()
+                                  << "' sEnc='" << sEnc.toStdString() << "'\n";
+                        failed++;
+                    }
+                }
+            }
             // Warm up once, then measure delta
             const size_t leakCount = sizeof(leakSmiles) / sizeof(leakSmiles[0]);
             bool leakLoadOk = true;

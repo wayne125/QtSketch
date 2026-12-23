@@ -110,7 +110,9 @@ IupacResult iupacTryNameSymmetricMultiplicativePair(const FusedRuntimeEnv &env, 
         const bool needHalfStereoCheck =
             molHasStereoOrCisTrans(mol) || !stereoByGraphId.empty() || !bondCIP.empty();
 
-        auto nameHalfSub = [&](const std::set<int> &halfSet, int targetGraphIdx, int &outAttachLoc) -> IupacResult {
+        auto nameHalfSub = [&](const std::set<int> &halfSet, int targetGraphIdx, int &outAttachLoc,
+                               std::vector<std::pair<int, QString>> &outHalfLocs) -> IupacResult {
+            outHalfLocs.clear();
             std::vector<std::pair<int, int>> indAndGraph;
             indAndGraph.reserve(halfSet.size());
             for (int gn : halfSet) {
@@ -187,24 +189,36 @@ IupacResult iupacTryNameSymmetricMultiplicativePair(const FusedRuntimeEnv &env, 
             int cloneTargetIdx = graphToCloneInd.at(targetGraphIdx);
             int locOut = -1;
             iupacSetMultAttachCapture(cloneTargetIdx, &locOut);
-            IupacResult hRes = IupacNamer::generateName(clone);
+            AtomLocantStrMap cloneLocs;
+            IupacResult hRes = IupacNamer::generateNameWithAtomLocants(clone, cloneLocs);
             iupacSetMultAttachCapture(-1, nullptr);
+            if (hRes.success && !cloneLocs.empty()) {
+                for (int gn : halfSet) {
+                    const auto gIt = graphToCloneInd.find(gn);
+                    if (gIt == graphToCloneInd.end()) continue;
+                    const auto lIt = cloneLocs.find(gIt->second);
+                    if (lIt != cloneLocs.end()) outHalfLocs.emplace_back(gn, lIt->second);
+                }
+            }
             indigoFree(clone);
             outAttachLoc = locOut;
             return hRes;
         };
         int loc0 = -1, loc1 = -1;
-        IupacResult hRes0 = nameHalfSub(half0, rAtom0, loc0);
-        IupacResult hRes1 = (hRes0.success && loc0 > 0) ? nameHalfSub(half1, rAtom1, loc1) : IupacResult{false, "", ""};
+        std::vector<std::pair<int, QString>> halfLocs[2];
+        IupacResult hRes0 = nameHalfSub(half0, rAtom0, loc0, halfLocs[0]);
+        IupacResult hRes1 = (hRes0.success && loc0 > 0) ? nameHalfSub(half1, rAtom1, loc1, halfLocs[1]) : IupacResult{false, "", ""};
         if (!hRes0.success || !hRes1.success || loc0 <= 0 || loc0 != loc1 || hRes0.name != hRes1.name) {
             return {false, "", ""};
         }
         std::set<int> outsideForbidden = half0;
         outsideForbidden.insert(half1.begin(), half1.end());
+        bool firstAttachLower = true;
+        AtomLocantTrialGuard multTrial(mol);
         QString linkerName = iupacNameDivalentLinkerImpl(DivalentLinkerQuery{
             g, mol, linkerNodes, bEntry0, bEntry1, outsideForbidden,
             allSSSRRings, carbonSulfonamide, carbonSulfinamide,
-            stereoByGraphId, ensureStereo, bondCIP});
+            stereoByGraphId, ensureStereo, bondCIP, &firstAttachLower});
         if (linkerName.isEmpty()) return {false, "", ""};
 
         QString pName = hRes0.name;
@@ -243,6 +257,39 @@ IupacResult iupacTryNameSymmetricMultiplicativePair(const FusedRuntimeEnv &env, 
             else linkerPart = "(" + linkerName + ")";
         }
         QString fullName = QString("%1,%2'-%3%4").arg(loc0).arg(loc0).arg(linkerPart, parentPart);
+        const int primedHalf = firstAttachLower ? 1 : 0;
+        std::set<int> allRingNodes;
+        for (const auto &r : allSSSRRings) allRingNodes.insert(r.begin(), r.end());
+        const std::set<int> *halfSets[2] = {&half0, &half1};
+        const int rootAtoms[2] = {rAtom0, rAtom1};
+        for (int h = 0; h < 2; ++h) {
+            bool hasNonRing = false;
+            for (const auto &pl : halfLocs[h]) {
+                if (!allRingNodes.count(pl.first)) { hasNonRing = true; break; }
+            }
+            std::set<int> parentRingComp;
+            if (!hasNonRing) {
+                std::vector<int> rq{rootAtoms[h]};
+                parentRingComp.insert(rootAtoms[h]);
+                for (size_t ri = 0; ri < rq.size(); ++ri) {
+                    for (const auto &r : allSSSRRings) {
+                        if (!r.count(rq[ri])) continue;
+                        for (int rn : r) {
+                            if (halfSets[h]->count(rn) && parentRingComp.insert(rn).second) rq.push_back(rn);
+                        }
+                    }
+                }
+            }
+            for (const auto &pl : halfLocs[h]) {
+                const int gn = pl.first;
+                if (gn < 0 || gn >= static_cast<int>(g.nodes.size()) || g.nodes[gn].indigoIdx < 0) continue;
+                const bool isParent = hasNonRing ? !allRingNodes.count(gn) : (parentRingComp.count(gn) > 0);
+                QString finalLoc = pl.second;
+                if (h == primedHalf && isParent && !finalLoc.contains(QLatin1Char('\''))) finalLoc += QLatin1Char('\'');
+                multTrial.trialMap[g.nodes[gn].indigoIdx] = finalLoc;
+            }
+        }
+        multTrial.commit();
         return {true, fullName, ""};
 }
 
