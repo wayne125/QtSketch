@@ -6174,6 +6174,49 @@ static void test_splicePreservesMultipleHydrogenBondsDistinctAtoms() {
           "splicePreservesMultipleHydrogenBondsDistinctAtoms: both order-10 H-bonds preserved on distinct atoms");
 }
 
+static void test_spliceCrossBondAugmentingMatching() {
+    // Original attachment nitrogens at x=0.0 and x=0.7; flanking C anchors at -5.0 and +5.7 keep
+    // the component bbox centre unchanged when the N atoms shift to -0.5 and +0.3.
+    const double bl = DocumentState().drawingStyle().bondLength; // 1.5 -> maxMatchDist = 1.125
+    DocumentState doc2;
+    AtomId a1 = doc2.molecule().addAtom(QStringLiteral("N"), 0.0, 0.0);
+    AtomId a2 = doc2.molecule().addAtom(QStringLiteral("N"), 0.7, 0.0);
+    AtomId fl = doc2.molecule().addAtom(QStringLiteral("C"), -5.0, 0.0);
+    AtomId fr = doc2.molecule().addAtom(QStringLiteral("C"), 5.7, 0.0);
+    doc2.molecule().addBond(fl, a1, 1);
+    doc2.molecule().addBond(a1, a2, 1);
+    doc2.molecule().addBond(a2, fr, 1);
+    AtomId p2 = doc2.molecule().addAtom(QStringLiteral("O"), 0.35, 3.0);
+    CHECK(doc2.molecule().addBond(a1, p2, 10) >= 0 &&
+          doc2.molecule().addBond(a2, p2, 10) >= 0,
+          "spliceCrossBondAugmentingMatching: two order-10 H-bonds created");
+
+    doc2.addAtomToSelection(a1);
+    const auto scoped2 = StructureScope::scopeStructures(doc2.molecule(), doc2.selection(), bl);
+    QList<AtomId> atomOrder;
+    const StringResult res = StructureScope::structureMolfile(doc2.molecule(), scoped2[0].atomIds, false, &atomOrder);
+    CHECK(res.success, "spliceCrossBondAugmentingMatching: serialized");
+    EditableMolecule rep(res.value);
+    const QList<AtomId> rAtoms = rep.atomIdsInIndigoOrder();
+    rep.setAtomPos(rAtoms[atomOrder.indexOf(a1)], -0.5, 0.0);
+    rep.setAtomPos(rAtoms[atomOrder.indexOf(a2)], 0.3, 0.0);
+    // Greedy picks (a1:0.0 -> 0.3, d=0.3) and strands a2(0.7) with no unused candidate (-0.5 is d=1.2 > 1.125).
+    // Augmenting-path matching finds (a1 -> -0.5, d=0.5) and (a2 -> 0.3, d=0.4).
+    CHECK(doc2.spliceStructures(scoped2, rep.toMolfile().value),
+          "spliceCrossBondAugmentingMatching: augmenting-path succeeds where greedy fails");
+
+    int hBondCount = 0;
+    for (BondId bid : doc2.molecule().bondIds()) {
+        AtomId u = -1, v = -1;
+        if (doc2.molecule().bondOrder(bid) == 10 &&
+            doc2.molecule().bondEndpoints(bid, u, v) &&
+            (u == p2 || v == p2)) {
+            ++hBondCount;
+        }
+    }
+    CHECK(hBondCount == 2, "spliceCrossBondAugmentingMatching: both order-10 H-bonds restored");
+}
+
 static void test_preserveExtensionsRemapsDistinctStructures() {
     DocumentState doc;
     QList<AtomId> s1 = { doc.molecule().addAtom(QStringLiteral("C"), 0.0, 0.0) };
@@ -6660,6 +6703,7 @@ int main() {
     test_spliceIonizeDoesNotMoveUnselectedCounterion();
     test_splicePreservesHydrogenBondToUnselected();
     test_splicePreservesMultipleHydrogenBondsDistinctAtoms();
+    test_spliceCrossBondAugmentingMatching();
     test_preserveExtensionsRemapsDistinctStructures();
     test_spliceRejectsEmptyMolfile();
     test_scopedSerializeIgnoresReactionArrows();

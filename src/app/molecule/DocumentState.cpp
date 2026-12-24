@@ -2285,38 +2285,54 @@ bool DocumentState::spliceStructures(const QList<StructureInfo>& oldStructures, 
                 targets.append({cb.insideId, cb.insideSymbol, cb.insidePos});
             }
         }
-        struct InsideMatchCandidate {
-            int targetIdx = 0;
+        struct MatchEdge {
             AtomId newAtom = -1;
             double dist = 0.0;
         };
-        QList<InsideMatchCandidate> candidates;
+        QVector<QList<MatchEdge>> adj(targets.size());
         for (int ti = 0; ti < targets.size(); ++ti) {
             for (AtomId newAid : ins.createdAtoms) {
                 if (mol.atomSymbol(newAid) != targets[ti].symbol) continue;
                 double nx = 0.0, ny = 0.0;
                 if (!mol.atomPos(newAid, nx, ny)) continue;
                 const double d = std::hypot(nx - targets[ti].pos.x(), ny - targets[ti].pos.y());
-                if (d <= maxMatchDist) candidates.append({ti, newAid, d});
+                if (d <= maxMatchDist) adj[ti].append({newAid, d});
+            }
+            std::sort(adj[ti].begin(), adj[ti].end(), [](const MatchEdge& a, const MatchEdge& b) {
+                if (a.dist != b.dist) return a.dist < b.dist;
+                return a.newAtom < b.newAtom;
+            });
+        }
+        // Kuhn's augmenting-path bipartite matching guarantees finding a complete
+        // distinct assignment whenever one exists within maxMatchDist.
+        QHash<AtomId, int> ownerOfNew;
+        auto tryAugment = [&](auto&& self, int ti, QSet<AtomId>& visited) -> bool {
+            for (const MatchEdge& e : adj[ti]) {
+                if (visited.contains(e.newAtom)) continue;
+                visited.insert(e.newAtom);
+                if (!ownerOfNew.contains(e.newAtom) || self(self, ownerOfNew.value(e.newAtom), visited)) {
+                    ownerOfNew.insert(e.newAtom, ti);
+                    return true;
+                }
+            }
+            return false;
+        };
+        bool allMatched = true;
+        for (int ti = 0; ti < targets.size(); ++ti) {
+            QSet<AtomId> visited;
+            if (!tryAugment(tryAugment, ti, visited)) {
+                allMatched = false;
+                break;
             }
         }
-        std::sort(candidates.begin(), candidates.end(), [](const InsideMatchCandidate& a, const InsideMatchCandidate& b) {
-            if (a.dist != b.dist) return a.dist < b.dist;
-            if (a.targetIdx != b.targetIdx) return a.targetIdx < b.targetIdx;
-            return a.newAtom < b.newAtom;
-        });
-        QHash<AtomId, AtomId> matchedInside;
-        QSet<AtomId> usedNewAtoms;
-        for (const InsideMatchCandidate& c : candidates) {
-            const AtomId oldIn = targets[c.targetIdx].insideId;
-            if (matchedInside.contains(oldIn) || usedNewAtoms.contains(c.newAtom)) continue;
-            matchedInside.insert(oldIn, c.newAtom);
-            usedNewAtoms.insert(c.newAtom);
-        }
-        if (matchedInside.size() != targets.size()) {
+        if (!allMatched) {
             mol.restore(*before);
             m_annotationLinks = beforeLinks;
             return false;
+        }
+        QHash<AtomId, AtomId> matchedInside;
+        for (auto it = ownerOfNew.constBegin(); it != ownerOfNew.constEnd(); ++it) {
+            matchedInside.insert(targets[it.value()].insideId, it.key());
         }
         for (const CrossBond& cb : crossBonds) {
             const AtomId newInside = matchedInside.value(cb.insideId, -1);
