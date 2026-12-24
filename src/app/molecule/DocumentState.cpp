@@ -2536,8 +2536,12 @@ bool DocumentState::applyCoordinateJob(const CoordinateJob& job, const QString& 
         if (it == idxByDocAtom.constEnd()) continue;
         double ox = 0.0, oy = 0.0;
         if (!m_molecule.atomPos(aid, ox, oy)) continue;
+        // V2000 molfiles round coordinates to 4 decimal places, so match that tolerance
+        // to avoid dirtying the document or pushing an undo entry on a no-op round-trip.
+        const QPointF np = newPos[it.value()];
+        if (std::abs(np.x() - ox) <= 1e-4 && std::abs(np.y() - oy) <= 1e-4) continue;
         beforePos.insert(aid, QPointF(ox, oy));
-        afterPos.insert(aid, newPos[it.value()]);
+        afterPos.insert(aid, np);
     }
     QList<QPair<BondId, EditableMolecule::Direction>> beforeStereos;
     QList<QPair<BondId, EditableMolecule::Direction>> afterStereos;

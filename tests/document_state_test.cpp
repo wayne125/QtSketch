@@ -6442,6 +6442,15 @@ static void test_coordinateJobLayoutPreservesStereocenterOnReflection() {
           "coordinateJobLayoutPreservesStereocenterOnReflection: undo preserves CIP");
 }
 
+static void test_coordinateJobNoOpSkipsUndoStep() {
+    DocumentState doc;
+    doc.molecule().addBenzeneRing(0.0, 0.0);
+    auto build = doc.buildCoordinateJob(QStringLiteral("clean2d"));
+    const QString unchanged = doc.molecule().toMolfile().value;
+    CHECK(doc.applyCoordinateJob(build.job, unchanged), "coordinateJobNoOpSkipsUndoStep: returns true");
+    CHECK(!doc.canUndo(), "coordinateJobNoOpSkipsUndoStep: unchanged coordinates push no undo entry");
+}
+
 static void test_coordinateJobPartialSelectionNoTranslate() {
     DocumentState doc;
     QList<AtomId> ring = doc.molecule().addBenzeneRing(0.0, 0.0);
@@ -6712,6 +6721,7 @@ int main() {
     test_coordinateJobRecentresEachComponent();
     test_coordinateJobLayoutPreservesBondLength();
     test_coordinateJobLayoutPreservesStereocenterOnReflection();
+    test_coordinateJobNoOpSkipsUndoStep();
     test_coordinateJobPartialSelectionNoTranslate();
     test_coordinateJobFullComponentRecentred();
     test_coordinateJobEmptyMovableReturnsNoOp();
