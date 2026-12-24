@@ -595,12 +595,50 @@ int V8Process::scopeStructureCount() const {
         m_docState->molecule(), m_docState->selection(), m_docState->drawingStyle().bondLength, &isSel);
     return isSel ? structs.size() : 0;
 }
+QVariantList V8Process::scopeStructureMolfiles(bool forNaming) const {
+    QVariantList out;
+    const EditableMolecule& mol = m_docState->molecule();
+    const QList<StructureInfo> structs = StructureScope::scopeStructures(
+        mol, m_docState->selection(), m_docState->drawingStyle().bondLength, nullptr);
+    out.reserve(structs.size());
+    for (const StructureInfo& s : structs) {
+        const StringResult res = StructureScope::structureMolfile(mol, s.atomIds, forNaming, nullptr, nullptr);
+        QVariantList ids;
+        ids.reserve(s.atomIds.size());
+        for (AtomId aid : s.atomIds) ids.append(aid);
+        QVariantMap entry;
+        entry.insert(QStringLiteral("atomIds"), ids);
+        entry.insert(QStringLiteral("molfile"), res.success ? res.value : QString());
+        out.append(entry);
+    }
+    return out;
+}
+void V8Process::placeStructureAnnotations(const QString& kind, const QVariantList& items) {
+    const DocumentState::AnnotationKind k =
+        (kind == QStringLiteral("properties")) ? DocumentState::AnnotationKind::Properties
+                                               : DocumentState::AnnotationKind::Name;
+    QList<DocumentState::AnnotationItem> list;
+    list.reserve(items.size());
+    for (const QVariant& v : items) {
+        const QVariantMap m = v.toMap();
+        const QString text = m.value(QStringLiteral("text")).toString();
+        if (text.trimmed().isEmpty()) continue;
+        DocumentState::AnnotationItem item;
+        item.text = text;
+        item.width = m.value(QStringLiteral("width")).toDouble();
+        item.lineHeight = m.value(QStringLiteral("lineHeight")).toDouble();
+        for (const QVariant& idVar : m.value(QStringLiteral("atomIds")).toList()) {
+            item.atomIds.append(idVar.toInt());
+        }
+        if (!item.atomIds.isEmpty()) list.append(std::move(item));
+    }
+    if (list.isEmpty()) return;
+    m_docState->placeStructureAnnotations(k, list);
+    applyLocalState();
+}
 void V8Process::requestMolfileForNaming(const QString& reqId) {
     QString mf = getMolfileForNaming();
     emit structureReady(reqId, mf);
-}
-void V8Process::requestMolfileForNamingSelection(const QString& reqId) {
-    emit structureReady(reqId, m_docState->copySelection(/*forNaming=*/true));
 }
 QString V8Process::getStructure(const QString& fmt) {
     if (fmt == "ket") return m_docState->molecule().toKetJson();

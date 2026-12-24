@@ -284,8 +284,7 @@ ApplicationWindow {
             return
         }
         if (op === "iupac_name") {
-            // Use special molfile that prevents fabricated E/Z labels
-            activeSketch.requestMolfileForNaming("iupac_name")
+            window.startAnnotationBatch("name")
             return
         }
         // One structure job at a time, so a late reply cannot land on another tab.
@@ -356,9 +355,134 @@ ApplicationWindow {
     property int _propsRequest: 0
     property var _propsScopeByReq: ({})
     property var _calcTags: ({})
-    // Latest name and substructure-search requests; replies to older ones are dropped.
-    property int _iupacRequest: 0
+    // Latest substructure-search request; replies to older ones are dropped.
     property int _smartsRequest: 0
+    property var _annotationBatch: null
+
+    TextMetrics {
+        id: annotationMetrics
+    }
+
+    function measureAnnotationText(text, bondLength) {
+        const canonFontPx = Theme.clampFontSize(Theme.baseFontSize, 1.0)
+        annotationMetrics.font.family = Theme.fontFamily
+        annotationMetrics.font.pixelSize = Math.max(1, Math.round(canonFontPx))
+        const lines = String(text).split("\n")
+        let maxAdv = 0
+        for (let i = 0; i < lines.length; i++) {
+            annotationMetrics.text = lines[i]
+            if (annotationMetrics.advanceWidth > maxAdv) maxAdv = annotationMetrics.advanceWidth
+        }
+        const bl = (bondLength && bondLength > 0) ? bondLength : Theme.baseBondLength
+        return { width: maxAdv / bl, lineHeight: (1.25 * canonFontPx) / bl }
+    }
+
+    function startAnnotationBatch(kind) {
+        if (window._annotationBatch !== null) return
+        if (!activeSketch || !activeCanvas) return
+        const isName = (kind === "name")
+        const structs = activeSketch.scopeStructureMolfiles(isName)
+        if (!structs || structs.length === 0) return
+
+        const propKeys = isName ? [] : propPanel.tickedPropKeys.slice()
+        if (!isName && propKeys.length === 0) return
+
+        const reqIds = []
+        const pending = {}
+        const items = []
+        for (let i = 0; i < structs.length; i++) {
+            const id = ++window._calcSeq
+            reqIds.push(id)
+            pending[id] = i
+            items.push({ atomIds: structs[i].atomIds, text: "", error: "" })
+        }
+
+        // Pre-populate batch and busy state BEFORE invoking Indigo so synchronous emits
+        // (empty or reaction molfiles) resolve cleanly without racing or wedging busy flags.
+        window._annotationBatch = {
+            kind: kind,
+            tag: { docId: DocumentManager.activeDocId, rev: activeSketch.editRevision() },
+            pending: pending,
+            items: items,
+            remaining: structs.length,
+            propKeys: propKeys
+        }
+        propPanel.iupacError = ""
+        if (isName) {
+            propPanel.iupacLoading = true
+            syncFloatingPanel({ iupacLoading: true, iupacError: "" })
+        } else {
+            propPanel.copyBusy = true
+            syncFloatingPanel({ copyBusy: true, iupacError: "" })
+        }
+
+        for (let i = 0; i < structs.length; i++) {
+            if (isName) {
+                indigoSvc.generateIupacName(structs[i].molfile, reqIds[i])
+            } else {
+                indigoSvc.calcProperties(structs[i].molfile, reqIds[i])
+            }
+        }
+    }
+
+    function finishAnnotationItem(requestId, text, error) {
+        const batch = window._annotationBatch
+        if (!batch || !Object.prototype.hasOwnProperty.call(batch.pending, requestId)) return
+        const idx = batch.pending[requestId]
+        delete batch.pending[requestId]
+        if (batch.items[idx]) {
+            batch.items[idx].text = text || ""
+            batch.items[idx].error = error || ""
+        }
+        batch.remaining--
+        if (batch.remaining > 0) return
+
+        window._annotationBatch = null
+        propPanel.iupacLoading = false
+        propPanel.copyBusy = false
+        syncFloatingPanel({ iupacLoading: false, copyBusy: false })
+
+        const label = (batch.kind === "name") ? "IUPAC name" : "Copy to canvas"
+        const canvas = window.tagCanvas(batch.tag, label)
+        if (!canvas) return
+        if (canvas !== activeCanvas) {
+            messageDialogsGroup.workerErrorDialog.errorText =
+                label + ": result discarded because another tab is now active. Run it again."
+            messageDialogsGroup.workerErrorDialog.severe = false
+            messageDialogsGroup.workerErrorDialog.open()
+            return
+        }
+
+        const bl = activeCanvas.bondLength
+        const placed = []
+        const errors = []
+        for (let i = 0; i < batch.items.length; i++) {
+            const it = batch.items[i]
+            if (it.error) errors.push(it.error)
+            if (it.text && it.text.trim() !== "") {
+                const m = window.measureAnnotationText(it.text, bl)
+                placed.push({
+                    atomIds: it.atomIds,
+                    text: it.text,
+                    width: m.width,
+                    lineHeight: m.lineHeight
+                })
+            }
+        }
+
+        if (placed.length > 0 && activeSketch) {
+            activeSketch.placeStructureAnnotations(batch.kind, placed)
+        }
+        if (batch.kind === "name" && errors.length > 0) {
+            const msg = errors.join("; ")
+            propPanel.iupacError = msg
+            syncFloatingPanel({ iupacError: msg })
+        } else if (batch.kind === "properties" && placed.length === 0 && errors.length > 0) {
+            messageDialogsGroup.workerErrorDialog.errorText = "Copy to canvas: " + errors.join("; ")
+            messageDialogsGroup.workerErrorDialog.severe = false
+            messageDialogsGroup.workerErrorDialog.open()
+        }
+    }
     function newCalcRequest(supersede) {
         const id = ++_calcSeq
         const t = _calcTags
@@ -717,6 +841,7 @@ ApplicationWindow {
         property real floatingPanelX: -1
         property real floatingPanelY: -1
         property string pageSize: "A4"          // for new documents; each document keeps its own size
+        property string copyToCanvasProps: "[\"formula\",\"mw\"]"
     }
     Component.onCompleted: {
         if (uiSettings.recentFilesJoined !== "") {
@@ -1115,6 +1240,17 @@ ApplicationWindow {
                 }
             }
             function onPropertiesReady(requestId, mw, mono, mf, atoms, bonds, tpsa, logp, hba, hbd, rotBonds, molarRefractivity, pka, heavyAtoms, isChiral, mostAbundantMass, fragmentCount, ringCount) {
+                if (window._annotationBatch && Object.prototype.hasOwnProperty.call(window._annotationBatch.pending, requestId)) {
+                    const fmt = propPanel.formatTickedProperties(window._annotationBatch.propKeys, {
+                        mw: mw, mono: mono, mf: mf, atoms: atoms, bonds: bonds,
+                        tpsa: tpsa, logp: logp, hba: hba, hbd: hbd, rotBonds: rotBonds,
+                        molarRefractivity: molarRefractivity, pka: pka, heavyAtoms: heavyAtoms,
+                        isChiral: isChiral, mostAbundantMass: mostAbundantMass,
+                        fragmentCount: fragmentCount, ringCount: ringCount
+                    })
+                    window.finishAnnotationItem(requestId, fmt.ok ? fmt.text : "", fmt.ok ? "" : "property calculation failed")
+                    return
+                }
                 if (!activeCanvas || requestId !== window._propsRequest || window.calcTarget(requestId, false) !== activeCanvas) return
                 const scopeCount = window._propsScopeByReq[requestId] || 0
                 propPanel.selectedStructureCount = scopeCount
@@ -1177,14 +1313,10 @@ ApplicationWindow {
                 taskDialogsGroup.checkResultDialog.open()
             }
             function onIupacNameReady(name, error, requestId) {
-                if (requestId !== window._iupacRequest) return   // a newer request is running
-                // Drop a name computed for another tab or an older structure.
-                const target = window.calcTarget(requestId, false)
-                if (!target || target !== activeCanvas) { name = ""; error = "" }
-                propPanel.iupacLoading = false
-                propPanel.iupacName = name
-                propPanel.iupacError = error
-                syncFloatingPanel({ iupacLoading: false, iupacName: name, iupacError: error })
+                if (window._annotationBatch && Object.prototype.hasOwnProperty.call(window._annotationBatch.pending, requestId)) {
+                    window.finishAnnotationItem(requestId, name, error)
+                    return
+                }
             }
 
             // Biopolymer load
@@ -1316,7 +1448,6 @@ ApplicationWindow {
                     window._explicitCheckReqId = reqId;
                     indigoSvc.checkStructure(data, reqId);
                 },
-                iupac_name: (data) => { window._iupacRequest = window.newCalcRequest(false); indigoSvc.generateIupacName(data, window._iupacRequest); },
                 calc_props: (data) => {
                     const calcId = window.newCalcRequest(true);
                     indigoSvc.calcStereoDescriptors(data, calcId);
@@ -1474,15 +1605,16 @@ ApplicationWindow {
                     // Pure selection changes (click/rect/lasso select, select-all, etc.) are
                     // tagged "selectionOnly" by V8Process and don't touch the structure, so
                     // they must not wipe a name the user just generated.
-                    propPanel.iupacName = ""
                     propPanel.iupacError = ""
-                    syncFloatingPanel({ iupacName: "", iupacError: "" })
+                    syncFloatingPanel({ iupacError: "" })
                 }
             }
             function onErrorOccurred(error) {
                 window.isProcessing = false
+                window._annotationBatch = null
                 propPanel.iupacLoading = false
-                syncFloatingPanel({ iupacLoading: false })
+                propPanel.copyBusy = false
+                syncFloatingPanel({ iupacLoading: false, copyBusy: false })
                 messageDialogsGroup.workerErrorDialog.errorText = error
                 // Explicit even though severe defaults to true -- guards against
                 // a previous recoverable-error call site's severe = false

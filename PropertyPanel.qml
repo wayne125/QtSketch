@@ -71,17 +71,40 @@ Rectangle {
     property int    molHBD:      0
     property int    molRotBonds: 0
 
-    property string iupacName:    ""
     property string iupacError:   ""
     property bool   iupacLoading: false
+    property bool   copyBusy:     false
+
+    readonly property var tickedPropKeys: {
+        const raw = (root.win && root.win.uiSettings && root.win.uiSettings.copyToCanvasProps)
+            ? root.win.uiSettings.copyToCanvasProps : "[\"formula\",\"mw\"]"
+        try {
+            const parsed = JSON.parse(raw)
+            return Array.isArray(parsed) ? parsed : ["formula", "mw"]
+        } catch (e) {
+            return ["formula", "mw"]
+        }
+    }
+    function isPropTicked(key) { return root.tickedPropKeys.indexOf(key) !== -1 }
+    function setPropTicked(key, checked) {
+        if (!root.win || !root.win.uiSettings) return
+        const next = root.tickedPropKeys.filter((k) => k !== key)
+        if (checked) next.push(key)
+        root.win.uiSettings.copyToCanvasProps = JSON.stringify(next)
+    }
+    function hasChemSelection() {
+        if (!root.canvas || !root.canvas.sketch || !root.canvas.sketch.selection) return false
+        const sel = root.canvas.sketch.selection
+        return (sel.atom_ids && sel.atom_ids.length > 0) || (sel.bond_ids && sel.bond_ids.length > 0)
+    }
 
     // This panel is a single window-global instance shared across every open
     // document -- without this, switching tabs left the previous document's
-    // generated name showing under the newly-active (different) molecule.
+    // generated error/state showing under the newly-active (different) molecule.
     onCanvasChanged: {
-        iupacName = ""
         iupacError = ""
         iupacLoading = false
+        copyBusy = false
         selectedStructureCount = 0
         const atomList = (canvas && canvas.sketch && canvas.sketch.primitives && canvas.sketch.primitives.atoms) ? canvas.sketch.primitives.atoms : []
         const bondList = (canvas && canvas.sketch && canvas.sketch.primitives && canvas.sketch.primitives.bonds) ? canvas.sketch.primitives.bonds : []
@@ -118,11 +141,44 @@ Rectangle {
     // -1.03), so they rely on the batch signal only.
     readonly property bool calcFailed: root.molMW < 0 || root.molMono < 0
 
-    function _fmtNum(v, decimals, suffix, canBeNegative) {
-        if (root.calcFailed || isNaN(v) || (!canBeNegative && v < 0)) return "—"
+    function fmtNumFor(failed, v, decimals, suffix, canBeNegative) {
+        if (failed || isNaN(v) || (!canBeNegative && v < 0)) return "—"
         return v.toFixed(decimals) + (suffix || "")
     }
-    function _fmtInt(v) { return (root.calcFailed || v < 0) ? "—" : v.toString() }
+    function fmtIntFor(failed, v) { return (failed || v < 0) ? "—" : v.toString() }
+    function _fmtNum(v, decimals, suffix, canBeNegative) {
+        return fmtNumFor(root.calcFailed, v, decimals, suffix, canBeNegative)
+    }
+    function _fmtInt(v) { return fmtIntFor(root.calcFailed, v) }
+    function formatTickedProperties(keys, vals) {
+        if (!vals || vals.mw < 0 || vals.mono < 0) {
+            return { ok: false, text: "" }
+        }
+        const rows = [
+            { key: "formula",      label: "Formula",       val: vals.mf || "—" },
+            { key: "mw",           label: "MW",            val: fmtNumFor(false, vals.mw, 3, " g/mol") },
+            { key: "exact",        label: "Exact",         val: fmtNumFor(false, vals.mono, 4, " Da") },
+            { key: "atoms",        label: "Atoms",         val: fmtIntFor(false, vals.atoms) },
+            { key: "bonds",        label: "Bonds",         val: fmtIntFor(false, vals.bonds) },
+            { key: "tpsa",         label: "TPSA",          val: fmtNumFor(false, vals.tpsa, 2, " Å²") },
+            { key: "logp",         label: "LogP",          val: fmtNumFor(false, vals.logp, 2, "", true) },
+            { key: "hba",          label: "HBA",           val: fmtIntFor(false, vals.hba) },
+            { key: "hbd",          label: "HBD",           val: fmtIntFor(false, vals.hbd) },
+            { key: "rotb",         label: "RotB",          val: fmtIntFor(false, vals.rotBonds) },
+            { key: "molref",       label: "MolRef",        val: fmtNumFor(false, vals.molarRefractivity, 2) },
+            { key: "pka",          label: "pKa",           val: fmtNumFor(false, vals.pka, 2, "", true) },
+            { key: "heavyAtoms",   label: "Heavy Atoms",   val: fmtIntFor(false, vals.heavyAtoms) },
+            { key: "chiral",       label: "Chiral",        val: vals.isChiral ? "Yes" : "No" },
+            { key: "abundantMass", label: "Abundant Mass", val: fmtNumFor(false, vals.mostAbundantMass, 3, " g/mol") },
+            { key: "fragments",    label: "Fragments",     val: fmtIntFor(false, vals.fragmentCount) },
+            { key: "rings",        label: "Rings (SSSR)",  val: fmtIntFor(false, vals.ringCount) }
+        ]
+        const lines = []
+        for (let i = 0; i < rows.length; i++) {
+            if (keys.indexOf(rows[i].key) !== -1) lines.push(rows[i].label + ": " + rows[i].val)
+        }
+        return { ok: true, text: lines.join("\n") }
+    }
     function _formulaHtml(f) { return f.replace(/([0-9]+)/g, "<sub>$1</sub>") }
     function _panelTitle() {
         if (root.selAtom !== null) return "Atom \u00b7 " + (root.selAtom.label || "?") + root.selAtom.id
@@ -372,45 +428,21 @@ Rectangle {
             Button {
                 Layout.alignment: Qt.AlignRight
                 text: root.iupacLoading ? "Generating…" : "Generate"
-                enabled: !root.iupacLoading && !!(root.canvas && root.canvas.sketch && root.molAtoms > 0)
+                enabled: !root.iupacLoading && !root.copyBusy && !!(root.canvas && root.canvas.sketch && root.molAtoms > 0)
                 font { pixelSize: Theme.fontSizeCaption; family: Theme.fontFamily }
                 ToolTip.visible: hovered && !root.iupacLoading
-                ToolTip.text: {
-                    const sel = (root.canvas && root.canvas.sketch && root.canvas.sketch.selection && root.canvas.sketch.selection.atom_ids) ? root.canvas.sketch.selection.atom_ids : []
-                    return sel.length > 0 ? "Generate IUPAC name for selected structure" : "Generate IUPAC name for molecule"
-                }
-                onClicked: {
-                    if (root.canvas && root.canvas.sketch) {
-                        root.iupacLoading = true
-                        root.iupacName = ""
-                        root.iupacError = ""
-                        const sel = (root.canvas.sketch.selection && root.canvas.sketch.selection.atom_ids) ? root.canvas.sketch.selection.atom_ids : []
-                        if (sel.length > 0) {
-                            root.canvas.sketch.requestMolfileForNamingSelection("iupac_name")
-                        } else {
-                            root.canvas.sketch.requestMolfileForNaming("iupac_name")
-                        }
-                    }
-                }
+                ToolTip.text: root.hasChemSelection() ? "Place IUPAC name under the selected structure(s)" : "Place IUPAC name under each structure"
+                onClicked: if (root.win) root.win.executeStructureOp("iupac_name")
             }
 
-            Rectangle {
+            Text {
                 Layout.fillWidth: true
-                implicitHeight: iupacText.implicitHeight + 10
-                visible: root.iupacName !== "" || root.iupacError !== ""
-                color: root.iupacError !== "" ? "#22FF0000" : Theme.surface
-                border.color: root.iupacError !== "" ? "#66FF0000" : Theme.outline
-                radius: 4
-
-                Text {
-                    id: iupacText
-                    anchors { fill: parent; margins: 5 }
-                    wrapMode: Text.Wrap
-                    textFormat: Text.PlainText
-                    text: root.iupacError !== "" ? root.iupacError : root.iupacName
-                    color: root.iupacError !== "" ? "#FF6B6B" : Theme.textPrimary
-                    font { pixelSize: Theme.fontSizeLabel; family: Theme.fontMono; bold: root.iupacName !== "" }
-                }
+                visible: root.iupacError !== ""
+                wrapMode: Text.Wrap
+                textFormat: Text.PlainText
+                text: root.iupacError
+                color: "#FF6B6B"
+                font { pixelSize: Theme.fontSizeCaption; family: Theme.fontFamily }
             }
         }
 
@@ -464,33 +496,51 @@ Rectangle {
                 visible: root.propertiesExpanded
                 spacing: 6
 
-                Text {
-                    textFormat: Text.RichText
-                    text: root._formulaHtml(root.molFormula)
-                    color: Theme.textPrimary
-                    // Deliberately the one serif hold-out in this panel: the molecular
-                    // formula is the chemistry, and reads as a journal figure caption.
-                    // Surrounding chrome labels are sans (Theme.fontFamily).
-                    font {
-                        pixelSize: Theme.fontSizeDisplay
-                        bold: true
-                        family: Theme.fontDisplay
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 4
+
+                    CheckBox {
+                        padding: 0
+                        spacing: 0
+                        checked: root.isPropTicked("formula")
+                        onToggled: root.setPropTicked("formula", checked)
+                        ToolTip.visible: hovered
+                        ToolTip.text: "Include Formula when copying to canvas"
                     }
-                    Layout.alignment: Qt.AlignHCenter
+                    Text {
+                        textFormat: Text.RichText
+                        text: root._formulaHtml(root.molFormula)
+                        color: Theme.textPrimary
+                        // Deliberately the one serif hold-out in this panel: the molecular
+                        // formula is the chemistry, and reads as a journal figure caption.
+                        // Surrounding chrome labels are sans (Theme.fontFamily).
+                        font {
+                            pixelSize: Theme.fontSizeDisplay
+                            bold: true
+                            family: Theme.fontDisplay
+                        }
+                        Layout.fillWidth: true
+                        horizontalAlignment: Text.AlignHCenter
+                    }
                 }
 
                 GridLayout {
-                    columns: 2
-                    columnSpacing: 8
+                    columns: 3
+                    columnSpacing: 6
                     rowSpacing: 4
                     Layout.fillWidth: true
 
+                    CheckBox { padding: 0; checked: root.isPropTicked("mw");    onToggled: root.setPropTicked("mw", checked) }
                     Text { textFormat: Text.PlainText; text: "MW";        color: Theme.textSecondary; font { pixelSize: Theme.fontSizeLabel; family: Theme.fontFamily } }
                     Text { textFormat: Text.PlainText; text: root._fmtNum(root.molMW, 3, " g/mol"); color: Theme.textPrimary; font { pixelSize: Theme.fontSizeLabel; family: Theme.fontMono } Layout.fillWidth: true; elide: Text.ElideRight }
+                    CheckBox { padding: 0; checked: root.isPropTicked("exact"); onToggled: root.setPropTicked("exact", checked) }
                     Text { textFormat: Text.PlainText; text: "Exact";     color: Theme.textSecondary; font { pixelSize: Theme.fontSizeLabel; family: Theme.fontFamily } }
                     Text { textFormat: Text.PlainText; text: root._fmtNum(root.molMono, 4, " Da");   color: Theme.textPrimary; font { pixelSize: Theme.fontSizeLabel; family: Theme.fontMono } Layout.fillWidth: true; elide: Text.ElideRight }
+                    CheckBox { padding: 0; checked: root.isPropTicked("atoms"); onToggled: root.setPropTicked("atoms", checked) }
                     Text { textFormat: Text.PlainText; text: "Atoms";     color: Theme.textSecondary; font { pixelSize: Theme.fontSizeLabel; family: Theme.fontFamily } }
                     Text { textFormat: Text.PlainText; text: root.molAtoms.toString();                 color: Theme.textPrimary; font { pixelSize: Theme.fontSizeLabel; family: Theme.fontMono } Layout.fillWidth: true; elide: Text.ElideRight }
+                    CheckBox { padding: 0; checked: root.isPropTicked("bonds"); onToggled: root.setPropTicked("bonds", checked) }
                     Text { textFormat: Text.PlainText; text: "Bonds";     color: Theme.textSecondary; font { pixelSize: Theme.fontSizeLabel; family: Theme.fontFamily } }
                     Text { textFormat: Text.PlainText; text: root.molBonds.toString();                 color: Theme.textPrimary; font { pixelSize: Theme.fontSizeLabel; family: Theme.fontMono } Layout.fillWidth: true; elide: Text.ElideRight }
                 }
@@ -530,47 +580,69 @@ Rectangle {
                 }
 
                 GridLayout {
-                    columns: 2
-                    columnSpacing: 8
+                    columns: 3
+                    columnSpacing: 6
                     rowSpacing: 4
                     Layout.fillWidth: true
                     visible: root.drugPropertiesExpanded
 
-                    Text { textFormat: Text.PlainText; text: "TPSA";   color: Theme.textSecondary; font { pixelSize: Theme.fontSizeLabel; family: Theme.fontFamily } }
+                    CheckBox { padding: 0; checked: root.isPropTicked("tpsa");         onToggled: root.setPropTicked("tpsa", checked) }
+                    Text { textFormat: Text.PlainText; text: "TPSA";          color: Theme.textSecondary; font { pixelSize: Theme.fontSizeLabel; family: Theme.fontFamily } }
                     Text { textFormat: Text.PlainText; text: root._fmtNum(root.molTPSA, 2, " Å²");  color: Theme.textPrimary; font { pixelSize: Theme.fontSizeLabel; family: Theme.fontMono } Layout.fillWidth: true; elide: Text.ElideRight }
 
-                    Text { textFormat: Text.PlainText; text: "LogP";   color: Theme.textSecondary; font { pixelSize: Theme.fontSizeLabel; family: Theme.fontFamily } }
+                    CheckBox { padding: 0; checked: root.isPropTicked("logp");         onToggled: root.setPropTicked("logp", checked) }
+                    Text { textFormat: Text.PlainText; text: "LogP";          color: Theme.textSecondary; font { pixelSize: Theme.fontSizeLabel; family: Theme.fontFamily } }
                     Text { textFormat: Text.PlainText; text: root._fmtNum(root.molLogP, 2, "", true);  color: Theme.textPrimary; font { pixelSize: Theme.fontSizeLabel; family: Theme.fontMono } Layout.fillWidth: true; elide: Text.ElideRight }
 
-                    Text { textFormat: Text.PlainText; text: "HBA";    color: Theme.textSecondary; font { pixelSize: Theme.fontSizeLabel; family: Theme.fontFamily } }
+                    CheckBox { padding: 0; checked: root.isPropTicked("hba");          onToggled: root.setPropTicked("hba", checked) }
+                    Text { textFormat: Text.PlainText; text: "HBA";           color: Theme.textSecondary; font { pixelSize: Theme.fontSizeLabel; family: Theme.fontFamily } }
                     Text { textFormat: Text.PlainText; text: root._fmtInt(root.molHBA);                color: Theme.textPrimary; font { pixelSize: Theme.fontSizeLabel; family: Theme.fontMono } Layout.fillWidth: true; elide: Text.ElideRight }
 
-                    Text { textFormat: Text.PlainText; text: "HBD";    color: Theme.textSecondary; font { pixelSize: Theme.fontSizeLabel; family: Theme.fontFamily } }
+                    CheckBox { padding: 0; checked: root.isPropTicked("hbd");          onToggled: root.setPropTicked("hbd", checked) }
+                    Text { textFormat: Text.PlainText; text: "HBD";           color: Theme.textSecondary; font { pixelSize: Theme.fontSizeLabel; family: Theme.fontFamily } }
                     Text { textFormat: Text.PlainText; text: root._fmtInt(root.molHBD);                color: Theme.textPrimary; font { pixelSize: Theme.fontSizeLabel; family: Theme.fontMono } Layout.fillWidth: true; elide: Text.ElideRight }
 
-                    Text { textFormat: Text.PlainText; text: "RotB";   color: Theme.textSecondary; font { pixelSize: Theme.fontSizeLabel; family: Theme.fontFamily } }
+                    CheckBox { padding: 0; checked: root.isPropTicked("rotb");         onToggled: root.setPropTicked("rotb", checked) }
+                    Text { textFormat: Text.PlainText; text: "RotB";          color: Theme.textSecondary; font { pixelSize: Theme.fontSizeLabel; family: Theme.fontFamily } }
                     Text { textFormat: Text.PlainText; text: root._fmtInt(root.molRotBonds);           color: Theme.textPrimary; font { pixelSize: Theme.fontSizeLabel; family: Theme.fontMono } Layout.fillWidth: true; elide: Text.ElideRight }
 
-                    Text { textFormat: Text.PlainText; text: "MolRef";  color: Theme.textSecondary; font { pixelSize: Theme.fontSizeLabel; family: Theme.fontFamily } }
+                    CheckBox { padding: 0; checked: root.isPropTicked("molref");       onToggled: root.setPropTicked("molref", checked) }
+                    Text { textFormat: Text.PlainText; text: "MolRef";        color: Theme.textSecondary; font { pixelSize: Theme.fontSizeLabel; family: Theme.fontFamily } }
                     Text { textFormat: Text.PlainText; text: root._fmtNum(root.molMolarRefractivity, 2);  color: Theme.textPrimary; font { pixelSize: Theme.fontSizeLabel; family: Theme.fontMono } Layout.fillWidth: true; elide: Text.ElideRight }
 
-                    Text { textFormat: Text.PlainText; text: "pKa";     color: Theme.textSecondary; font { pixelSize: Theme.fontSizeLabel; family: Theme.fontFamily } }
+                    CheckBox { padding: 0; checked: root.isPropTicked("pka");          onToggled: root.setPropTicked("pka", checked) }
+                    Text { textFormat: Text.PlainText; text: "pKa";           color: Theme.textSecondary; font { pixelSize: Theme.fontSizeLabel; family: Theme.fontFamily } }
                     Text { textFormat: Text.PlainText; text: root._fmtNum(root.molPka, 2, "", true);  color: Theme.textPrimary; font { pixelSize: Theme.fontSizeLabel; family: Theme.fontMono } Layout.fillWidth: true; elide: Text.ElideRight }
 
-                    Text { textFormat: Text.PlainText; text: "Heavy Atoms"; color: Theme.textSecondary; font { pixelSize: Theme.fontSizeLabel; family: Theme.fontFamily } }
+                    CheckBox { padding: 0; checked: root.isPropTicked("heavyAtoms");   onToggled: root.setPropTicked("heavyAtoms", checked) }
+                    Text { textFormat: Text.PlainText; text: "Heavy Atoms";   color: Theme.textSecondary; font { pixelSize: Theme.fontSizeLabel; family: Theme.fontFamily } }
                     Text { textFormat: Text.PlainText; text: root._fmtInt(root.molHeavyAtoms); color: Theme.textPrimary; font { pixelSize: Theme.fontSizeLabel; family: Theme.fontMono } Layout.fillWidth: true; elide: Text.ElideRight }
 
-                    Text { textFormat: Text.PlainText; text: "Chiral"; color: Theme.textSecondary; font { pixelSize: Theme.fontSizeLabel; family: Theme.fontFamily } }
+                    CheckBox { padding: 0; checked: root.isPropTicked("chiral");       onToggled: root.setPropTicked("chiral", checked) }
+                    Text { textFormat: Text.PlainText; text: "Chiral";        color: Theme.textSecondary; font { pixelSize: Theme.fontSizeLabel; family: Theme.fontFamily } }
                     Text { textFormat: Text.PlainText; text: root.molIsChiral ? "Yes" : "No"; color: Theme.textPrimary; font { pixelSize: Theme.fontSizeLabel; family: Theme.fontMono } Layout.fillWidth: true; elide: Text.ElideRight }
 
+                    CheckBox { padding: 0; checked: root.isPropTicked("abundantMass"); onToggled: root.setPropTicked("abundantMass", checked) }
                     Text { textFormat: Text.PlainText; text: "Abundant Mass"; color: Theme.textSecondary; font { pixelSize: Theme.fontSizeLabel; family: Theme.fontFamily } }
                     Text { textFormat: Text.PlainText; text: root._fmtNum(root.molMostAbundantMass, 3, " g/mol"); color: Theme.textPrimary; font { pixelSize: Theme.fontSizeLabel; family: Theme.fontMono } Layout.fillWidth: true; elide: Text.ElideRight }
 
-                    Text { textFormat: Text.PlainText; text: "Fragments"; color: Theme.textSecondary; font { pixelSize: Theme.fontSizeLabel; family: Theme.fontFamily } }
+                    CheckBox { padding: 0; checked: root.isPropTicked("fragments");    onToggled: root.setPropTicked("fragments", checked) }
+                    Text { textFormat: Text.PlainText; text: "Fragments";     color: Theme.textSecondary; font { pixelSize: Theme.fontSizeLabel; family: Theme.fontFamily } }
                     Text { textFormat: Text.PlainText; text: root.molFragmentCount.toString(); color: Theme.textPrimary; font { pixelSize: Theme.fontSizeLabel; family: Theme.fontMono } Layout.fillWidth: true; elide: Text.ElideRight }
 
-                    Text { textFormat: Text.PlainText; text: "Rings (SSSR)"; color: Theme.textSecondary; font { pixelSize: Theme.fontSizeLabel; family: Theme.fontFamily } }
+                    CheckBox { padding: 0; checked: root.isPropTicked("rings");        onToggled: root.setPropTicked("rings", checked) }
+                    Text { textFormat: Text.PlainText; text: "Rings (SSSR)";  color: Theme.textSecondary; font { pixelSize: Theme.fontSizeLabel; family: Theme.fontFamily } }
                     Text { textFormat: Text.PlainText; text: root.molRingCount.toString(); color: Theme.textPrimary; font { pixelSize: Theme.fontSizeLabel; family: Theme.fontMono } Layout.fillWidth: true; elide: Text.ElideRight }
+                }
+
+                Button {
+                    Layout.alignment: Qt.AlignRight
+                    text: root.copyBusy ? "Copying…" : "Copy to canvas"
+                    enabled: !root.copyBusy && !root.iupacLoading && root.tickedPropKeys.length > 0 && root.molAtoms > 0
+                    font { pixelSize: Theme.fontSizeCaption; family: Theme.fontFamily }
+                    ToolTip.visible: hovered && !root.copyBusy
+                    ToolTip.text: root.hasChemSelection() ? "Place ticked properties under the selected structure(s)" : "Place ticked properties under each structure"
+                    onClicked: if (root.win) root.win.startAnnotationBatch("properties")
                 }
             }
         }
