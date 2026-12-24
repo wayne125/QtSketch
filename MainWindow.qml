@@ -290,7 +290,7 @@ ApplicationWindow {
         // One structure job at a time; structureResponseRoutes sets window.isProcessing = true
         // synchronously when structureReady dispatches to indigoSvc (so an early no-op return
         // never wedges isProcessing).
-        if (window.isProcessing) return
+        if (window.isProcessing || window._annotationBatch !== null) return
         activeSketch.requestSerialize(op)
     }
 
@@ -387,7 +387,7 @@ ApplicationWindow {
     }
 
     function startAnnotationBatch(kind) {
-        if (window._annotationBatch !== null) return
+        if (window._annotationBatch !== null || window.isProcessing) return
         if (!activeSketch || !activeCanvas) return
         const isName = (kind === "name")
         const structs = activeSketch.scopeStructureMolfiles(isName)
@@ -520,8 +520,10 @@ ApplicationWindow {
     // Start a background job unless one is already running. Tags are kept per
     // kind, so a second job could re-tag the first one's reply to another tab.
     function refuseIfBusy() {
-        if (!window.isProcessing) return false
-        messageDialogsGroup.workerErrorDialog.errorText = "Another structure job is still running. Try again when it finishes."
+        if (!window.isProcessing && window._annotationBatch === null) return false
+        messageDialogsGroup.workerErrorDialog.errorText = window._annotationBatch !== null
+            ? "An annotation batch is still running. Try again when it finishes."
+            : "Another structure job is still running. Try again when it finishes."
         messageDialogsGroup.workerErrorDialog.severe = false
         messageDialogsGroup.workerErrorDialog.open()
         return true

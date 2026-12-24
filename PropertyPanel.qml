@@ -429,7 +429,7 @@ Rectangle {
             Button {
                 Layout.alignment: Qt.AlignRight
                 text: root.iupacLoading ? "Generating…" : "Generate"
-                enabled: !root.iupacLoading && !root.copyBusy && !!(root.canvas && root.canvas.sketch && root.molAtoms > 0)
+                enabled: !root.iupacLoading && !root.copyBusy && !(root.win && root.win.isProcessing) && !!(root.canvas && root.canvas.sketch && root.molAtoms > 0)
                 font { pixelSize: Theme.fontSizeCaption; family: Theme.fontFamily }
                 ToolTip.visible: hovered && !root.iupacLoading
                 ToolTip.text: root.hasChemSelection() ? "Place IUPAC name under the selected structure(s)" : "Place IUPAC name under each structure"
@@ -640,7 +640,7 @@ Rectangle {
                 Button {
                     Layout.alignment: Qt.AlignRight
                     text: root.copyBusy ? "Copying…" : "Copy to canvas"
-                    enabled: !root.copyBusy && !root.iupacLoading && root.tickedPropKeys.length > 0 && root.molAtoms > 0
+                    enabled: !root.copyBusy && !root.iupacLoading && !(root.win && root.win.isProcessing) && root.tickedPropKeys.length > 0 && root.molAtoms > 0
                     font { pixelSize: Theme.fontSizeCaption; family: Theme.fontFamily }
                     ToolTip.visible: hovered && !root.copyBusy
                     ToolTip.text: root.hasChemSelection() ? "Place ticked properties under the selected structure(s)" : "Place ticked properties under each structure"
