@@ -769,7 +769,9 @@ QString V8Process::applyPendingJobResult(const QString& kind, const QString& mol
     }
     if (entry.mode == PendingMode::Coordinate) {
         if (!entry.coord.has_value() || !m_docState->applyCoordinateJob(*entry.coord, molfile)) {
-            return QStringLiteral("whole_doc_fallback");
+            return entry.isSelectionClean
+                ? QStringLiteral("failed")
+                : QStringLiteral("whole_doc_fallback");
         }
         applyLocalState();
         return QStringLiteral("applied");

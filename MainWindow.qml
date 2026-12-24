@@ -547,7 +547,7 @@ ApplicationWindow {
                     messageDialogsGroup.workerErrorDialog.open()
                     return false
                 }
-                if (scopeOutcome === "failed") {
+                if (scopeOutcome !== "whole_doc_fallback" && scopeOutcome !== "unmanaged") {
                     problem = label + ": the result could not be applied to the selection."
                 }
             }
