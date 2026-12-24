@@ -1634,6 +1634,14 @@ bool EditableMolecule::setTextAnnotation(TextId id, const QString& content, bool
     return true;
 }
 
+bool EditableMolecule::setTextAnnotationPos(TextId id, double x, double y) {
+    if (!m_ext.texts.contains(id)) return false;
+    TextAnnotation& t = m_ext.texts[id];
+    t.x = x;
+    t.y = y;
+    return true;
+}
+
 bool EditableMolecule::imageData(ImageId id, double& x, double& y, double& w, double& h, QByteArray& pngData) const {
     if (!m_ext.images.contains(id)) return false;
     const ImageRef& img = m_ext.images.value(id);

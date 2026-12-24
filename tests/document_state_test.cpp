@@ -5676,6 +5676,203 @@ static void test_sweep7Regressions() {
     }
 }
 
+static void test_annotationPlacedCentredBelow() {
+    DocumentState doc;
+    QList<AtomId> atoms = doc.molecule().addBenzeneRing(0.0, 0.0);
+    QRectF bbox = StructureScope::visibleAtomBBox(doc.molecule(), atoms);
+    double effBL = StructureScope::effectiveBondLength(doc.molecule(), doc.drawingStyle().bondLength);
+    QList<TextId> ids = doc.placeStructureAnnotations(DocumentState::AnnotationKind::Name,
+        {{atoms, QStringLiteral("benzene"), 2.0, 0.4}});
+    CHECK(ids.size() == 1 && ids[0] >= 0, "annotationPlacedCentredBelow: created");
+    double x = 0, y = 0; QString c; bool b = false, it = false;
+    doc.molecule().textAnnotationContent(ids[0], x, y, c, b, it);
+    CHECK(std::abs(x - (bbox.center().x() - 1.0)) < 1e-9, "annotationPlacedCentredBelow: centred x");
+    CHECK(std::abs(y - (bbox.bottom() + effBL + 0.5 * 0.4)) < 1e-9, "annotationPlacedCentredBelow: slot1 y");
+    CHECK(c == QStringLiteral("benzene"), "annotationPlacedCentredBelow: content");
+}
+
+static void test_annotationReplacesNotStacks() {
+    DocumentState doc;
+    QList<AtomId> atoms = doc.molecule().addBenzeneRing(0.0, 0.0);
+    doc.placeStructureAnnotations(DocumentState::AnnotationKind::Name, {{atoms, QStringLiteral("first"), 2.0, 0.4}});
+    doc.placeStructureAnnotations(DocumentState::AnnotationKind::Name, {{atoms, QStringLiteral("second"), 2.0, 0.4}});
+    QList<TextId> all = doc.molecule().textAnnotationIds();
+    CHECK(all.size() == 1, "annotationReplacesNotStacks: single text");
+    double x = 0, y = 0; QString c; bool b = false, it = false;
+    doc.molecule().textAnnotationContent(all[0], x, y, c, b, it);
+    CHECK(c == QStringLiteral("second"), "annotationReplacesNotStacks: updated content");
+}
+
+static void test_annotationSurvivesAtomAdd() {
+    DocumentState doc;
+    QList<AtomId> atoms = doc.molecule().addBenzeneRing(0.0, 0.0);
+    doc.placeStructureAnnotations(DocumentState::AnnotationKind::Name, {{atoms, QStringLiteral("benzene"), 2.0, 0.4}});
+    AtomId me = doc.molecule().addAtom(QStringLiteral("C"), 3.0, 0.0);
+    doc.molecule().addBond(atoms[0], me, 1);
+    atoms.append(me);
+    doc.placeStructureAnnotations(DocumentState::AnnotationKind::Name, {{atoms, QStringLiteral("toluene"), 2.0, 0.4}});
+    QList<TextId> all = doc.molecule().textAnnotationIds();
+    CHECK(all.size() == 1, "annotationSurvivesAtomAdd: still single text");
+    double x = 0, y = 0; QString c; bool b = false, it = false;
+    doc.molecule().textAnnotationContent(all[0], x, y, c, b, it);
+    CHECK(c == QStringLiteral("toluene"), "annotationSurvivesAtomAdd: updated to toluene");
+}
+
+static void test_annotationRecreatedAfterUserDelete() {
+    DocumentState doc;
+    QList<AtomId> atoms = doc.molecule().addBenzeneRing(0.0, 0.0);
+    QList<TextId> ids = doc.placeStructureAnnotations(DocumentState::AnnotationKind::Name, {{atoms, QStringLiteral("first"), 2.0, 0.4}});
+    doc.deleteText(ids[0]);
+    CHECK(doc.molecule().textAnnotationIds().isEmpty(), "annotationRecreatedAfterUserDelete: deleted");
+    QList<TextId> ids2 = doc.placeStructureAnnotations(DocumentState::AnnotationKind::Name, {{atoms, QStringLiteral("second"), 2.0, 0.4}});
+    CHECK(ids2.size() == 1 && ids2[0] >= 0 && doc.molecule().textAnnotationIds().size() == 1,
+          "annotationRecreatedAfterUserDelete: recreated single text");
+}
+
+static void test_annotationKeepsUserMovedPosition() {
+    DocumentState doc;
+    QList<AtomId> atoms = doc.molecule().addBenzeneRing(0.0, 0.0);
+    QList<TextId> ids = doc.placeStructureAnnotations(DocumentState::AnnotationKind::Name, {{atoms, QStringLiteral("first"), 2.0, 0.4}});
+    double x0 = 0, y0 = 0; QString c; bool b = false, it = false;
+    doc.molecule().textAnnotationContent(ids[0], x0, y0, c, b, it);
+    doc.moveText(ids[0], x0 + 3.0, y0 + 3.0);
+    doc.placeStructureAnnotations(DocumentState::AnnotationKind::Name, {{atoms, QStringLiteral("second"), 2.0, 0.4}});
+    double x1 = 0, y1 = 0;
+    doc.molecule().textAnnotationContent(ids[0], x1, y1, c, b, it);
+    CHECK(std::abs(x1 - (x0 + 3.0)) < 1e-9 && std::abs(y1 - (y0 + 3.0)) < 1e-9,
+          "annotationKeepsUserMovedPosition: position preserved");
+    CHECK(c == QStringLiteral("second"), "annotationKeepsUserMovedPosition: content updated");
+}
+
+static void test_copyThenGenerateShiftsProperties() {
+    DocumentState doc;
+    QList<AtomId> atoms = doc.molecule().addBenzeneRing(0.0, 0.0);
+    QList<TextId> pIds = doc.placeStructureAnnotations(DocumentState::AnnotationKind::Properties,
+        {{atoms, QStringLiteral("Formula: C6H6\nMW: 78.11"), 2.5, 0.4}});
+    double px0 = 0, py0 = 0; QString pc; bool pb = false, pi = false;
+    doc.molecule().textAnnotationContent(pIds[0], px0, py0, pc, pb, pi);
+
+    QList<TextId> nIds = doc.placeStructureAnnotations(DocumentState::AnnotationKind::Name,
+        {{atoms, QStringLiteral("benzene"), 2.0, 0.4}});
+    double nx = 0, ny = 0; QString nc; bool nb = false, ni = false;
+    doc.molecule().textAnnotationContent(nIds[0], nx, ny, nc, nb, ni);
+    double px1 = 0, py1 = 0;
+    doc.molecule().textAnnotationContent(pIds[0], px1, py1, pc, pb, pi);
+    CHECK(std::abs(ny - py0) < 1e-9, "copyThenGenerateShiftsProperties: name at slot 1");
+    CHECK(std::abs(py1 - (ny + 1 * 0.4 + 0.5 * 0.4)) < 1e-9, "copyThenGenerateShiftsProperties: props at slot 2");
+
+    doc.undo();
+    CHECK(doc.molecule().textAnnotationIds().size() == 1, "copyThenGenerateShiftsProperties: undo removes name");
+    double pxUndo = 0, pyUndo = 0;
+    doc.molecule().textAnnotationContent(pIds[0], pxUndo, pyUndo, pc, pb, pi);
+    CHECK(std::abs(pyUndo - py0) < 1e-9, "copyThenGenerateShiftsProperties: undo restores props to slot 1");
+}
+
+static void test_copyThenGenerateUndoThenRegenerate() {
+    DocumentState doc;
+    QList<AtomId> atoms = doc.molecule().addBenzeneRing(0.0, 0.0);
+    QList<TextId> pIds = doc.placeStructureAnnotations(DocumentState::AnnotationKind::Properties,
+        {{atoms, QStringLiteral("MW: 78.11"), 2.0, 0.4}});
+    double px0 = 0, py0 = 0; QString pc; bool pb = false, pi = false;
+    doc.molecule().textAnnotationContent(pIds[0], px0, py0, pc, pb, pi);
+
+    doc.placeStructureAnnotations(DocumentState::AnnotationKind::Name, {{atoms, QStringLiteral("benzene"), 2.0, 0.4}});
+    doc.undo();
+    QList<TextId> nIds = doc.placeStructureAnnotations(DocumentState::AnnotationKind::Name,
+        {{atoms, QStringLiteral("benzene"), 2.0, 0.4}});
+    double nx = 0, ny = 0; QString nc; bool nb = false, ni = false;
+    doc.molecule().textAnnotationContent(nIds[0], nx, ny, nc, nb, ni);
+    double px2 = 0, py2 = 0;
+    doc.molecule().textAnnotationContent(pIds[0], px2, py2, pc, pb, pi);
+    CHECK(std::abs(py2 - (ny + 0.4 + 0.5 * 0.4)) < 1e-9,
+          "copyThenGenerateUndoThenRegenerate: props shifts cleanly to slot 2 after undo");
+}
+
+static void test_annotationBatchUndoRedo() {
+    DocumentState doc;
+    QList<AtomId> b1 = doc.molecule().addBenzeneRing(0.0, 0.0);
+    QList<AtomId> b2 = doc.molecule().addBenzeneRing(10.0, 0.0);
+    QList<TextId> ids = doc.placeStructureAnnotations(DocumentState::AnnotationKind::Name, {
+        {b1, QStringLiteral("left"), 1.0, 0.4},
+        {b2, QStringLiteral("right"), 1.0, 0.4}
+    });
+    CHECK(ids.size() == 2 && doc.molecule().textAnnotationIds().size() == 2, "annotationBatchUndoRedo: 2 created");
+    double x0 = 0, y0 = 0, x1 = 0, y1 = 0; QString c0, c1; bool bb = false, ii = false;
+    doc.molecule().textAnnotationContent(ids[0], x0, y0, c0, bb, ii);
+    doc.molecule().textAnnotationContent(ids[1], x1, y1, c1, bb, ii);
+
+    doc.undo();
+    CHECK(doc.molecule().textAnnotationIds().isEmpty(), "annotationBatchUndoRedo: undo removes both");
+    doc.redo();
+    CHECK(doc.molecule().textAnnotationIds().size() == 2, "annotationBatchUndoRedo: redo restores both");
+    double rx0 = 0, ry0 = 0, rx1 = 0, ry1 = 0; QString rc0, rc1;
+    CHECK(doc.molecule().textAnnotationContent(ids[0], rx0, ry0, rc0, bb, ii) &&
+          doc.molecule().textAnnotationContent(ids[1], rx1, ry1, rc1, bb, ii),
+          "annotationBatchUndoRedo: same text ids recreated");
+    CHECK(rc0 == c0 && rc1 == c1 && std::abs(rx0 - x0) < 1e-9 && std::abs(ry0 - y0) < 1e-9 &&
+          std::abs(rx1 - x1) < 1e-9 && std::abs(ry1 - y1) < 1e-9,
+          "annotationBatchUndoRedo: identical content and positions");
+
+    doc.placeStructureAnnotations(DocumentState::AnnotationKind::Name, {
+        {b1, QStringLiteral("left-2"), 1.0, 0.4},
+        {b2, QStringLiteral("right-2"), 1.0, 0.4}
+    });
+    CHECK(doc.molecule().textAnnotationIds().size() == 2, "annotationBatchUndoRedo: next placement updates in place");
+}
+
+static void test_annotationClampedAtPageBottom() {
+    DocumentState doc;
+    const double bottomTarget = DocumentState::placeMaxY() - 0.1;
+    AtomId a1 = doc.molecule().addAtom(QStringLiteral("C"), 0.0, bottomTarget - 1.5);
+    AtomId a2 = doc.molecule().addAtom(QStringLiteral("C"), 0.0, bottomTarget);
+    doc.molecule().addBond(a1, a2, 1);
+    const QList<AtomId> atoms = {a1, a2};
+    const QRectF bbox = StructureScope::visibleAtomBBox(doc.molecule(), atoms);
+    const double lh = 0.4;
+    const int lines = 2;
+    const double blockH = lines * lh;
+    QList<TextId> ids = doc.placeStructureAnnotations(DocumentState::AnnotationKind::Properties,
+        {{atoms, QStringLiteral("Formula: C2H6\nMW: 30.07"), 2.0, lh}});
+    double x = 0, y = 0; QString c; bool b = false, it = false;
+    doc.molecule().textAnnotationContent(ids[0], x, y, c, b, it);
+    CHECK(std::isfinite(x) && std::isfinite(y), "annotationClampedAtPageBottom: finite");
+    CHECK(y >= DocumentState::placeMinY() && y + blockH <= DocumentState::placeMaxY() + 1e-9,
+          "annotationClampedAtPageBottom: inside page bounds");
+    CHECK(y + blockH <= bbox.top() + 1e-9 || y >= bbox.bottom() - 1e-9,
+          "annotationClampedAtPageBottom: flipped above, no overlap with bbox");
+}
+
+static void test_annotationSurvivesWholeDocTransformPreserveExtensions() {
+    DocumentState doc;
+    QList<AtomId> oldAtoms = doc.molecule().addBenzeneRing(0.0, 0.0);
+    doc.placeStructureAnnotations(DocumentState::AnnotationKind::Name, {{oldAtoms, QStringLiteral("benzene"), 2.0, 0.4}});
+    StringResult mf = doc.molecule().toMolfile();
+    CHECK(mf.success, "annotationSurvivesWholeDocTransform: molfile ready");
+    CHECK(doc.deserializeMol(mf.value, false, /*preserveExtensions=*/true),
+          "annotationSurvivesWholeDocTransform: deserializeMol ok");
+    QList<AtomId> newAtoms = doc.molecule().atomIds();
+    doc.placeStructureAnnotations(DocumentState::AnnotationKind::Name, {{newAtoms, QStringLiteral("benzene-2"), 2.0, 0.4}});
+    CHECK(doc.molecule().textAnnotationIds().size() == 1,
+          "annotationSurvivesWholeDocTransform: updates in place without stacking");
+    doc.undo(); // undo name update
+    doc.undo(); // undo deserializeMol
+    doc.placeStructureAnnotations(DocumentState::AnnotationKind::Name, {{oldAtoms, QStringLiteral("benzene-orig"), 2.0, 0.4}});
+    CHECK(doc.molecule().textAnnotationIds().size() == 1,
+          "annotationSurvivesWholeDocTransform: undo restores links for original atoms");
+}
+
+static void test_annotationEmptyTextSkipped() {
+    DocumentState doc;
+    QList<AtomId> b1 = doc.molecule().addBenzeneRing(0.0, 0.0);
+    QList<AtomId> b2 = doc.molecule().addBenzeneRing(10.0, 0.0);
+    QList<TextId> ids = doc.placeStructureAnnotations(DocumentState::AnnotationKind::Name, {
+        {b1, QStringLiteral("   "), 1.0, 0.4},
+        {b2, QStringLiteral("right"), 1.0, 0.4}
+    });
+    CHECK(ids.size() == 2 && ids[0] == -1 && ids[1] >= 0, "annotationEmptyTextSkipped: returns -1 for empty");
+    CHECK(doc.molecule().textAnnotationIds().size() == 1, "annotationEmptyTextSkipped: only one text created");
+}
+
 int main() {
     test_sweep7Regressions();
     test_biopolymerImportReachesDocumentAtoms();
@@ -5789,6 +5986,17 @@ int main() {
     test_drawingStyleAndPageSettingsUndoAndInvariants();
     test_bugSweepRegressions();
     test_round2BugSweepRegressions();
+    test_annotationPlacedCentredBelow();
+    test_annotationReplacesNotStacks();
+    test_annotationSurvivesAtomAdd();
+    test_annotationRecreatedAfterUserDelete();
+    test_annotationKeepsUserMovedPosition();
+    test_copyThenGenerateShiftsProperties();
+    test_copyThenGenerateUndoThenRegenerate();
+    test_annotationBatchUndoRedo();
+    test_annotationClampedAtPageBottom();
+    test_annotationSurvivesWholeDocTransformPreserveExtensions();
+    test_annotationEmptyTextSkipped();
     std::printf("Summary: %d passed, %d failed.\n", g_pass, g_fail);
     return g_fail == 0 ? 0 : 1;
 }

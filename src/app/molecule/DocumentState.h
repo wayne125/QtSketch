@@ -15,6 +15,7 @@
 // undo/redo.
 
 #include "EditableMolecule.h"
+#include "StructureScope.h"
 #include "BiopolymerSequenceView.h"
 #include "BiopolymerState.h"
 #include "BiopolymerImportSession.h"
@@ -457,7 +458,30 @@ public:
     // `if (!plainStr || !String(plainStr).trim()) return`.
     TextId addText(const QString& plainStr, double x, double y, bool bold, bool italic);
     void updateText(TextId id, const QString& plainStr, bool bold, bool italic);
+    void moveText(TextId id, double x, double y);
     void deleteText(TextId id);
+
+    static constexpr double placeMinX() { return kPlaceMinX; }
+    static constexpr double placeMaxX() { return kPlaceMaxX; }
+    static constexpr double placeMinY() { return kPlaceMinY; }
+    static constexpr double placeMaxY() { return kPlaceMaxY; }
+
+    enum class AnnotationKind { Name, Properties };
+    struct AnnotationItem {
+        QList<AtomId> atomIds;   // the structure this text belongs to
+        QString text;            // may contain '\n'
+        double width = 0;        // rendered width of the widest line, model units (measured at scale=1.0)
+        double lineHeight = 0;   // model units per line (measured at scale=1.0: 1.25 * fontPx / bondLength)
+    };
+    struct AnnotationLinkRemap {
+        QList<AtomId> oldAtomIds;
+        QList<AtomId> newAtomIds;
+    };
+    // Places or updates one text per item, all inside ONE EditCommand (affectsChemistry = false).
+    // Returns the text ids in item order (-1 for skipped items).
+    QList<TextId> placeStructureAnnotations(AnnotationKind kind, const QList<AnnotationItem>& items);
+    // Rewrites lastAtomIds of links overlapping each entry's oldAtomIds to newAtomIds (highest non-zero Jaccard).
+    void remapAnnotationLinks(const QList<AnnotationLinkRemap>& remaps);
 
     // Bracket selection (50-reactions.js's addBracketSelection): bbox over the current
     // selection's atoms (and bond endpoints), padded by 0.8, pushed onto EditableMolecule's
@@ -791,6 +815,14 @@ private:
     static QList<int> shortestRingThroughBond(int moleculeHandle, int bondIdx);   // atom indices, or empty if none
     double chooseEmptySide(double qax, double qay, double qbx, double qby, AtomId excludeA, AtomId excludeB,
                            double cursorX, double cursorY) const;
+
+    struct AnnotationLink {
+        TextId textId = -1;
+        AnnotationKind kind = AnnotationKind::Name;
+        QList<AtomId> lastAtomIds;
+        QPointF placedAt;
+    };
+    QList<AnnotationLink> m_annotationLinks; // memory only, not serialized
 
     EditableMolecule m_molecule;
     BiopolymerSequenceView m_bioView;
