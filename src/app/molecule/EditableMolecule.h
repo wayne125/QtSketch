@@ -194,10 +194,12 @@ public:
     // entirely rather than surfacing it to the caller. Error StringResult if any id is unknown
     // or the resulting submolecule has zero atoms.
     // forNaming=true extracts from the same E/Z-safe clone molfileForNaming() uses.
-    // atomOrder, when given, receives the atom ids in the order the molfile lists them.
+    // atomOrder / bondOrder, when given, are cleared first and receive the atom / bond ids
+    // in the deterministic order the molfile lists them.
     StringResult submoleculeMolfile(const QList<AtomId>& atomIds, const QList<BondId>& bondIds,
                                     bool forNaming = false,
-                                    QList<AtomId>* atomOrder = nullptr) const;
+                                    QList<AtomId>* atomOrder = nullptr,
+                                    QList<BondId>* bondOrder = nullptr) const;
 
     // Replaces this object's content IN PLACE, in its OWN existing Indigo session (never
     // touches m_session) -- this is what keeps snapshot()/restore() undo-compatible across a

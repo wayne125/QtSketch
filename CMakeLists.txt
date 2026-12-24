@@ -703,6 +703,8 @@ add_library(molecule_model STATIC
     src/app/molecule/EditCommand.h
     src/app/molecule/EditableMolecule.h
     src/app/molecule/EditableMolecule.cpp
+    src/app/molecule/StructureScope.h
+    src/app/molecule/StructureScope.cpp
     src/app/molecule/DocumentState.h
     src/app/molecule/DocumentState.cpp
     src/app/molecule/TemplateLibrary.h
@@ -799,6 +801,11 @@ qt_add_executable(editable_molecule_test tests/editable_molecule_test.cpp)
 target_link_libraries(editable_molecule_test PRIVATE molecule_model)
 target_compile_definitions(editable_molecule_test PRIVATE SKETCH_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
 add_test(NAME editable_molecule_test COMMAND editable_molecule_test)
+
+qt_add_executable(structure_scope_test tests/structure_scope_test.cpp)
+target_link_libraries(structure_scope_test PRIVATE molecule_model)
+target_compile_definitions(structure_scope_test PRIVATE SKETCH_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
+add_test(NAME structure_scope_test COMMAND structure_scope_test)
 
 qt_add_executable(placement_engines_test tests/placement_engines_test.cpp src/app/PlacementEngines.h src/app/PlacementEngines.cpp)
 target_include_directories(placement_engines_test PRIVATE

@@ -751,18 +751,27 @@ int EditableMolecule::namingClone() const {
 }
 
 StringResult EditableMolecule::submoleculeMolfile(const QList<AtomId>& atomIds, const QList<BondId>& bondIds,
-                                                  bool forNaming, QList<AtomId>* atomOrder) const {
+                                                  bool forNaming, QList<AtomId>* atomOrder,
+                                                  QList<BondId>* bondOrder) const {
+    if (atomOrder) atomOrder->clear();
+    if (bondOrder) bondOrder->clear();
     StringResult r;
     if (m_mol < 0) { r.error = QStringLiteral("invalid molecule"); return r; }
     activateSession();
 
     QSet<AtomId> effectiveAtoms(atomIds.begin(), atomIds.end());
-    for (BondId bid : bondIds) {
+    QSet<BondId> effectiveBonds(bondIds.begin(), bondIds.end());
+    for (BondId bid : effectiveBonds) {
         AtomId a = -1, b = -1;
         if (!bondEndpoints(bid, a, b)) { r.error = QStringLiteral("unknown bond id"); return r; }
         effectiveAtoms.insert(a);
         effectiveAtoms.insert(b);
     }
+
+    QList<AtomId> sortedAtoms(effectiveAtoms.begin(), effectiveAtoms.end());
+    std::sort(sortedAtoms.begin(), sortedAtoms.end());
+    QList<BondId> sortedBonds(effectiveBonds.begin(), effectiveBonds.end());
+    std::sort(sortedBonds.begin(), sortedBonds.end());
 
     QHash<AtomId, int> atomIndexLookup;
     QHash<BondId, int> bondIndexLookup;
@@ -777,15 +786,18 @@ StringResult EditableMolecule::submoleculeMolfile(const QList<AtomId>& atomIds, 
     }
 
     QList<int> vertexIdx;
-    for (AtomId aid : effectiveAtoms) {
+    vertexIdx.reserve(sortedAtoms.size());
+    for (AtomId aid : sortedAtoms) {
         if (!atomIndexLookup.contains(aid)) { r.error = QStringLiteral("unknown atom id"); return r; }
         vertexIdx.append(atomIndexLookup.value(aid));
         if (atomOrder) atomOrder->append(aid);
     }
     QList<int> edgeIdx;
-    for (BondId bid : bondIds) {
+    edgeIdx.reserve(sortedBonds.size());
+    for (BondId bid : sortedBonds) {
         if (!bondIndexLookup.contains(bid)) { r.error = QStringLiteral("unknown bond id"); return r; }
         edgeIdx.append(bondIndexLookup.value(bid));
+        if (bondOrder) bondOrder->append(bid);
     }
 
     if (vertexIdx.isEmpty()) { r.error = QStringLiteral("empty selection"); return r; }
