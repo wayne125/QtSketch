@@ -438,6 +438,31 @@ static void test_movableCleanAtomsFusedBridgehead() {
     CHECK(movable == expected, "movableCleanAtomsFusedBridgehead: bridgeheads stay fixed");
 }
 
+static void test_movableCleanAtomsAlternatingBondsStayFixed() {
+    EditableMolecule mol;
+    QList<AtomId> ring = addHexRing(mol, 0.0, 0.0, 1.5, false);
+    QList<BondId> ringBonds = mol.bondIds();
+    CHECK(ringBonds.size() == 6, "movableCleanAtomsAlternatingBondsStayFixed: 6 ring bonds");
+
+    SelectionState sel;
+    for (int i = 0; i < 6; i += 2) {
+        BondId chosen = -1;
+        for (BondId bid : ringBonds) {
+            AtomId a = -1, b = -1;
+            if (mol.bondEndpoints(bid, a, b) &&
+                ((a == ring[i] && b == ring[(i + 1) % 6]) ||
+                 (b == ring[i] && a == ring[(i + 1) % 6]))) {
+                chosen = bid;
+                break;
+            }
+        }
+        CHECK(chosen >= 0, "movableCleanAtomsAlternatingBondsStayFixed: found alternating bond");
+        sel.bonds.insert(chosen);
+    }
+    auto movable = StructureScope::movableCleanAtoms(mol, sel);
+    CHECK(movable.isEmpty(), "movableCleanAtomsAlternatingBondsStayFixed: ring stays fixed");
+}
+
 int main() {
     unsigned long long session = indigoAllocSessionId();
     indigoSetSessionId(session);
@@ -466,6 +491,7 @@ int main() {
     test_structureMolfileKeepsSuperatom();
     test_movableCleanAtomsRingRule();
     test_movableCleanAtomsFusedBridgehead();
+    test_movableCleanAtomsAlternatingBondsStayFixed();
 
     indigoReleaseSessionId(session);
     std::printf("Summary: %d passed, %d failed.\n", g_pass, g_fail);

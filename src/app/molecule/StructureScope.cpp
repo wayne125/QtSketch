@@ -395,10 +395,23 @@ StringResult structureMolfile(const EditableMolecule& mol, const QList<AtomId>& 
 
 QSet<AtomId> movableCleanAtoms(const EditableMolecule& mol, const SelectionState& sel) {
     const QSet<AtomId> S = selectionAtoms(mol, sel);
+    const QList<AtomId> allAtoms = mol.atomIds();
+    const QSet<AtomId> existing(allAtoms.begin(), allAtoms.end());
+    QSet<AtomId> explicitOrSGroupAtoms;
+    for (AtomId id : sel.atoms) {
+        if (existing.contains(id)) {
+            explicitOrSGroupAtoms.insert(id);
+            continue;
+        }
+        for (AtomId member : mol.sgroupMemberAtomIds(id)) {
+            if (existing.contains(member)) explicitOrSGroupAtoms.insert(member);
+        }
+    }
     QSet<BondId> selectedBonds = sel.bonds;
     for (BondId bid : mol.bondIds()) {
         AtomId a = -1, b = -1;
-        if (mol.bondEndpoints(bid, a, b) && S.contains(a) && S.contains(b)) {
+        if (mol.bondEndpoints(bid, a, b) &&
+            explicitOrSGroupAtoms.contains(a) && explicitOrSGroupAtoms.contains(b)) {
             selectedBonds.insert(bid);
         }
     }
