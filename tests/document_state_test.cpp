@@ -5768,6 +5768,28 @@ static void test_copyThenGenerateShiftsProperties() {
     CHECK(std::abs(pyUndo - py0) < 1e-9, "copyThenGenerateShiftsProperties: undo restores props to slot 1");
 }
 
+static void test_generateAfterMovedNameAboveShiftsPropsAbove() {
+    DocumentState doc;
+    QList<AtomId> atoms = doc.molecule().addBenzeneRing(0.0, 0.0);
+    const QRectF bbox = StructureScope::visibleAtomBBox(doc.molecule(), atoms);
+
+    QList<TextId> nIds = doc.placeStructureAnnotations(DocumentState::AnnotationKind::Name,
+        {{atoms, QStringLiteral("benzene"), 2.0, 0.2}});
+    QList<TextId> pIds = doc.placeStructureAnnotations(DocumentState::AnnotationKind::Properties,
+        {{atoms, QStringLiteral("MW: 78.11"), 2.0, 0.2}});
+
+    const double movedNameY = bbox.top() - 0.5;
+    doc.moveText(nIds[0], 0.0, movedNameY);
+
+    doc.placeStructureAnnotations(DocumentState::AnnotationKind::Name,
+        {{atoms, QStringLiteral("benzene"), 2.0, 0.2}});
+
+    double px = 0.0, py = 0.0; QString pc; bool pb = false, pi = false;
+    doc.molecule().textAnnotationContent(pIds[0], px, py, pc, pb, pi);
+    CHECK(py + 0.2 <= movedNameY + 1e-6,
+          "generateAfterMovedNameAboveShiftsPropsAbove: props placed above moved name without overlapping structure");
+}
+
 static void test_copyThenGenerateUndoThenRegenerate() {
     DocumentState doc;
     QList<AtomId> atoms = doc.molecule().addBenzeneRing(0.0, 0.0);
@@ -6087,6 +6109,36 @@ static void test_spliceIonizeDoesNotMoveUnselectedCounterion() {
           std::abs(newABBox.center().x() - oldACenter.x()) < 1e-6 &&
           std::abs(newABBox.center().y() - oldACenter.y()) < 1e-6,
           "spliceIonizeDoesNotMoveUnselectedCounterion: A+ re-centred to old A centre");
+}
+
+static void test_splicePreservesHydrogenBondToUnselected() {
+    DocumentState doc;
+    QList<AtomId> ring = doc.molecule().addBenzeneRing(0.0, 0.0);
+    AtomId partner = doc.molecule().addAtom(QStringLiteral("O"), 4.0, 0.0);
+    BondId hb = doc.molecule().addBond(ring[0], partner, 10);
+    CHECK(hb >= 0, "splicePreservesHydrogenBondToUnselected: order-10 H-bond created");
+
+    doc.addAtomToSelection(ring[0]);
+    const double bl = doc.drawingStyle().bondLength;
+    const auto scoped = StructureScope::scopeStructures(doc.molecule(), doc.selection(), bl);
+    CHECK(scoped.size() == 1 && scoped[0].atomIds.size() == 6,
+          "splicePreservesHydrogenBondToUnselected: selects ring only");
+
+    const StringResult res = StructureScope::structureMolfile(doc.molecule(), scoped[0].atomIds, false, nullptr);
+    CHECK(res.success, "splicePreservesHydrogenBondToUnselected: serialized");
+    CHECK(doc.spliceStructures(scoped, res.value),
+          "splicePreservesHydrogenBondToUnselected: splice preserves H-bond");
+
+    bool foundHBond = false;
+    for (BondId bid : doc.molecule().bondIds()) {
+        AtomId a = -1, b = -1;
+        if (!doc.molecule().bondEndpoints(bid, a, b)) continue;
+        if (doc.molecule().bondOrder(bid) == 10 && (a == partner || b == partner)) {
+            foundHBond = true;
+            break;
+        }
+    }
+    CHECK(foundHBond, "splicePreservesHydrogenBondToUnselected: order-10 H-bond still attached to partner");
 }
 
 static void test_spliceRejectsEmptyMolfile() {
@@ -6477,6 +6529,7 @@ int main() {
     test_annotationRecreatedAfterUserDelete();
     test_annotationKeepsUserMovedPosition();
     test_copyThenGenerateShiftsProperties();
+    test_generateAfterMovedNameAboveShiftsPropsAbove();
     test_copyThenGenerateUndoThenRegenerate();
     test_annotationBatchUndoRedo();
     test_annotationClampedAtPageBottom();
@@ -6489,6 +6542,7 @@ int main() {
     test_splicePreservesContractedSuperatom();
     test_spliceContractedSuperatomPreservesVisibleCentre();
     test_spliceIonizeDoesNotMoveUnselectedCounterion();
+    test_splicePreservesHydrogenBondToUnselected();
     test_spliceRejectsEmptyMolfile();
     test_scopedSerializeIgnoresReactionArrows();
     test_scopedCheckIssuesRemapsAtomsAndBonds();

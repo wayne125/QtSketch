@@ -569,7 +569,6 @@ static bool isManagedStructureJob(const QString& kind) {
            kind == QStringLiteral("ionize");
 }
 void V8Process::cancelPendingJobs() {
-    m_pendingScope.remove(QStringLiteral("check"));
     for (auto it = m_pendingScope.begin(); it != m_pendingScope.end(); ++it) {
         it->canceled = true;
         it->structures.clear();
@@ -647,7 +646,7 @@ void V8Process::requestSerialize(const QString& reqId) {
             QList<AtomId> atomOrder;
             QList<BondId> bondOrder;
             const StringResult r = StructureScope::structureMolfile(mol, unionAtoms, false, &atomOrder, &bondOrder);
-            if (isMutatingScoped || (isCheck && r.success)) {
+            if (isMutatingScoped || isCheck) {
                 PendingScope scope;
                 scope.mode = PendingMode::SelectionSplice;
                 scope.editRevision = m_docState->editRevision();
@@ -655,6 +654,8 @@ void V8Process::requestSerialize(const QString& reqId) {
                     scope.structures = structs;
                     scope.atomOrder = atomOrder;
                     scope.bondOrder = bondOrder;
+                } else if (isCheck) {
+                    scope.canceled = true;
                 }
                 m_pendingScope.insert(reqId, std::move(scope));
             }
@@ -667,7 +668,7 @@ void V8Process::requestSerialize(const QString& reqId) {
         }
     }
 
-    if (managedMutating) {
+    if (managedMutating || reqId == QStringLiteral("check")) {
         PendingScope scope;
         scope.mode = PendingMode::WholeDoc;
         scope.editRevision = m_docState->editRevision();
@@ -791,15 +792,22 @@ QVariantList V8Process::pendingCleanIndices() const {
     }
     return indices;
 }
-bool V8Process::applyScopedCheckIssues(const QString& jsonMap) {
+QString V8Process::applyScopedCheckIssues(const QString& jsonMap) {
     const QString key = QStringLiteral("check");
-    if (!m_pendingScope.contains(key)) return false;
+    if (!m_pendingScope.contains(key)) return QStringLiteral("no_scope");
     const PendingScope entry = m_pendingScope.take(key);
-    if (entry.canceled || entry.editRevision != m_docState->editRevision()) return false;
+    if (entry.canceled || entry.editRevision != m_docState->editRevision()) {
+        return QStringLiteral("canceled");
+    }
+    if (entry.mode == PendingMode::WholeDoc) {
+        return QStringLiteral("whole_doc_fallback");
+    }
 
     QJsonParseError err;
     const QJsonDocument doc = QJsonDocument::fromJson(jsonMap.toUtf8(), &err);
-    if (err.error != QJsonParseError::NoError || !doc.isObject()) return false;
+    if (err.error != QJsonParseError::NoError || !doc.isObject()) {
+        return QStringLiteral("canceled");
+    }
 
     const EditableMolecule& mol = m_docState->molecule();
     const QList<AtomId> docAtomOrder = mol.atomIdsInIndigoOrder();
@@ -836,7 +844,7 @@ bool V8Process::applyScopedCheckIssues(const QString& jsonMap) {
     outRoot.insert(QStringLiteral("issues"), outIssues);
     m_docState->setCheckIssues(QString::fromUtf8(QJsonDocument(outRoot).toJson(QJsonDocument::Compact)));
     applyLocalState(QStringLiteral("checkUpdated"));
-    return true;
+    return QStringLiteral("applied");
 }
 void V8Process::requestMolfileForNaming(const QString& reqId) {
     QString mf = getMolfileForNaming();

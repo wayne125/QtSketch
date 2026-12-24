@@ -85,7 +85,7 @@ public:
     Q_INVOKABLE void placeStructureAnnotations(const QString& kind, const QVariantList& items);
     Q_INVOKABLE QString applyPendingJobResult(const QString& kind, const QString& molfile); // "applied" | "whole_doc_fallback" | "canceled" | "failed" | "unmanaged"
     Q_INVOKABLE void clearPendingJob(const QString& kind);
-    Q_INVOKABLE bool applyScopedCheckIssues(const QString& jsonMap);
+    Q_INVOKABLE QString applyScopedCheckIssues(const QString& jsonMap); // "applied" | "whole_doc_fallback" | "canceled" | "no_scope"
     Q_INVOKABLE QVariantList pendingCleanIndices() const;
     Q_INVOKABLE void requestMolfileForNaming(const QString& reqId);
     Q_INVOKABLE QString getStructure(const QString& fmt);

@@ -1327,7 +1327,8 @@ ApplicationWindow {
                     window._explicitCheckReqId = 0
                     const target = window.calcTarget(requestId, false)
                     if (!activeCanvas || target !== activeCanvas || !activeSketch) return
-                    if (!activeSketch.applyScopedCheckIssues(structuredJson)) {
+                    const checkOutcome = activeSketch.applyScopedCheckIssues(structuredJson)
+                    if (checkOutcome === "no_scope" || checkOutcome === "whole_doc_fallback") {
                         activeSketch.setCheckIssues(structuredJson)
                     }
                     return

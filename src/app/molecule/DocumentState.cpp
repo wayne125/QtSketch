@@ -1980,12 +1980,13 @@ QList<TextId> DocumentState::placeStructureAnnotations(AnnotationKind kind, cons
                         const int pLines = pContent.count(QLatin1Char('\n')) + 1;
                         const double pBlockH = pLines * lh;
                         const double pMaxY = std::max(kPlaceMinY, kPlaceMaxY - pBlockH);
-                        double py2 = flippedAbove
+                        const bool nameAbove = (finalY + lineCount * lh <= bbox.top() + 1e-6);
+                        double py2 = nameAbove
                             ? std::clamp(finalY - 0.5 * lh - pBlockH, kPlaceMinY, pMaxY)
                             : finalY + lineCount * lh + 0.5 * lh;
-                        if (!flippedAbove && py2 > pMaxY && (bbox.top() - gap - pBlockH) >= kPlaceMinY) {
+                        if (!nameAbove && py2 > pMaxY && (bbox.top() - gap - pBlockH) >= kPlaceMinY) {
                             py2 = bbox.top() - gap - pBlockH;
-                        } else if (!flippedAbove) {
+                        } else if (!nameAbove) {
                             py2 = std::clamp(py2, kPlaceMinY, pMaxY);
                         }
                         if (std::abs(py - py2) > 1e-9) {
@@ -2150,6 +2151,26 @@ bool DocumentState::spliceStructures(const QList<StructureInfo>& oldStructures, 
         }
     }
 
+    struct CrossBond {
+        AtomId outside = -1;
+        int order = 0;
+        QString insideSymbol;
+        QPointF insidePos;
+    };
+    QList<CrossBond> crossBonds;
+    for (BondId bid : m_molecule.bondIds()) {
+        AtomId a = -1, b = -1;
+        if (!m_molecule.bondEndpoints(bid, a, b)) continue;
+        const bool aIn = oldAtomSet.contains(a);
+        const bool bIn = oldAtomSet.contains(b);
+        if (aIn == bIn) continue;
+        const AtomId inside = aIn ? a : b;
+        const AtomId outside = aIn ? b : a;
+        double ix = 0.0, iy = 0.0;
+        if (!m_molecule.atomPos(inside, ix, iy)) continue;
+        crossBonds.append({outside, m_molecule.bondOrder(bid), m_molecule.atomSymbol(inside), QPointF(ix, iy)});
+    }
+
     EditableMolecule& mol = m_molecule;
     auto before = std::make_shared<MoleculeSnapshot>(mol.snapshot());
     const QList<AnnotationLink> beforeLinks = m_annotationLinks;
@@ -2241,6 +2262,33 @@ bool DocumentState::spliceStructures(const QList<StructureInfo>& oldStructures, 
                     double ax = 0.0, ay = 0.0;
                     if (mol.atomPos(aid, ax, ay)) mol.setAtomPos(aid, ax + shift.x(), ay + shift.y());
                 }
+            }
+        }
+    }
+
+    // Restore cross-boundary bonds (for example, order-10 hydrogen bonds to unselected
+    // components) onto the closest matching replacement atom. Reject the splice if any
+    // such bond cannot be preserved.
+    if (!crossBonds.isEmpty()) {
+        const double maxMatchDist = std::max(0.75 * bl, 1.0);
+        for (const CrossBond& cb : crossBonds) {
+            AtomId bestAtom = -1;
+            double bestDist = std::numeric_limits<double>::infinity();
+            for (AtomId newAid : ins.createdAtoms) {
+                if (mol.atomSymbol(newAid) != cb.insideSymbol) continue;
+                double nx = 0.0, ny = 0.0;
+                if (!mol.atomPos(newAid, nx, ny)) continue;
+                const double d = std::hypot(nx - cb.insidePos.x(), ny - cb.insidePos.y());
+                if (d < bestDist) {
+                    bestDist = d;
+                    bestAtom = newAid;
+                }
+            }
+            if (bestAtom < 0 || bestDist > maxMatchDist ||
+                (mol.findBond(bestAtom, cb.outside) < 0 && mol.addBond(bestAtom, cb.outside, cb.order) < 0)) {
+                mol.restore(*before);
+                m_annotationLinks = beforeLinks;
+                return false;
             }
         }
     }
