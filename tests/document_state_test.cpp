@@ -5988,9 +5988,21 @@ static void test_splicePreservesContractedSuperatom() {
 static void test_spliceRejectsEmptyMolfile() {
     DocumentState doc;
     doc.molecule().addBenzeneRing(0.0, 0.0);
+    doc.molecule().addBenzeneRing(12.0, 0.0);
     auto structs = StructureScope::structures(doc.molecule(), doc.drawingStyle().bondLength);
-    CHECK(!doc.spliceStructures(structs, QString()), "spliceRejectsEmptyMolfile: returns false");
-    CHECK(!doc.canUndo(), "spliceRejectsEmptyMolfile: no undo entry pushed");
+    CHECK(structs.size() == 2 && doc.molecule().atomCount() == 12,
+          "spliceRejectsEmptyMolfile: two structures present");
+    CHECK(!doc.spliceStructures({structs[1]}, QString()), "spliceRejectsEmptyMolfile: empty string returns false");
+    CHECK(!doc.canUndo() && doc.molecule().atomCount() == 12,
+          "spliceRejectsEmptyMolfile: empty string leaves both structures and undo stack unchanged");
+
+    const StringResult emptyV2000 = EditableMolecule().toMolfile();
+    CHECK(emptyV2000.success && !emptyV2000.value.isEmpty(),
+          "spliceRejectsEmptyMolfile: 0-atom V2000 molfile is non-empty");
+    CHECK(!doc.spliceStructures({structs[1]}, emptyV2000.value),
+          "spliceRejectsEmptyMolfile: 0-atom V2000 returns false");
+    CHECK(!doc.canUndo() && doc.molecule().atomCount() == 12,
+          "spliceRejectsEmptyMolfile: 0-atom V2000 leaves both structures intact");
 }
 
 static void test_scopedSerializeIgnoresReactionArrows() {

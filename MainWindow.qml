@@ -519,28 +519,38 @@ ApplicationWindow {
         let problem = ""
         let applied = false
         if (!molfile) {
+            const t = asyncTarget(kind, "")
+            if (t && t.sketch) t.sketch.applyPendingJobResult(kind, "")
             problem = label + ": no result. The structure may be empty or not supported by this operation."
         } else {
             const target = asyncTarget(kind, label)
-            if (target && target.sketch && target.sketch.applyPendingJobResult(kind, molfile)) {
-                target.refresh()
-                return true
-            }
-            const centerOnPage = (kind === "load_input")
-            const preserveExt = (kind === "layout" || kind === "clean2d" || kind === "aromatize" ||
-                                 kind === "dearomatize" || kind === "unfoldH" || kind === "foldH" ||
-                                 kind === "normalize" || kind === "standardize" || kind === "ionize" ||
-                                 kind === "mapping")
-            if (target && !target.loadMolfile(molfile, centerOnPage, preserveExt)) {
-                problem = label + ": the result could not be loaded into the document."
-            } else if (target) {
-                applied = true
-                if (kind === "load_input" || kind === "biopolymer") {
-                    const tTag = _asyncTags[kind]
-                    if (tTag && tTag.docId !== undefined) clearDocSaveAssociation(tTag.docId)
+            if (target && target.sketch) {
+                const scopeOutcome = target.sketch.applyPendingJobResult(kind, molfile)
+                if (scopeOutcome === "applied") {
+                    target.refresh()
+                    return true
                 }
-                if (!preserveExt && target === activeCanvas) {
-                    window.centerViewOnPage()
+                if (scopeOutcome === "failed") {
+                    problem = label + ": the result could not be applied to the selection."
+                }
+            }
+            if (!problem) {
+                const centerOnPage = (kind === "load_input")
+                const preserveExt = (kind === "layout" || kind === "clean2d" || kind === "aromatize" ||
+                                     kind === "dearomatize" || kind === "unfoldH" || kind === "foldH" ||
+                                     kind === "normalize" || kind === "standardize" || kind === "ionize" ||
+                                     kind === "mapping")
+                if (target && !target.loadMolfile(molfile, centerOnPage, preserveExt)) {
+                    problem = label + ": the result could not be loaded into the document."
+                } else if (target) {
+                    applied = true
+                    if (kind === "load_input" || kind === "biopolymer") {
+                        const tTag = _asyncTags[kind]
+                        if (tTag && tTag.docId !== undefined) clearDocSaveAssociation(tTag.docId)
+                    }
+                    if (!preserveExt && target === activeCanvas) {
+                        window.centerViewOnPage()
+                    }
                 }
             }
         }

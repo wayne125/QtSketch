@@ -710,18 +710,18 @@ void V8Process::placeStructureAnnotations(const QString& kind, const QVariantLis
     m_docState->placeStructureAnnotations(k, list);
     applyLocalState();
 }
-bool V8Process::applyPendingJobResult(const QString& kind, const QString& molfile) {
-    if (!m_pendingScope.contains(kind)) return false;
+QString V8Process::applyPendingJobResult(const QString& kind, const QString& molfile) {
+    if (!m_pendingScope.contains(kind)) return QStringLiteral("no_scope");
     const PendingScope entry = m_pendingScope.take(kind);
-    if (entry.editRevision != m_docState->editRevision()) return false;
+    if (entry.editRevision != m_docState->editRevision()) return QStringLiteral("failed");
     if (entry.coord.has_value()) {
-        if (!m_docState->applyCoordinateJob(*entry.coord, molfile)) return false;
+        if (!m_docState->applyCoordinateJob(*entry.coord, molfile)) return QStringLiteral("no_scope");
         applyLocalState();
-        return true;
+        return QStringLiteral("applied");
     }
-    if (!m_docState->spliceStructures(entry.structures, molfile)) return false;
+    if (!m_docState->spliceStructures(entry.structures, molfile)) return QStringLiteral("failed");
     applyLocalState();
-    return true;
+    return QStringLiteral("applied");
 }
 QVariantList V8Process::pendingCleanIndices() const {
     QVariantList indices;
