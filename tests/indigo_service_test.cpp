@@ -252,6 +252,66 @@ static void testRequestNumbers() {
     CHECK(searches.value(23) == QLatin1String("error"), "a refused search is answered with its number too");
 }
 
+static void test_clean2dSubsetKeepsOtherAtoms() {
+    IndigoService& service = *g_service;
+    // Benzene (indices 0..5) + propane chain (6, 7, 8) with distorted bond lengths (2.8 and 0.6).
+    const int mol = indigoCreateMolecule();
+    int r[6];
+    for (int i = 0; i < 6; ++i) {
+        r[i] = indigoAddAtom(mol, "C");
+        const double ang = i * (M_PI / 3.0);
+        indigoSetXYZ(r[i], static_cast<float>(1.5 * std::cos(ang)), static_cast<float>(1.5 * std::sin(ang)), 0.0f);
+    }
+    for (int i = 0; i < 6; ++i) indigoAddBond(r[i], r[(i + 1) % 6], i % 2 == 0 ? 2 : 1);
+    const int c6 = indigoAddAtom(mol, "C"); indigoSetXYZ(c6, 4.3f, 0.0f, 0.0f); // stretched 2.8
+    const int c7 = indigoAddAtom(mol, "C"); indigoSetXYZ(c7, 4.9f, 0.0f, 0.0f); // compressed 0.6
+    const int c8 = indigoAddAtom(mol, "C"); indigoSetXYZ(c8, 7.7f, 0.0f, 0.0f); // stretched 2.8
+    indigoAddBond(r[0], c6, 1);
+    indigoAddBond(c6, c7, 1);
+    indigoAddBond(c7, c8, 1);
+    const QString input = QString::fromUtf8(indigoMolfile(mol));
+    indigoFree(mol);
+
+    auto readCoords = [](const QString& mf) {
+        QList<QPointF> pts;
+        const int m = indigoLoadMoleculeFromString(mf.toUtf8().constData());
+        const int it = indigoIterateAtoms(m);
+        int a;
+        while ((a = indigoNext(it)) > 0) {
+            const float* xyz = indigoXYZ(a);
+            pts.append(QPointF(xyz[0], xyz[1]));
+            indigoFree(a);
+        }
+        indigoFree(it);
+        indigoFree(m);
+        return pts;
+    };
+    const QList<QPointF> before = readCoords(input);
+
+    QString out;
+    QEventLoop loop;
+    QObject::connect(&service, &IndigoService::clean2dFinished, &loop, [&](const QString& m) { out = m; loop.quit(); });
+    QTimer::singleShot(60000, &loop, &QEventLoop::quit);
+    QTimer::singleShot(0, &loop, [&]() { service.clean2d(input, QVariantList{6, 7, 8}); });
+    loop.exec();
+
+    CHECK(!out.isEmpty(), "clean2dSubsetKeepsOtherAtoms: output non-empty");
+    const QList<QPointF> after = readCoords(out);
+    CHECK(after.size() == before.size(), "clean2dSubsetKeepsOtherAtoms: atom count preserved");
+    bool ringSame = true;
+    for (int i = 0; i < 6; ++i) {
+        if (std::abs(after[i].x() - before[i].x()) > 1e-4 || std::abs(after[i].y() - before[i].y()) > 1e-4)
+            ringSame = false;
+    }
+    bool chainMoved = false;
+    for (int i = 6; i < 9; ++i) {
+        if (std::hypot(after[i].x() - before[i].x(), after[i].y() - before[i].y()) > 1e-2)
+            chainMoved = true;
+    }
+    CHECK(ringSame, "clean2dSubsetKeepsOtherAtoms: benzene atoms unchanged");
+    CHECK(chainMoved, "clean2dSubsetKeepsOtherAtoms: distorted chain atoms moved");
+}
+
 int main(int argc, char** argv) {
     qputenv("QT_QPA_PLATFORM", "offscreen");
     QGuiApplication app(argc, argv);
@@ -305,6 +365,7 @@ int main(int argc, char** argv) {
 
     testBatchFiles();
     testRequestNumbers();
+    test_clean2dSubsetKeepsOtherAtoms();
 
     std::printf("\nSummary: %d passed, %d failed.\n", g_pass, g_fail);
     return g_fail == 0 ? 0 : 1;

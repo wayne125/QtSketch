@@ -4,6 +4,7 @@
 #include <QObject>
 #include <QString>
 #include <QUrl>
+#include <QVariantList>
 #include <QtQml/qqml.h>
 #include <utility>
 #include "molecule/SdfBatch.h"
@@ -16,7 +17,7 @@ public:
     ~IndigoService();
 
     Q_INVOKABLE void layout(const QString &molfile);
-    Q_INVOKABLE void clean2d(const QString &molfile);
+    Q_INVOKABLE void clean2d(const QString &molfile, const QVariantList &atomIndices = QVariantList());
     Q_INVOKABLE void aromatize(const QString &molfile);
     Q_INVOKABLE void dearomatize(const QString &molfile);
     Q_INVOKABLE void unfoldHydrogens(const QString &molfile);

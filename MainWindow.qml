@@ -289,7 +289,7 @@ ApplicationWindow {
         }
         // One structure job at a time, so a late reply cannot land on another tab.
         if (window.isProcessing) return
-        if (op !== "layout" && op !== "aromatize") window.isProcessing = true
+        if (op !== "layout" && op !== "aromatize" && op !== "clean2d") window.isProcessing = true
         activeSketch.requestSerialize(op)
     }
 
@@ -1452,7 +1452,7 @@ ApplicationWindow {
                 pka_values: (data) => indigoSvc.pkaValues(data),
                 copy_mol: (data) => window.copyOrReport("MOL", data),
                 layout: (data) => { window.isProcessing = true; window.tagAsync("layout"); indigoSvc.layout(data); },
-                clean2d: (data) => { window.isProcessing = true; window.tagAsync("clean2d"); indigoSvc.clean2d(data); },
+                clean2d: (data) => { window.isProcessing = true; window.tagAsync("clean2d"); indigoSvc.clean2d(data, activeSketch ? activeSketch.pendingCleanIndices() : []); },
                 aromatize: (data) => { window.isProcessing = true; window.tagAsync("aromatize"); indigoSvc.aromatize(data); },
                 dearomatize: (data) => { window.isProcessing = true; window.tagAsync("dearomatize"); indigoSvc.dearomatize(data); },
                 unfoldH: (data) => { window.isProcessing = true; window.tagAsync("unfoldH"); indigoSvc.unfoldHydrogens(data); },
@@ -1626,6 +1626,11 @@ ApplicationWindow {
                     propPanel.iupacError = ""
                     syncFloatingPanel({ iupacError: "" })
                 }
+            }
+            function onStatusMessage(msg) {
+                messageDialogsGroup.workerErrorDialog.errorText = msg
+                messageDialogsGroup.workerErrorDialog.severe = false
+                messageDialogsGroup.workerErrorDialog.open()
             }
             function onErrorOccurred(error) {
                 window.isProcessing = false

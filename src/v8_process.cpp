@@ -559,6 +559,26 @@ void V8Process::requestSelectionStructure(const QString& reqId) {
 void V8Process::requestSerialize(const QString& reqId) {
     m_pendingScope.remove(reqId);
 
+    if (reqId == QStringLiteral("layout") || reqId == QStringLiteral("clean2d")) {
+        DocumentState::CoordinateJobBuild build = m_docState->buildCoordinateJob(reqId);
+        if (build.status == DocumentState::CoordinateJobStatus::EmptySelectionNoOp) {
+            emit statusMessage(QStringLiteral(
+                "Clean 2D: nothing to clean in the selection (partially selected rings stay fixed)."));
+            return;
+        }
+        if (build.status == DocumentState::CoordinateJobStatus::Ready) {
+            PendingScope scope;
+            scope.editRevision = m_docState->editRevision();
+            scope.coord = std::move(build.job);
+            scope.isSelectionClean = build.isSelectionClean;
+            m_pendingScope.insert(reqId, std::move(scope));
+            const StringResult r = m_docState->molecule().toMolfile();
+            emit structureReady(reqId, r.success ? r.value : QString());
+            return;
+        }
+        // WholeDocFallback falls through to normal rxn/mol routing.
+    }
+
     const bool isMutatingScoped =
         reqId == QStringLiteral("aromatize") ||
         reqId == QStringLiteral("dearomatize") ||
@@ -592,9 +612,12 @@ void V8Process::requestSerialize(const QString& reqId) {
             QList<BondId> bondOrder;
             const StringResult r = StructureScope::structureMolfile(mol, unionAtoms, false, &atomOrder, &bondOrder);
             if (r.success && (isMutatingScoped || isCheck)) {
-                m_pendingScope.insert(reqId, PendingScope{
-                    m_docState->editRevision(), structs, atomOrder, bondOrder
-                });
+                PendingScope scope;
+                scope.editRevision = m_docState->editRevision();
+                scope.structures = structs;
+                scope.atomOrder = atomOrder;
+                scope.bondOrder = bondOrder;
+                m_pendingScope.insert(reqId, std::move(scope));
             }
             emit structureReady(reqId, r.success ? r.value : QString());
             return;
@@ -691,9 +714,26 @@ bool V8Process::applyPendingJobResult(const QString& kind, const QString& molfil
     if (!m_pendingScope.contains(kind)) return false;
     const PendingScope entry = m_pendingScope.take(kind);
     if (entry.editRevision != m_docState->editRevision()) return false;
+    if (entry.coord.has_value()) {
+        if (!m_docState->applyCoordinateJob(*entry.coord, molfile)) return false;
+        applyLocalState();
+        return true;
+    }
     if (!m_docState->spliceStructures(entry.structures, molfile)) return false;
     applyLocalState();
     return true;
+}
+QVariantList V8Process::pendingCleanIndices() const {
+    QVariantList indices;
+    const QString key = QStringLiteral("clean2d");
+    if (!m_pendingScope.contains(key)) return indices;
+    const PendingScope& entry = m_pendingScope[key];
+    if (!entry.coord.has_value() || !entry.isSelectionClean) return indices;
+    const DocumentState::CoordinateJob& job = *entry.coord;
+    for (int i = 0; i < job.atomOrder.size(); ++i) {
+        if (job.movable.contains(job.atomOrder[i])) indices.append(i);
+    }
+    return indices;
 }
 bool V8Process::applyScopedCheckIssues(const QString& jsonMap) {
     const QString key = QStringLiteral("check");

@@ -6046,6 +6046,202 @@ static void test_scopedCheckIssuesRemapsAtomsAndBonds() {
           "scopedCheckIssuesRemapsAtomsAndBonds: bond warning hits second structure bond");
 }
 
+static void test_toMolfileMatchesAtomIdsInIndigoOrder() {
+    DocumentState doc;
+    QList<AtomId> b = doc.molecule().addBenzeneRing(0.0, 0.0);
+    AtomId n = doc.molecule().addAtom(QStringLiteral("N"), 5.0, 0.0);
+    doc.molecule().removeAtom(b[2]); // create sparse Indigo index hole
+    const QList<AtomId> order = doc.molecule().atomIdsInIndigoOrder();
+    StringResult mf = doc.molecule().toMolfile();
+    CHECK(mf.success, "toMolfileMatchesAtomIdsInIndigoOrder: serialized");
+    EditableMolecule scratch(mf.value);
+    const QList<AtomId> sOrder = scratch.atomIdsInIndigoOrder();
+    CHECK(sOrder.size() == order.size(), "toMolfileMatchesAtomIdsInIndigoOrder: same count");
+    bool symsMatch = (sOrder.size() == order.size());
+    for (int i = 0; i < order.size() && symsMatch; ++i) {
+        if (scratch.atomSymbol(sOrder[i]) != doc.molecule().atomSymbol(order[i])) symsMatch = false;
+    }
+    CHECK(symsMatch, "toMolfileMatchesAtomIdsInIndigoOrder: symbols match 1:1");
+    (void)n;
+}
+
+static void test_coordinateJobRecentresEachComponent() {
+    DocumentState doc;
+    doc.molecule().addBenzeneRing(0.0, 0.0);
+    doc.molecule().addBenzeneRing(12.0, 0.0);
+    auto build = doc.buildCoordinateJob(QStringLiteral("clean2d"));
+    CHECK(build.status == DocumentState::CoordinateJobStatus::Ready,
+          "coordinateJobRecentresEachComponent: Ready");
+    QList<StructureInfo> orig = StructureScope::rawComponents(doc.molecule());
+    for (auto& c : orig) c.bbox = StructureScope::rawAtomBBox(doc.molecule(), c.atomIds);
+
+    EditableMolecule shifted(doc.molecule().toMolfile().value);
+    for (AtomId aid : shifted.atomIds()) {
+        double x = 0, y = 0; shifted.atomPos(aid, x, y);
+        shifted.setAtomPos(aid, x + 10.0, y + 10.0);
+    }
+    CHECK(doc.applyCoordinateJob(build.job, shifted.toMolfile().value),
+          "coordinateJobRecentresEachComponent: applied");
+    QList<StructureInfo> after = StructureScope::rawComponents(doc.molecule());
+    for (int i = 0; i < 2; ++i) {
+        QRectF b = StructureScope::rawAtomBBox(doc.molecule(), after[i].atomIds);
+        CHECK(std::abs(b.center().x() - orig[i].bbox.center().x()) < 1e-6 &&
+              std::abs(b.center().y() - orig[i].bbox.center().y()) < 1e-6,
+              "coordinateJobRecentresEachComponent: component centred");
+    }
+}
+
+static void test_coordinateJobLayoutPreservesBondLength() {
+    DocumentState doc;
+    doc.molecule().addBenzeneRing(4.0, 2.0);
+    const double origBL = StructureScope::effectiveBondLength(doc.molecule(), doc.drawingStyle().bondLength);
+    QRectF origBox = StructureScope::rawAtomBBox(doc.molecule(), doc.molecule().atomIds());
+    auto build = doc.buildCoordinateJob(QStringLiteral("layout"));
+    CHECK(build.status == DocumentState::CoordinateJobStatus::Ready,
+          "coordinateJobLayoutPreservesBondLength: Ready");
+
+    // Simulate Indigo layout returning 1.0 bond-length coordinates shifted to origin.
+    EditableMolecule laidOut(doc.molecule().toMolfile().value);
+    QPointF c = laidOut.computeCentroid();
+    laidOut.scaleAllCoordinates(1.0 / origBL, c.x(), c.y());
+    CHECK(doc.applyCoordinateJob(build.job, laidOut.toMolfile().value),
+          "coordinateJobLayoutPreservesBondLength: applied");
+    const double afterBL = StructureScope::effectiveBondLength(doc.molecule(), doc.drawingStyle().bondLength);
+    QRectF afterBox = StructureScope::rawAtomBBox(doc.molecule(), doc.molecule().atomIds());
+    CHECK(std::abs(afterBL - origBL) < 1e-3,
+          "coordinateJobLayoutPreservesBondLength: bond length preserved");
+    CHECK(std::abs(afterBox.center().x() - origBox.center().x()) < 1e-6 &&
+          std::abs(afterBox.center().y() - origBox.center().y()) < 1e-6,
+          "coordinateJobLayoutPreservesBondLength: centre preserved");
+}
+
+static void test_coordinateJobPartialSelectionNoTranslate() {
+    DocumentState doc;
+    QList<AtomId> ring = doc.molecule().addBenzeneRing(0.0, 0.0);
+    AtomId iso = doc.molecule().addAtom(QStringLiteral("O"), 8.0, 5.0);
+    DocumentState::CoordinateJob job;
+    job.atomOrder = doc.molecule().atomIdsInIndigoOrder();
+    for (AtomId aid : job.atomOrder) job.elements.append(doc.molecule().atomSymbol(aid));
+    job.movable.insert(ring[0]);
+    job.movable.insert(ring[1]);
+
+    QHash<AtomId, QPointF> orig;
+    for (AtomId aid : job.atomOrder) {
+        double x = 0, y = 0; doc.molecule().atomPos(aid, x, y);
+        orig.insert(aid, QPointF(x, y));
+    }
+
+    EditableMolecule result(doc.molecule().toMolfile().value);
+    QList<AtomId> rOrder = result.atomIdsInIndigoOrder();
+    for (int i = 0; i < job.atomOrder.size(); ++i) {
+        if (job.atomOrder[i] == ring[0]) result.setAtomPos(rOrder[i], 3.0, 3.0);
+        if (job.atomOrder[i] == ring[1]) result.setAtomPos(rOrder[i], 4.0, 3.0);
+        // Simulate Indigo degree-0 quirk overwriting unselected isolated atom to (0,0).
+        if (job.atomOrder[i] == iso) result.setAtomPos(rOrder[i], 0.0, 0.0);
+    }
+    CHECK(doc.applyCoordinateJob(job, result.toMolfile().value),
+          "coordinateJobPartialSelectionNoTranslate: applied");
+    for (AtomId aid : job.atomOrder) {
+        double x = 0, y = 0; doc.molecule().atomPos(aid, x, y);
+        if (aid == ring[0]) CHECK(std::abs(x - 3.0) < 1e-4 && std::abs(y - 3.0) < 1e-4, "movable atom 0 updated");
+        else if (aid == ring[1]) CHECK(std::abs(x - 4.0) < 1e-4 && std::abs(y - 3.0) < 1e-4, "movable atom 1 updated");
+        else CHECK(x == orig[aid].x() && y == orig[aid].y(), "unselected atom bit-identical");
+    }
+}
+
+static void test_coordinateJobFullComponentRecentred() {
+    DocumentState doc;
+    QList<AtomId> b1 = doc.molecule().addBenzeneRing(0.0, 0.0);
+    QList<AtomId> b2 = doc.molecule().addBenzeneRing(12.0, 0.0);
+    QRectF b1Orig = StructureScope::rawAtomBBox(doc.molecule(), b1);
+    QHash<AtomId, QPointF> b2Orig;
+    for (AtomId aid : b2) {
+        double x = 0, y = 0; doc.molecule().atomPos(aid, x, y);
+        b2Orig.insert(aid, QPointF(x, y));
+    }
+    for (AtomId aid : b1) doc.addAtomToSelection(aid);
+    auto build = doc.buildCoordinateJob(QStringLiteral("clean2d"));
+    CHECK(build.status == DocumentState::CoordinateJobStatus::Ready && build.isSelectionClean,
+          "coordinateJobFullComponentRecentred: selection clean ready");
+    EditableMolecule shifted(doc.molecule().toMolfile().value);
+    for (AtomId aid : shifted.atomIds()) {
+        double x = 0, y = 0; shifted.atomPos(aid, x, y);
+        shifted.setAtomPos(aid, x + 5.0, y - 5.0);
+    }
+    CHECK(doc.applyCoordinateJob(build.job, shifted.toMolfile().value),
+          "coordinateJobFullComponentRecentred: applied");
+    QRectF b1After = StructureScope::rawAtomBBox(doc.molecule(), b1);
+    CHECK(std::abs(b1After.center().x() - b1Orig.center().x()) < 1e-6 &&
+          std::abs(b1After.center().y() - b1Orig.center().y()) < 1e-6,
+          "coordinateJobFullComponentRecentred: selected b1 recentred");
+    for (AtomId aid : b2) {
+        double x = 0, y = 0; doc.molecule().atomPos(aid, x, y);
+        CHECK(x == b2Orig[aid].x() && y == b2Orig[aid].y(),
+              "coordinateJobFullComponentRecentred: unselected b2 untouched");
+    }
+}
+
+static void test_coordinateJobEmptyMovableReturnsNoOp() {
+    DocumentState doc;
+    // Empty 0-atom canvas must NOT return EmptySelectionNoOp.
+    CHECK(doc.buildCoordinateJob(QStringLiteral("clean2d")).status ==
+          DocumentState::CoordinateJobStatus::WholeDocFallback,
+          "coordinateJobEmptyMovableReturnsNoOp: empty doc is WholeDocFallback");
+    QList<AtomId> ring = doc.molecule().addBenzeneRing(0.0, 0.0);
+    doc.addAtomToSelection(ring[0]);
+    doc.addAtomToSelection(ring[1]);
+    auto build = doc.buildCoordinateJob(QStringLiteral("clean2d"));
+    CHECK(build.status == DocumentState::CoordinateJobStatus::EmptySelectionNoOp,
+          "coordinateJobEmptyMovableReturnsNoOp: partial ring is EmptySelectionNoOp");
+}
+
+static void test_coordinateJobMismatchFallsBack() {
+    DocumentState doc;
+    doc.molecule().addBenzeneRing(0.0, 0.0);
+    auto build = doc.buildCoordinateJob(QStringLiteral("clean2d"));
+    EditableMolecule smaller(doc.molecule().toMolfile().value);
+    smaller.removeAtom(smaller.atomIds()[0]);
+    CHECK(!doc.applyCoordinateJob(build.job, smaller.toMolfile().value),
+          "coordinateJobMismatchFallsBack: atom count mismatch returns false");
+    EditableMolecule swapped(doc.molecule().toMolfile().value);
+    swapped.setAtomLabel(swapped.atomIdsInIndigoOrder()[0], QStringLiteral("N"));
+    CHECK(!doc.applyCoordinateJob(build.job, swapped.toMolfile().value),
+          "coordinateJobMismatchFallsBack: element mismatch returns false");
+    CHECK(!doc.canUndo(), "coordinateJobMismatchFallsBack: undo stack unchanged");
+}
+
+static void test_coordinateJobOneUndoStep() {
+    DocumentState doc;
+    QList<AtomId> ring = doc.molecule().addBenzeneRing(0.0, 0.0);
+    QHash<AtomId, QPointF> orig;
+    for (AtomId aid : ring) {
+        double x = 0, y = 0; doc.molecule().atomPos(aid, x, y);
+        orig.insert(aid, QPointF(x, y));
+    }
+    auto build = doc.buildCoordinateJob(QStringLiteral("clean2d"));
+    EditableMolecule scaled(doc.molecule().toMolfile().value);
+    scaled.scaleAllCoordinates(1.5, 0.0, 0.0);
+    CHECK(doc.applyCoordinateJob(build.job, scaled.toMolfile().value), "coordinateJobOneUndoStep: applied");
+    doc.undo();
+    for (AtomId aid : ring) {
+        double x = 0, y = 0; doc.molecule().atomPos(aid, x, y);
+        CHECK(std::abs(x - orig[aid].x()) < 1e-9 && std::abs(y - orig[aid].y()) < 1e-9,
+              "coordinateJobOneUndoStep: undo restores exact coordinate");
+    }
+}
+
+static void test_coordinateJobSkippedForReactions() {
+    DocumentState doc;
+    doc.molecule().addBenzeneRing(0.0, 0.0);
+    doc.molecule().addRxnArrow(3.0, 0.0, 6.0, 0.0);
+    CHECK(doc.buildCoordinateJob(QStringLiteral("layout")).status ==
+          DocumentState::CoordinateJobStatus::WholeDocFallback,
+          "coordinateJobSkippedForReactions: layout falls back");
+    CHECK(doc.buildCoordinateJob(QStringLiteral("clean2d")).status ==
+          DocumentState::CoordinateJobStatus::WholeDocFallback,
+          "coordinateJobSkippedForReactions: clean2d falls back");
+}
+
 int main() {
     test_sweep7Regressions();
     test_biopolymerImportReachesDocumentAtoms();
@@ -6178,6 +6374,15 @@ int main() {
     test_spliceRejectsEmptyMolfile();
     test_scopedSerializeIgnoresReactionArrows();
     test_scopedCheckIssuesRemapsAtomsAndBonds();
+    test_toMolfileMatchesAtomIdsInIndigoOrder();
+    test_coordinateJobRecentresEachComponent();
+    test_coordinateJobLayoutPreservesBondLength();
+    test_coordinateJobPartialSelectionNoTranslate();
+    test_coordinateJobFullComponentRecentred();
+    test_coordinateJobEmptyMovableReturnsNoOp();
+    test_coordinateJobMismatchFallsBack();
+    test_coordinateJobOneUndoStep();
+    test_coordinateJobSkippedForReactions();
     std::printf("Summary: %d passed, %d failed.\n", g_pass, g_fail);
     return g_fail == 0 ? 0 : 1;
 }

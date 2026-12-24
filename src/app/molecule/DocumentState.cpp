@@ -2269,6 +2269,163 @@ bool DocumentState::spliceStructures(const QList<StructureInfo>& oldStructures, 
     return true;
 }
 
+DocumentState::CoordinateJobBuild DocumentState::buildCoordinateJob(const QString& kind) const {
+    CoordinateJobBuild out;
+    if (m_molecule.rxnArrowCount() > 0 || m_molecule.atomCount() == 0) {
+        out.status = CoordinateJobStatus::WholeDocFallback;
+        return out;
+    }
+
+    CoordinateJob job;
+    job.atomOrder = m_molecule.atomIdsInIndigoOrder();
+    job.elements.reserve(job.atomOrder.size());
+    for (AtomId aid : job.atomOrder) job.elements.append(m_molecule.atomSymbol(aid));
+
+    QList<StructureInfo> raw = StructureScope::rawComponents(m_molecule);
+    for (StructureInfo& comp : raw) {
+        comp.bbox = StructureScope::rawAtomBBox(m_molecule, comp.atomIds);
+    }
+
+    const bool isLayout = (kind == QStringLiteral("layout"));
+    bool isSel = false;
+    if (!isLayout) {
+        StructureScope::scopeStructures(m_molecule, m_selection, m_drawingStyle.bondLength, &isSel);
+    }
+
+    if (isLayout || !isSel) {
+        for (AtomId aid : job.atomOrder) job.movable.insert(aid);
+        job.recentre = raw;
+        job.targetBondLength = isLayout
+            ? StructureScope::effectiveBondLength(m_molecule, m_drawingStyle.bondLength)
+            : 0.0;
+        out.status = CoordinateJobStatus::Ready;
+        out.job = std::move(job);
+        out.isSelectionClean = false;
+        return out;
+    }
+
+    job.movable = StructureScope::movableCleanAtoms(m_molecule, m_selection);
+    if (job.movable.isEmpty()) {
+        out.status = CoordinateJobStatus::EmptySelectionNoOp;
+        out.isSelectionClean = true;
+        return out;
+    }
+
+    for (const StructureInfo& comp : raw) {
+        bool allMovable = true;
+        for (AtomId aid : comp.atomIds) {
+            if (!job.movable.contains(aid)) {
+                allMovable = false;
+                break;
+            }
+        }
+        if (allMovable) job.recentre.append(comp);
+    }
+    job.targetBondLength = 0.0;
+    out.status = CoordinateJobStatus::Ready;
+    out.job = std::move(job);
+    out.isSelectionClean = true;
+    return out;
+}
+
+bool DocumentState::applyCoordinateJob(const CoordinateJob& job, const QString& molfile) {
+    if (job.atomOrder.isEmpty() || molfile.trimmed().isEmpty()) return false;
+    EditableMolecule scratch(molfile);
+    if (!scratch.isValid()) return false;
+
+    const QList<AtomId> scratchOrder = scratch.atomIdsInIndigoOrder();
+    if (scratchOrder.size() != job.atomOrder.size() || job.elements.size() != job.atomOrder.size()) {
+        return false;
+    }
+    for (int i = 0; i < scratchOrder.size(); ++i) {
+        if (scratch.atomSymbol(scratchOrder[i]) != job.elements[i]) return false;
+    }
+
+    const int n = scratchOrder.size();
+    QVector<QPointF> newPos(n);
+    QHash<AtomId, int> idxByDocAtom;
+    idxByDocAtom.reserve(n);
+    for (int i = 0; i < n; ++i) {
+        double x = 0.0, y = 0.0;
+        if (!scratch.atomPos(scratchOrder[i], x, y) || !std::isfinite(x) || !std::isfinite(y)) {
+            return false;
+        }
+        newPos[i] = QPointF(x, y);
+        idxByDocAtom.insert(job.atomOrder[i], i);
+    }
+
+    // Scale-then-translate for layout (Indigo layout always outputs ~1.0 bond length).
+    if (job.targetBondLength > 0.0) {
+        const double cleanedBL = StructureScope::effectiveBondLength(scratch, 0.0);
+        if (cleanedBL > 1e-6) {
+            const double factor = job.targetBondLength / cleanedBL;
+            if (std::abs(factor - 1.0) > 1e-6) {
+                double sx = 0.0, sy = 0.0;
+                for (const QPointF& p : newPos) { sx += p.x(); sy += p.y(); }
+                const QPointF c(sx / n, sy / n);
+                for (QPointF& p : newPos) {
+                    p.setX(c.x() + (p.x() - c.x()) * factor);
+                    p.setY(c.y() + (p.y() - c.y()) * factor);
+                }
+            }
+        }
+    }
+
+    // Re-centre each eligible component using raw atom min/max bbox to match buildCoordinateJob.
+    for (const StructureInfo& comp : job.recentre) {
+        double minX = std::numeric_limits<double>::infinity();
+        double maxX = -std::numeric_limits<double>::infinity();
+        double minY = std::numeric_limits<double>::infinity();
+        double maxY = -std::numeric_limits<double>::infinity();
+        bool any = false;
+        for (AtomId aid : comp.atomIds) {
+            auto it = idxByDocAtom.constFind(aid);
+            if (it == idxByDocAtom.constEnd()) continue;
+            const QPointF& p = newPos[it.value()];
+            minX = std::min(minX, p.x());
+            maxX = std::max(maxX, p.x());
+            minY = std::min(minY, p.y());
+            maxY = std::max(maxY, p.y());
+            any = true;
+        }
+        if (!any) continue;
+        const QPointF newCenter(0.5 * (minX + maxX), 0.5 * (minY + maxY));
+        const QPointF shift = comp.bbox.center() - newCenter;
+        for (AtomId aid : comp.atomIds) {
+            auto it = idxByDocAtom.constFind(aid);
+            if (it != idxByDocAtom.constEnd()) newPos[it.value()] += shift;
+        }
+    }
+
+    QHash<AtomId, QPointF> beforePos;
+    QHash<AtomId, QPointF> afterPos;
+    for (AtomId aid : job.movable) {
+        auto it = idxByDocAtom.constFind(aid);
+        if (it == idxByDocAtom.constEnd()) continue;
+        double ox = 0.0, oy = 0.0;
+        if (!m_molecule.atomPos(aid, ox, oy)) continue;
+        beforePos.insert(aid, QPointF(ox, oy));
+        afterPos.insert(aid, newPos[it.value()]);
+    }
+    if (afterPos.isEmpty()) return true;
+
+    EditableMolecule& mol = m_molecule;
+    EditCommand cmd;
+    cmd.affectsChemistry = false;
+    cmd.execute = [&mol, afterPos]() {
+        for (auto it = afterPos.constBegin(); it != afterPos.constEnd(); ++it) {
+            mol.setAtomPos(it.key(), it.value().x(), it.value().y());
+        }
+    };
+    cmd.invert = [&mol, beforePos]() {
+        for (auto it = beforePos.constBegin(); it != beforePos.constEnd(); ++it) {
+            mol.setAtomPos(it.key(), it.value().x(), it.value().y());
+        }
+    };
+    executeCommand(std::move(cmd));
+    return true;
+}
+
 void DocumentState::deleteText(TextId id) {
     EditableMolecule& mol = m_molecule;
     double x = 0, y = 0; QString content; bool bold = false, italic = false;

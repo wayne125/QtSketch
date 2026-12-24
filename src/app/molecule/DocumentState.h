@@ -488,6 +488,22 @@ public:
     // Returns false (no command) on an empty or unreadable molfile.
     bool spliceStructures(const QList<StructureInfo>& oldStructures, const QString& molfile);
 
+    struct CoordinateJob {
+        QList<AtomId> atomOrder;       // document atoms in molfile order
+        QStringList elements;          // atomSymbol per atomOrder entry, for mismatch fallback
+        QSet<AtomId> movable;          // atoms whose new coordinates are taken
+        QList<StructureInfo> recentre; // raw components (with rawAtomBBox) translated back to pre-job centre
+        double targetBondLength = 0.0; // > 0 for layout: rescale cleaned coords before re-centring
+    };
+    enum class CoordinateJobStatus { Ready, WholeDocFallback, EmptySelectionNoOp };
+    struct CoordinateJobBuild {
+        CoordinateJobStatus status = CoordinateJobStatus::WholeDocFallback;
+        CoordinateJob job;
+        bool isSelectionClean = false;
+    };
+    CoordinateJobBuild buildCoordinateJob(const QString& kind) const;
+    bool applyCoordinateJob(const CoordinateJob& job, const QString& molfile);
+
     // Bracket selection (50-reactions.js's addBracketSelection): bbox over the current
     // selection's atoms (and bond endpoints), padded by 0.8, pushed onto EditableMolecule's
     // bracket stack. No-ops if the selection is empty. Undo pops the bracket (stack semantics,

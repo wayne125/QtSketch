@@ -85,6 +85,7 @@ public:
     Q_INVOKABLE void placeStructureAnnotations(const QString& kind, const QVariantList& items);
     Q_INVOKABLE bool applyPendingJobResult(const QString& kind, const QString& molfile);
     Q_INVOKABLE bool applyScopedCheckIssues(const QString& jsonMap);
+    Q_INVOKABLE QVariantList pendingCleanIndices() const;
     Q_INVOKABLE void requestMolfileForNaming(const QString& reqId);
     Q_INVOKABLE QString getStructure(const QString& fmt);
     Q_INVOKABLE QString serializeMol();
@@ -201,6 +202,7 @@ signals:
     void overlayStateChanged();
     void bondLengthChanged();
     void structureReady(const QString& reqId, const QString& data);
+    void statusMessage(const QString& message);
     void errorOccurred(const QString& error);
 
 private:
@@ -234,6 +236,8 @@ private:
         QList<StructureInfo> structures;
         QList<AtomId> atomOrder;
         QList<BondId> bondOrder;
+        std::optional<DocumentState::CoordinateJob> coord;
+        bool isSelectionClean = false;
     };
     QHash<QString, PendingScope> m_pendingScope;
 

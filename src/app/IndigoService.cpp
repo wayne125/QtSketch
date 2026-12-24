@@ -3,6 +3,8 @@
 #include <QDebug>
 #include <QGuiApplication>
 #include <QtConcurrent>
+#include <algorithm>
+#include <vector>
 #include "indigo-inchi.h"
 
 IndigoService::IndigoService(QObject *parent) : QObject(parent) {
@@ -72,47 +74,84 @@ void IndigoService::layout(const QString &molfile) {
     });
 }
 
-void IndigoService::clean2d(const QString &molfile) {
+void IndigoService::clean2d(const QString &molfile, const QVariantList &atomIndices) {
     if (molfile.isEmpty()) {
         emit clean2dFinished("");
         return;
     }
-    
+
     QPointer<IndigoService> self = this;
-    
-    (void)QtConcurrent::run([self, molfile]() {
+
+    (void)QtConcurrent::run([self, molfile, atomIndices]() {
         QString resultMol;  // empty on failure so the UI reports it
         unsigned long long threadSessionId = indigoAllocSessionId();
-        
+
         try {
             indigoSetSessionId(threadSessionId);
             const bool isRxn = isReactionFormat(molfile);
             int mol = isRxn ? loadReactionTolerant(molfile.toUtf8().constData())
                             : loadMoleculeTolerant(molfile.toUtf8().constData());
             if (mol >= 0) {
-                const QPointF oldCenter = indigoCentroid(mol, isRxn);
-                if (indigoClean2d(mol) >= 0) {
-                    const QPointF newCenter = indigoCentroid(mol, isRxn);
-                    indigoShiftAll(mol, isRxn, oldCenter.x() - newCenter.x(), oldCenter.y() - newCenter.y());
-                    const char* result = isRxn ? indigoRxnfile(mol) : indigoMolfile(mol);
-                    if (result) {
-                        resultMol = QString::fromUtf8(result);
+                bool handled = false;
+                if (!isRxn && !atomIndices.isEmpty()) {
+                    const int totalAtoms = indigoCountAtoms(mol);
+                    std::vector<int> subset;
+                    subset.reserve(atomIndices.size());
+                    for (const QVariant &v : atomIndices) {
+                        bool ok = false;
+                        const int idx = v.toInt(&ok);
+                        if (ok && idx >= 0 && idx < totalAtoms) subset.push_back(idx);
                     }
-                } else {
-                    qWarning() << "Indigo: Clean2D failed:" << indigoGetLastError();
+                    std::sort(subset.begin(), subset.end());
+                    subset.erase(std::unique(subset.begin(), subset.end()), subset.end());
+
+                    if (subset.empty()) {
+                        const char *result = indigoMolfile(mol);
+                        if (result) resultMol = QString::fromUtf8(result);
+                        handled = true;
+                    } else if (static_cast<int>(subset.size()) < totalAtoms) {
+                        int sub = indigoGetSubmolecule(mol, static_cast<int>(subset.size()), subset.data());
+                        if (sub >= 0) {
+                            const bool cleanOk = (indigoClean2d(sub) >= 0);
+                            indigoFree(sub);
+                            if (cleanOk) {
+                                // Skip centroid shift so fixed atoms do not move.
+                                const char *result = indigoMolfile(mol);
+                                if (result) resultMol = QString::fromUtf8(result);
+                            } else {
+                                qWarning() << "Indigo: Clean2D (subset) failed:" << indigoGetLastError();
+                            }
+                        } else {
+                            qWarning() << "Indigo: indigoGetSubmolecule failed:" << indigoGetLastError();
+                        }
+                        handled = true;
+                    }
+                }
+                if (!handled) {
+                    const QPointF oldCenter = indigoCentroid(mol, isRxn);
+                    if (indigoClean2d(mol) >= 0) {
+                        const QPointF newCenter = indigoCentroid(mol, isRxn);
+                        indigoShiftAll(mol, isRxn, oldCenter.x() - newCenter.x(), oldCenter.y() - newCenter.y());
+                        const char *result = isRxn ? indigoRxnfile(mol) : indigoMolfile(mol);
+                        if (result) {
+                            resultMol = QString::fromUtf8(result);
+                        }
+                    } else {
+                        qWarning() << "Indigo: Clean2D failed:" << indigoGetLastError();
+                    }
                 }
                 indigoFree(mol);
             } else {
                 qWarning() << "Indigo: Failed to load molecule for clean2d:" << indigoGetLastError();
             }
-        } catch (const std::exception& e) {
+        } catch (const std::exception &e) {
             qWarning() << "Indigo C++ Exception in clean2d:" << e.what();
         } catch (...) {
             qWarning() << "Indigo C++ Unknown Exception in clean2d";
         }
-        
+
         indigoReleaseSessionId(threadSessionId);
-        
+
         emitOnGuiThread(self, [resultMol](IndigoService *s) { emit s->clean2dFinished(resultMol); });
     });
 }
