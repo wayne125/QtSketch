@@ -496,9 +496,19 @@ ApplicationWindow {
         const id = ++_calcSeq
         const t = _calcTags
         t[id] = activeSketch ? { docId: DocumentManager.activeDocId, rev: activeSketch.editRevision() } : null
-        delete t[id - 16]
-        _calcTags = t
         if (supersede) _calcLatest = id
+        const cutoff = id - 16
+        for (const k in t) {
+            const num = Number(k)
+            if (num <= cutoff &&
+                num !== window._explicitCheckReqId &&
+                num !== window._calcLatest &&
+                num !== window._propsRequest &&
+                num !== window._smartsRequest) {
+                delete t[k]
+            }
+        }
+        _calcTags = t
         return id
     }
     // Canvas for a calc reply, or null when the reply is stale or its document changed.
