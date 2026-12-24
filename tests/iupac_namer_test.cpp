@@ -22048,8 +22048,25 @@ int main() {
                         locsSulf.size() == 12 && unprimedSulf == 6 && primedSulf == 6 &&
                         uniqueSulfLocs.size() == locsSulf.size();
 
+                    int mEth = indigoLoadMoleculeFromString("OC(=O)c1ccc(CCc2ccc(C(=O)O)cc2)cc1");
+                    std::map<int, QString> locsEth;
+                    IupacResult rEth = (mEth > 0) ? IupacNamer::generateNameWithAtomLocants(mEth, locsEth) : IupacResult{};
+                    if (mEth > 0) indigoFree(mEth);
+                    int unprimedEth = 0, primedEth = 0;
+                    std::set<QString> uniqueEthLocs;
+                    for (const auto &kv : locsEth) {
+                        uniqueEthLocs.insert(kv.second);
+                        if (kv.second.endsWith(QLatin1Char('\''))) ++primedEth;
+                        else ++unprimedEth;
+                    }
+                    const bool ethParentOnlyOk =
+                        rEth.success &&
+                        rEth.name == QStringLiteral("4,4'-(ethane-1,2-diyl)bis(benzenecarboxylic acid)") &&
+                        locsEth.size() == 12 && unprimedEth == 6 && primedEth == 6 &&
+                        uniqueEthLocs.size() == locsEth.size();
+
                     if (rOxy.success && locsOxy.size() == 12 && unprimedOxy == 6 && primedOxy == 6 &&
-                        rDex.success && dexPrimingOk && sulfPrimingOk) {
+                        rDex.success && dexPrimingOk && sulfPrimingOk && ethParentOnlyOk) {
                         std::cout << "[PASS] F21_05_SYMM_MULT_PAIR_ATOM_LOCANTS\n"; passed++;
                     } else {
                         std::cout << "[FAIL] F21_05_SYMM_MULT_PAIR_ATOM_LOCANTS oxyOk=" << rOxy.success
@@ -22057,7 +22074,8 @@ int main() {
                                   << " dexOk=" << rDex.success << " dexPrime=" << dexPrimingOk
                                   << " dexN=" << locsDex.size() << " sulfOk=" << sulfPrimingOk
                                   << " sulfN=" << locsSulf.size() << " su=" << unprimedSulf
-                                  << " sp=" << primedSulf << " suniq=" << uniqueSulfLocs.size() << "\n";
+                                  << " sp=" << primedSulf << " suniq=" << uniqueSulfLocs.size()
+                                  << " ethOk=" << ethParentOnlyOk << " ethN=" << locsEth.size() << "\n";
                         failed++;
                     }
                 }
@@ -22121,7 +22139,7 @@ int main() {
             }
             // F22 PR #30 review 6482934551 regression (F22_01)
             {
-                // F22_01: Simple unsubstituted ring carboxylates/sulfonates/olates use di-, while substituted or locanted anions keep bis(...).
+                // F22_01: All unsubstituted locant-free single-word mono-anions (carboxylates, sulfonates, olates, chalcogenolates, peroxolates) use di-, while substituted or locanted anions keep bis(...).
                 {
                     auto runSmi = [](const char *s) -> IupacResult {
                         int m = indigoLoadMoleculeFromString(s);
@@ -22135,6 +22153,16 @@ int main() {
                     const IupacResult rMsOh = runSmi("[Ca+2].OS(=O)(=O)C.OS(=O)(=O)C");
                     const IupacResult rCySo3h = runSmi("[Ca+2].OS(=O)(=O)C1CCCCC1.OS(=O)(=O)C1CCCCC1");
                     const IupacResult rCyOh = runSmi("[Ca+2].OC1CCCCC1.OC1CCCCC1");
+                    const IupacResult rMeSh = runSmi("[Ca+2].CS.CS");
+                    const IupacResult rEtSh = runSmi("[Ca+2].CCS.CCS");
+                    const IupacResult rPhSh = runSmi("[Ca+2].Sc1ccccc1.Sc1ccccc1");
+                    const IupacResult rCySh = runSmi("[Ca+2].SC1CCCCC1.SC1CCCCC1");
+                    const IupacResult rEtSeh = runSmi("[Ca+2].[SeH]CC.[SeH]CC");
+                    const IupacResult rMeTeh = runSmi("[Ca+2].[TeH]C.[TeH]C");
+                    const IupacResult rMeOOh = runSmi("[Ca+2].COO.COO");
+                    const IupacResult rEnOl = runSmi("[Ca+2].OC=C.OC=C");
+                    const IupacResult rPrSh = runSmi("[Ca+2].CCCS.CCCS");
+                    const IupacResult rClMeSh = runSmi("[Ca+2].SCCl.SCCl");
                     const IupacResult rClMs = runSmi("[Ca+2].OS(=O)(=O)CCl.OS(=O)(=O)CCl");
                     const IupacResult rSubCy = runSmi("[Ca+2].OC(=O)C1CCC(C)CC1.OC(=O)C1CCC(C)CC1");
                     const IupacResult rPyr = runSmi("[Ca+2].OC(=O)c1cccnc1.OC(=O)c1cccnc1");
@@ -22143,19 +22171,31 @@ int main() {
                         rMsOh.success && rMsOh.name == QStringLiteral("calcium dimethanesulfonate") &&
                         rCySo3h.success && rCySo3h.name == QStringLiteral("calcium dicyclohexanesulfonate") &&
                         rCyOh.success && rCyOh.name == QStringLiteral("calcium dicyclohexanolate") &&
+                        rMeSh.success && rMeSh.name == QStringLiteral("calcium dimethanethiolate") &&
+                        rEtSh.success && rEtSh.name == QStringLiteral("calcium diethanethiolate") &&
+                        rPhSh.success && rPhSh.name == QStringLiteral("calcium dibenzenethiolate") &&
+                        rCySh.success && rCySh.name == QStringLiteral("calcium dicyclohexanethiolate") &&
+                        rEtSeh.success && rEtSeh.name == QStringLiteral("calcium diethaneselenolate") &&
+                        rMeTeh.success && rMeTeh.name == QStringLiteral("calcium dimethanetellurolate") &&
+                        rMeOOh.success && rMeOOh.name == QStringLiteral("calcium dimethaneperoxolate") &&
+                        rEnOl.success && rEnOl.name == QStringLiteral("calcium diethenolate") &&
+                        rPrSh.success && rPrSh.name == QStringLiteral("calcium bis(propane-1-thiolate)") &&
+                        rClMeSh.success && rClMeSh.name == QStringLiteral("calcium bis(chloromethanethiolate)") &&
                         rClMs.success && rClMs.name == QStringLiteral("calcium bis(chloromethanesulfonate)") &&
                         rSubCy.success && rSubCy.name == QStringLiteral("calcium bis(4-methylcyclohexanecarboxylate)") &&
                         rPyr.success && rPyr.name == QStringLiteral("calcium bis(pyridine-3-carboxylate)")) {
                         std::cout << "[PASS] F22_01_SALT_SIMPLE_RING_CARBOXYLATE_AND_SULFONATE\n"; passed++;
                     } else {
                         std::cout << "[FAIL] F22_01_SALT_SIMPLE_RING_CARBOXYLATE_AND_SULFONATE cy='" << rCyCooh.name.toStdString()
-                                  << "' ph='" << rPhCooh.name.toStdString()
-                                  << "' ms='" << rMsOh.name.toStdString()
-                                  << "' cyS='" << rCySo3h.name.toStdString()
-                                  << "' cyO='" << rCyOh.name.toStdString()
-                                  << "' clMs='" << rClMs.name.toStdString()
-                                  << "' subCy='" << rSubCy.name.toStdString()
-                                  << "' pyr='" << rPyr.name.toStdString() << "'\n";
+                                  << "' etSh='" << rEtSh.name.toStdString()
+                                  << "' phSh='" << rPhSh.name.toStdString()
+                                  << "' cySh='" << rCySh.name.toStdString()
+                                  << "' etSe='" << rEtSeh.name.toStdString()
+                                  << "' meTe='" << rMeTeh.name.toStdString()
+                                  << "' meOO='" << rMeOOh.name.toStdString()
+                                  << "' enOl='" << rEnOl.name.toStdString()
+                                  << "' prSh='" << rPrSh.name.toStdString()
+                                  << "' clMeSh='" << rClMeSh.name.toStdString() << "'\n";
                         failed++;
                     }
                 }

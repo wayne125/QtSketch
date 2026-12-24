@@ -352,6 +352,10 @@ IupacResult iupacTryNameSymmetricMultiplicativePair(const FusedRuntimeEnv &env, 
                 outLocs[g.nodes[gn].indigoIdx] = finalLoc;
             }
         }
+        // AtomLocantStrMap is a flat indigoIdx -> locant map of the senior parent
+        // assembly units (1..n and 1'..n'); central divalent linkers carry unprimed
+        // local locants (IUPAC P-15.3.1.2) with no separate primed namespace and are
+        // intentionally omitted so they do not collide with unprimed half locants.
         multTrial.trialMap = std::move(outLocs);
         multTrial.commit();
         return {true, fullName, ""};

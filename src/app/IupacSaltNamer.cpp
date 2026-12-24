@@ -338,11 +338,8 @@ bool handleThreeComponentSalt(int mol, IupacResult &outRes) {
     }
     auto isSimpleSaltMonoAnion = [](const QString &nm) -> bool {
         static const QRegularExpression reFixed(QStringLiteral(
-            "^(formate|acetate|acrylate|propiolate|benzoate|benzenecarboxylate|"
-            "benzenesulfonate|benzenesulfinate|methanesulfonate|ethanesulfonate|"
-            "ethenesulfonate|ethynesulfonate|methanesulfinate|ethanesulfinate|"
-            "ethenesulfinate|ethynesulfinate|methoxide|ethoxide|propoxide|butoxide|"
-            "phenoxide|methanolate|ethanolate|phenolate)$"));
+            "^(formate|acetate|acrylate|propiolate|benzoate|"
+            "methoxide|ethoxide|propoxide|butoxide|phenoxide|phenolate)$"));
         if (reFixed.match(nm).hasMatch()) return true;
         auto isChainStem = [](const QString &stem, int minN) -> bool {
             for (int n = minN; n <= 100; ++n) {
@@ -353,17 +350,35 @@ bool handleThreeComponentSalt(int mol, IupacResult &outRes) {
         if (nm.endsWith(QLatin1String("anoate"))) {
             return isChainStem(nm.left(nm.length() - 6), 1);
         }
-        if (!nm.startsWith(QLatin1String("cyclo"))) return false;
-        const QString afterCyclo = nm.mid(5);
-        static const QLatin1String kCycloSuffixes[] = {
-            QLatin1String("anecarboxylate"),
-            QLatin1String("anesulfonate"),
-            QLatin1String("anesulfinate"),
-            QLatin1String("anolate"),
+        auto isRingHydrideStem = [&](const QString &stem) -> bool {
+            if (stem == QLatin1String("benzen")) return true;
+            return stem.length() > 7 &&
+                   stem.startsWith(QLatin1String("cyclo")) &&
+                   stem.endsWith(QLatin1String("an")) &&
+                   isChainStem(stem.mid(5, stem.length() - 7), 3);
         };
-        for (const QLatin1String suf : kCycloSuffixes) {
-            if (afterCyclo.endsWith(suf)) {
-                return isChainStem(afterCyclo.left(afterCyclo.length() - suf.size()), 3);
+        if (nm.endsWith(QLatin1String("ecarboxylate"))) {
+            return isRingHydrideStem(nm.left(nm.length() - 12));
+        }
+        auto isUnsubHydrideStem = [&](const QString &stem) -> bool {
+            return stem == QLatin1String("methan") ||
+                   stem == QLatin1String("ethan") ||
+                   stem == QLatin1String("ethen") ||
+                   stem == QLatin1String("ethyn") ||
+                   isRingHydrideStem(stem);
+        };
+        static const QLatin1String kHydrideSuffixes[] = {
+            QLatin1String("esulfonate"),
+            QLatin1String("esulfinate"),
+            QLatin1String("ethiolate"),
+            QLatin1String("eselenolate"),
+            QLatin1String("etellurolate"),
+            QLatin1String("eperoxolate"),
+            QLatin1String("olate"),
+        };
+        for (const QLatin1String suf : kHydrideSuffixes) {
+            if (nm.endsWith(suf) && isUnsubHydrideStem(nm.left(nm.length() - suf.size()))) {
+                return true;
             }
         }
         return false;
