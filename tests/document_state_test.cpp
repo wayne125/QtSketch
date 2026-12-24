@@ -5873,6 +5873,179 @@ static void test_annotationEmptyTextSkipped() {
     CHECK(doc.molecule().textAnnotationIds().size() == 1, "annotationEmptyTextSkipped: only one text created");
 }
 
+static void test_spliceOneOfTwoStructures() {
+    DocumentState doc;
+    QList<AtomId> aAtoms = doc.molecule().addBenzeneRing(0.0, 0.0);
+    QList<AtomId> bAtoms = doc.molecule().addBenzeneRing(12.0, 0.0);
+    QHash<AtomId, QPointF> aOrig;
+    for (AtomId aid : aAtoms) {
+        double x = 0, y = 0; doc.molecule().atomPos(aid, x, y);
+        aOrig.insert(aid, QPointF(x, y));
+    }
+    auto structs = StructureScope::structures(doc.molecule(), doc.drawingStyle().bondLength);
+    CHECK(structs.size() == 2, "spliceOneOfTwoStructures: 2 structures");
+    StructureInfo bInfo = structs[1];
+    QList<AtomId> atomOrder;
+    StringResult res = StructureScope::structureMolfile(doc.molecule(), bInfo.atomIds, false, &atomOrder);
+    CHECK(res.success, "spliceOneOfTwoStructures: serialized B");
+    // Modify one bond order in B's molfile
+    EditableMolecule modifiedB(res.value);
+    QList<BondId> mbonds = modifiedB.bondIds();
+    modifiedB.setBondOrderValue(mbonds[0], modifiedB.bondOrder(mbonds[0]) == 2 ? 1 : 2);
+    StringResult modMf = modifiedB.toMolfile();
+    CHECK(doc.spliceStructures({bInfo}, modMf.value), "spliceOneOfTwoStructures: splice succeeded");
+
+    for (AtomId aid : aAtoms) {
+        double x = 0, y = 0;
+        CHECK(doc.molecule().atomPos(aid, x, y) &&
+              std::abs(x - aOrig[aid].x()) < 1e-9 && std::abs(y - aOrig[aid].y()) < 1e-9,
+              "spliceOneOfTwoStructures: A untouched");
+    }
+    auto afterStructs = StructureScope::structures(doc.molecule(), doc.drawingStyle().bondLength);
+    CHECK(afterStructs.size() == 2 && afterStructs[1].atomIds.size() == 6,
+          "spliceOneOfTwoStructures: B atom count unchanged");
+    CHECK(std::abs(afterStructs[1].bbox.center().x() - bInfo.bbox.center().x()) < 1e-6 &&
+          std::abs(afterStructs[1].bbox.center().y() - bInfo.bbox.center().y()) < 1e-6,
+          "spliceOneOfTwoStructures: B centre preserved");
+    QSet<AtomId> bAfterSet(afterStructs[1].atomIds.begin(), afterStructs[1].atomIds.end());
+    CHECK(doc.selection().atoms == bAfterSet && doc.selection().bonds.size() == 6,
+          "spliceOneOfTwoStructures: new B atoms and bonds selected");
+}
+
+static void test_spliceUndoRedo() {
+    DocumentState doc;
+    doc.molecule().addBenzeneRing(0.0, 0.0);
+    doc.molecule().addBenzeneRing(12.0, 0.0);
+    auto structs = StructureScope::structures(doc.molecule(), doc.drawingStyle().bondLength);
+    StructureInfo bInfo = structs[1];
+    QList<AtomId> origBIds = bInfo.atomIds;
+    StringResult res = StructureScope::structureMolfile(doc.molecule(), bInfo.atomIds, false, nullptr);
+    CHECK(doc.spliceStructures({bInfo}, res.value), "spliceUndoRedo: splice ok");
+    auto splicedB = StructureScope::structures(doc.molecule(), doc.drawingStyle().bondLength)[1].atomIds;
+    doc.undo();
+    auto undoneB = StructureScope::structures(doc.molecule(), doc.drawingStyle().bondLength)[1].atomIds;
+    CHECK(undoneB == origBIds, "spliceUndoRedo: undo restores original B atom ids");
+    doc.redo();
+    auto redoneB = StructureScope::structures(doc.molecule(), doc.drawingStyle().bondLength)[1].atomIds;
+    CHECK(redoneB == splicedB, "spliceUndoRedo: redo restores same spliced atom ids");
+}
+
+static void test_spliceRemapsAnnotationLinks() {
+    DocumentState doc;
+    // Create B first so its ids are lower, then add A later to ensure atomIds.first() changes when bonded.
+    QList<AtomId> bAtoms = doc.molecule().addBenzeneRing(12.0, 0.0);
+    doc.placeStructureAnnotations(DocumentState::AnnotationKind::Name, {{bAtoms, QStringLiteral("orig"), 2.0, 0.4}});
+    auto bInfo = StructureScope::structures(doc.molecule(), doc.drawingStyle().bondLength)[0];
+    StringResult res = StructureScope::structureMolfile(doc.molecule(), bInfo.atomIds, false, nullptr);
+    CHECK(doc.spliceStructures({bInfo}, res.value), "spliceRemapsAnnotationLinks: splice ok");
+    auto newB = StructureScope::structures(doc.molecule(), doc.drawingStyle().bondLength)[0].atomIds;
+    doc.placeStructureAnnotations(DocumentState::AnnotationKind::Name, {{newB, QStringLiteral("updated"), 2.0, 0.4}});
+    CHECK(doc.molecule().textAnnotationIds().size() == 1, "spliceRemapsAnnotationLinks: still single text");
+    double x = 0, y = 0; QString c; bool b = false, it = false;
+    doc.molecule().textAnnotationContent(doc.molecule().textAnnotationIds()[0], x, y, c, b, it);
+    CHECK(c == QStringLiteral("updated"), "spliceRemapsAnnotationLinks: content updated");
+}
+
+static void test_spliceRemapsSaltAnnotationLinks() {
+    DocumentState doc;
+    AtomId na = doc.molecule().addAtom(QStringLiteral("Na"), 0.0, 0.0); doc.molecule().setAtomCharge(na, 1);
+    AtomId cl = doc.molecule().addAtom(QStringLiteral("Cl"), 2.0, 0.0); doc.molecule().setAtomCharge(cl, -1);
+    auto structs = StructureScope::structures(doc.molecule(), doc.drawingStyle().bondLength);
+    CHECK(structs.size() == 1 && structs[0].atomIds.size() == 2, "spliceRemapsSaltAnnotationLinks: salt merged");
+    doc.placeStructureAnnotations(DocumentState::AnnotationKind::Name,
+        {{structs[0].atomIds, QStringLiteral("sodium chloride"), 3.0, 0.4}});
+    StringResult res = StructureScope::structureMolfile(doc.molecule(), structs[0].atomIds, false, nullptr);
+    CHECK(doc.spliceStructures({structs[0]}, res.value), "spliceRemapsSaltAnnotationLinks: splice ok");
+    auto newSalt = StructureScope::structures(doc.molecule(), doc.drawingStyle().bondLength);
+    CHECK(newSalt.size() == 1 && newSalt[0].atomIds.size() == 2, "spliceRemapsSaltAnnotationLinks: still 1 salt");
+    doc.placeStructureAnnotations(DocumentState::AnnotationKind::Name,
+        {{newSalt[0].atomIds, QStringLiteral("halite"), 2.0, 0.4}});
+    CHECK(doc.molecule().textAnnotationIds().size() == 1,
+          "spliceRemapsSaltAnnotationLinks: link remapped to salt without stacking");
+}
+
+static void test_splicePreservesContractedSuperatom() {
+    TemplateLibrary lib(
+        QStringLiteral(SKETCH_SOURCE_DIR "/templates/fg.sdf"),
+        QStringLiteral(SKETCH_SOURCE_DIR "/templates/library.sdf"),
+        QStringLiteral(SKETCH_SOURCE_DIR "/templates/salts-and-solvents.sdf"));
+    DocumentState doc;
+    AtomId c0 = doc.molecule().addAtom(QStringLiteral("C"), 0.0, 0.0);
+    doc.insertFunctionalGroup(lib, QStringLiteral("Boc"), 1.5, 0.0, c0, /*fullStructure=*/false);
+    auto sgsBefore = doc.molecule().sgroupIds();
+    CHECK(sgsBefore.size() == 1 && !doc.molecule().sgroupExpanded(sgsBefore[0]) &&
+          doc.molecule().sgroupLabel(sgsBefore[0]) == QStringLiteral("Boc"),
+          "splicePreservesContractedSuperatom: starts contracted Boc");
+    auto structs = StructureScope::structures(doc.molecule(), doc.drawingStyle().bondLength);
+    StringResult res = StructureScope::structureMolfile(doc.molecule(), structs[0].atomIds, false, nullptr);
+    CHECK(doc.spliceStructures(structs, res.value), "splicePreservesContractedSuperatom: splice ok");
+    auto sgsAfter = doc.molecule().sgroupIds();
+    CHECK(sgsAfter.size() == 1 && !doc.molecule().sgroupExpanded(sgsAfter[0]) &&
+          doc.molecule().sgroupLabel(sgsAfter[0]) == QStringLiteral("Boc"),
+          "splicePreservesContractedSuperatom: stays contracted with Boc label");
+}
+
+static void test_spliceRejectsEmptyMolfile() {
+    DocumentState doc;
+    doc.molecule().addBenzeneRing(0.0, 0.0);
+    auto structs = StructureScope::structures(doc.molecule(), doc.drawingStyle().bondLength);
+    CHECK(!doc.spliceStructures(structs, QString()), "spliceRejectsEmptyMolfile: returns false");
+    CHECK(!doc.canUndo(), "spliceRejectsEmptyMolfile: no undo entry pushed");
+}
+
+static void test_scopedSerializeIgnoresReactionArrows() {
+    DocumentState doc;
+    doc.molecule().addBenzeneRing(0.0, 0.0);
+    QList<AtomId> b2 = doc.molecule().addBenzeneRing(12.0, 0.0);
+    doc.molecule().addRxnArrow(5.0, 0.0, 7.0, 0.0);
+    SelectionState sel;
+    sel.atoms.insert(b2[0]);
+    bool isSel = false;
+    auto scope = StructureScope::scopeStructures(doc.molecule(), sel, doc.drawingStyle().bondLength, &isSel);
+    CHECK(isSel && scope.size() == 1, "scopedSerializeIgnoresReactionArrows: selects second molecule only");
+    StringResult res = StructureScope::structureMolfile(doc.molecule(), scope[0].atomIds, false, nullptr);
+    CHECK(res.success && !res.value.trimmed().startsWith(QStringLiteral("$RXN")),
+          "scopedSerializeIgnoresReactionArrows: outputs molfile, not $RXN");
+}
+
+static void test_scopedCheckIssuesRemapsAtomsAndBonds() {
+    DocumentState doc;
+    QList<AtomId> b1 = doc.molecule().addBenzeneRing(0.0, 0.0);
+    QList<AtomId> b2 = doc.molecule().addBenzeneRing(12.0, 0.0);
+    SelectionState sel;
+    sel.atoms.insert(b2[0]);
+    auto scope = StructureScope::scopeStructures(doc.molecule(), sel, doc.drawingStyle().bondLength, nullptr);
+    QList<AtomId> atomOrder;
+    QList<BondId> bondOrder;
+    StringResult res = StructureScope::structureMolfile(doc.molecule(), scope[0].atomIds, false, &atomOrder, &bondOrder);
+    CHECK(res.success && !atomOrder.isEmpty() && !bondOrder.isEmpty(),
+          "scopedCheckIssuesRemapsAtomsAndBonds: submolecule maps populated");
+
+    const QList<AtomId> docAtoms = doc.molecule().atomIdsInIndigoOrder();
+    const QList<BondId> docBonds = doc.molecule().bondIdsInIndigoOrder();
+    const int docAtomIdx = docAtoms.indexOf(atomOrder[0]);
+    const int docBondIdx = docBonds.indexOf(bondOrder[0]);
+    CHECK(docAtomIdx >= 0 && docBondIdx >= 0, "scopedCheckIssuesRemapsAtomsAndBonds: valid doc indices");
+
+    QJsonArray issues;
+    issues.append(QJsonObject{
+        {QStringLiteral("type"), QStringLiteral("valence")},
+        {QStringLiteral("target"), QStringLiteral("atom")},
+        {QStringLiteral("ids"), QJsonArray{docAtomIdx}}
+    });
+    issues.append(QJsonObject{
+        {QStringLiteral("type"), QStringLiteral("overlap_bond")},
+        {QStringLiteral("target"), QStringLiteral("bond")},
+        {QStringLiteral("ids"), QJsonArray{docBondIdx}}
+    });
+    doc.setCheckIssues(QString::fromUtf8(QJsonDocument(QJsonObject{{QStringLiteral("issues"), issues}}).toJson(QJsonDocument::Compact)));
+    CHECK(doc.molecule().atomCheckWarningText(atomOrder[0]) == QStringLiteral("valence") &&
+          doc.molecule().atomCheckWarningText(b1[0]).isEmpty(),
+          "scopedCheckIssuesRemapsAtomsAndBonds: atom warning hits second structure only");
+    CHECK(doc.molecule().bondCheckWarningText(bondOrder[0]) == QStringLiteral("overlap_bond"),
+          "scopedCheckIssuesRemapsAtomsAndBonds: bond warning hits second structure bond");
+}
+
 int main() {
     test_sweep7Regressions();
     test_biopolymerImportReachesDocumentAtoms();
@@ -5997,6 +6170,14 @@ int main() {
     test_annotationClampedAtPageBottom();
     test_annotationSurvivesWholeDocTransformPreserveExtensions();
     test_annotationEmptyTextSkipped();
+    test_spliceOneOfTwoStructures();
+    test_spliceUndoRedo();
+    test_spliceRemapsAnnotationLinks();
+    test_spliceRemapsSaltAnnotationLinks();
+    test_splicePreservesContractedSuperatom();
+    test_spliceRejectsEmptyMolfile();
+    test_scopedSerializeIgnoresReactionArrows();
+    test_scopedCheckIssuesRemapsAtomsAndBonds();
     std::printf("Summary: %d passed, %d failed.\n", g_pass, g_fail);
     return g_fail == 0 ? 0 : 1;
 }

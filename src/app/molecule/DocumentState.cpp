@@ -1850,6 +1850,7 @@ QList<TextId> DocumentState::placeStructureAnnotations(AnnotationKind kind, cons
     QList<UpdateOp> updates;
     QList<MoveOp> moves;
     QSet<int> claimedSameKind;
+    QSet<int> claimedPropShift;
 
     auto findBestLink = [&](AnnotationKind k, const QList<AtomId>& atoms, const QSet<int>* exclude) -> int {
         int bestIdx = -1;
@@ -1965,8 +1966,9 @@ QList<TextId> DocumentState::placeStructureAnnotations(AnnotationKind kind, cons
         }
 
         if (kind == AnnotationKind::Name) {
-            const int propIdx = findBestLink(AnnotationKind::Properties, sortedAtoms, nullptr);
+            const int propIdx = findBestLink(AnnotationKind::Properties, sortedAtoms, &claimedPropShift);
             if (propIdx >= 0) {
+                claimedPropShift.insert(propIdx);
                 AnnotationLink& pLink = nextLinks[propIdx];
                 double px = 0.0, py = 0.0;
                 QString pContent;
@@ -2071,6 +2073,200 @@ void DocumentState::remapAnnotationLinks(const QList<AnnotationLinkRemap>& remap
             link.lastAtomIds = sorted;
         }
     }
+}
+
+bool DocumentState::spliceStructures(const QList<StructureInfo>& oldStructures, const QString& molfile) {
+    if (oldStructures.isEmpty() || molfile.trimmed().isEmpty()) return false;
+    EditableMolecule probe(molfile);
+    if (!probe.isValid() || probe.atomCount() == 0) return false;
+
+    const double bl = m_drawingStyle.bondLength;
+    const QList<StructureInfo> probeStructs = StructureScope::structures(probe, bl);
+    if (probeStructs.isEmpty()) return false;
+
+    auto combinedBBox = [](const QList<StructureInfo>& list) -> QRectF {
+        double minX = std::numeric_limits<double>::infinity();
+        double maxX = -std::numeric_limits<double>::infinity();
+        double minY = std::numeric_limits<double>::infinity();
+        double maxY = -std::numeric_limits<double>::infinity();
+        bool any = false;
+        for (const StructureInfo& s : list) {
+            if (!std::isfinite(s.bbox.left()) || !std::isfinite(s.bbox.right())) continue;
+            minX = std::min(minX, s.bbox.left());
+            maxX = std::max(maxX, s.bbox.right());
+            minY = std::min(minY, s.bbox.top());
+            maxY = std::max(maxY, s.bbox.bottom());
+            any = true;
+        }
+        return any ? QRectF(QPointF(minX, minY), QSizeF(maxX - minX, maxY - minY)) : QRectF();
+    };
+
+    const QRectF oldCombined = combinedBBox(oldStructures);
+    const QRectF probeCombined = combinedBBox(probeStructs);
+    if (!std::isfinite(oldCombined.center().x()) || !std::isfinite(probeCombined.center().x())) return false;
+
+    QSet<AtomId> oldAtomSet;
+    for (const StructureInfo& s : oldStructures) {
+        for (AtomId aid : s.atomIds) oldAtomSet.insert(aid);
+    }
+
+    struct SavedSGroup {
+        bool expanded = true;
+        QString label;
+        QPointF centroid;
+    };
+    QList<SavedSGroup> savedSGroups;
+    for (SGroupId sgId : m_molecule.sgroupIds()) {
+        const QList<AtomId> members = m_molecule.sgroupMemberAtomIds(sgId);
+        bool overlaps = false;
+        double sx = 0.0, sy = 0.0;
+        int n = 0;
+        for (AtomId aid : members) {
+            if (oldAtomSet.contains(aid)) overlaps = true;
+            double ax = 0.0, ay = 0.0;
+            if (m_molecule.atomPos(aid, ax, ay)) { sx += ax; sy += ay; ++n; }
+        }
+        if (overlaps) {
+            savedSGroups.append({
+                m_molecule.sgroupExpanded(sgId),
+                m_molecule.sgroupLabel(sgId),
+                n > 0 ? QPointF(sx / n, sy / n) : QPointF()
+            });
+        }
+    }
+
+    EditableMolecule& mol = m_molecule;
+    auto before = std::make_shared<MoleculeSnapshot>(mol.snapshot());
+    const QList<AnnotationLink> beforeLinks = m_annotationLinks;
+
+    for (AtomId aid : oldAtomSet) mol.removeAtom(aid);
+
+    const QPointF delta = oldCombined.center() - probeCombined.center();
+    const EditableMolecule::InsertResult ins = mol.insertStructure(
+        molfile, [delta](double x, double y) { return QPointF(x + delta.x(), y + delta.y()); });
+
+    if (ins.createdAtoms.isEmpty()) {
+        mol.restore(*before);
+        return false;
+    }
+
+    // Restore contracted state and M SMT display labels on recreated superatom S-groups.
+    if (!savedSGroups.isEmpty() && !ins.createdSGroups.isEmpty()) {
+        QSet<int> usedSaved;
+        for (SGroupId newSg : ins.createdSGroups) {
+            const QList<AtomId> members = mol.sgroupMemberAtomIds(newSg);
+            double sx = 0.0, sy = 0.0;
+            int n = 0;
+            for (AtomId aid : members) {
+                double ax = 0.0, ay = 0.0;
+                if (mol.atomPos(aid, ax, ay)) { sx += ax; sy += ay; ++n; }
+            }
+            const QPointF curCenter = n > 0 ? QPointF(sx / n, sy / n) : QPointF();
+            int bestIdx = -1;
+            double bestDist = std::numeric_limits<double>::infinity();
+            for (int i = 0; i < savedSGroups.size(); ++i) {
+                if (usedSaved.contains(i)) continue;
+                const QPointF d = curCenter - savedSGroups[i].centroid;
+                const double dist = std::hypot(d.x(), d.y());
+                if (dist < bestDist) {
+                    bestDist = dist;
+                    bestIdx = i;
+                }
+            }
+            if (bestIdx >= 0) {
+                usedSaved.insert(bestIdx);
+                mol.setSGroupExpanded(newSg, savedSGroups[bestIdx].expanded);
+                if (!savedSGroups[bestIdx].label.isEmpty()) {
+                    mol.setSGroupLabel(newSg, savedSGroups[bestIdx].label);
+                }
+            }
+        }
+    }
+
+    // Compute salt-merged new structures overlapping the created atoms.
+    const QSet<AtomId> createdSet(ins.createdAtoms.begin(), ins.createdAtoms.end());
+    auto collectNewStructs = [&]() -> QList<StructureInfo> {
+        QList<StructureInfo> result;
+        for (const StructureInfo& s : StructureScope::structures(mol, bl)) {
+            for (AtomId aid : s.atomIds) {
+                if (createdSet.contains(aid)) {
+                    result.append(s);
+                    break;
+                }
+            }
+        }
+        return result;
+    };
+
+    QList<StructureInfo> newStructs = collectNewStructs();
+
+    // Per-structure re-centring when multiple structures were transformed 1:1.
+    if (newStructs.size() == oldStructures.size() && newStructs.size() > 1) {
+        QSet<int> usedOld;
+        for (const StructureInfo& ns : newStructs) {
+            int bestOld = -1;
+            double bestDist = std::numeric_limits<double>::infinity();
+            for (int i = 0; i < oldStructures.size(); ++i) {
+                if (usedOld.contains(i)) continue;
+                const QPointF d = ns.bbox.center() - oldStructures[i].bbox.center();
+                const double dist = std::hypot(d.x(), d.y());
+                if (dist < bestDist) {
+                    bestDist = dist;
+                    bestOld = i;
+                }
+            }
+            if (bestOld >= 0) {
+                usedOld.insert(bestOld);
+                const QPointF shift = oldStructures[bestOld].bbox.center() - ns.bbox.center();
+                if (std::abs(shift.x()) > 1e-9 || std::abs(shift.y()) > 1e-9) {
+                    for (AtomId aid : ns.atomIds) {
+                        double ax = 0.0, ay = 0.0;
+                        if (mol.atomPos(aid, ax, ay)) mol.setAtomPos(aid, ax + shift.x(), ay + shift.y());
+                    }
+                }
+            }
+        }
+        newStructs = collectNewStructs();
+    }
+
+    // Remap annotation links from each old structure to its nearest new salt-merged structure.
+    QList<AnnotationLinkRemap> remaps;
+    for (const StructureInfo& os : oldStructures) {
+        int bestNew = -1;
+        double bestDist = std::numeric_limits<double>::infinity();
+        for (int j = 0; j < newStructs.size(); ++j) {
+            const QPointF d = newStructs[j].bbox.center() - os.bbox.center();
+            const double dist = std::hypot(d.x(), d.y());
+            if (dist < bestDist) {
+                bestDist = dist;
+                bestNew = j;
+            }
+        }
+        if (bestNew >= 0) remaps.append({os.atomIds, newStructs[bestNew].atomIds});
+    }
+    remapAnnotationLinks(remaps);
+    const QList<AnnotationLink> afterLinks = m_annotationLinks;
+
+    auto after = std::make_shared<MoleculeSnapshot>(mol.snapshot());
+    mol.restore(*before);
+    m_annotationLinks = beforeLinks;
+
+    const QList<AtomId> createdAtoms = ins.createdAtoms;
+    const QList<BondId> createdBonds = ins.createdBonds;
+    EditCommand cmd;
+    cmd.execute = [this, &mol, after, afterLinks, createdAtoms, createdBonds]() {
+        mol.restore(*after);
+        m_annotationLinks = afterLinks;
+        m_selection.clear();
+        for (AtomId a : createdAtoms) m_selection.atoms.insert(a);
+        for (BondId b : createdBonds) m_selection.bonds.insert(b);
+    };
+    cmd.invert = [this, &mol, before, beforeLinks]() {
+        mol.restore(*before);
+        m_annotationLinks = beforeLinks;
+    };
+    executeCommand(std::move(cmd));
+    return true;
 }
 
 void DocumentState::deleteText(TextId id) {

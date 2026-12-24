@@ -83,6 +83,8 @@ public:
     Q_INVOKABLE int scopeStructureCount() const;
     Q_INVOKABLE QVariantList scopeStructureMolfiles(bool forNaming) const;
     Q_INVOKABLE void placeStructureAnnotations(const QString& kind, const QVariantList& items);
+    Q_INVOKABLE bool applyPendingJobResult(const QString& kind, const QString& molfile);
+    Q_INVOKABLE bool applyScopedCheckIssues(const QString& jsonMap);
     Q_INVOKABLE void requestMolfileForNaming(const QString& reqId);
     Q_INVOKABLE QString getStructure(const QString& fmt);
     Q_INVOKABLE QString serializeMol();
@@ -226,6 +228,14 @@ private:
     SdfBatch m_sdfBatch;          // C++-engine-only staged batch, mirrors the JS worker's module-level
                                   // _sdfBatchRecords (40-serialize.js). Chemistry/Indigo work is
                                   // already fully implemented and tested in SdfBatch itself.
+
+    struct PendingScope {
+        quint64 editRevision = 0;
+        QList<StructureInfo> structures;
+        QList<AtomId> atomOrder;
+        QList<BondId> bondOrder;
+    };
+    QHash<QString, PendingScope> m_pendingScope;
 
     QVariantMap m_primitives;
     QVariantMap m_selection;

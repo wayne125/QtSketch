@@ -357,6 +357,8 @@ ApplicationWindow {
     property var _calcTags: ({})
     // Latest substructure-search request; replies to older ones are dropped.
     property int _smartsRequest: 0
+    property int _lastExplicitCheckReqId: 0
+    property double _lastExplicitCheckRev: -1
     property var _annotationBatch: null
 
     TextMetrics {
@@ -520,6 +522,10 @@ ApplicationWindow {
             problem = label + ": no result. The structure may be empty or not supported by this operation."
         } else {
             const target = asyncTarget(kind, label)
+            if (target && target.sketch && target.sketch.applyPendingJobResult(kind, molfile)) {
+                target.refresh()
+                return true
+            }
             const centerOnPage = (kind === "load_input")
             const preserveExt = (kind === "layout" || kind === "clean2d" || kind === "aromatize" ||
                                  kind === "dearomatize" || kind === "unfoldH" || kind === "foldH" ||
@@ -1286,7 +1292,17 @@ ApplicationWindow {
                 if (activeSketch) activeSketch.setStereoDescriptors(jsonMap)
             }
             function onCheckIssuesReady(requestId, structuredJson) {
+                if (requestId > 0 && requestId === window._explicitCheckReqId) {
+                    window._explicitCheckReqId = 0
+                    const target = window.calcTarget(requestId, false)
+                    if (!activeCanvas || target !== activeCanvas || !activeSketch) return
+                    if (!activeSketch.applyScopedCheckIssues(structuredJson)) {
+                        activeSketch.setCheckIssues(structuredJson)
+                    }
+                    return
+                }
                 if (!activeCanvas || window.calcTarget(requestId, requestId === window._calcLatest) !== activeCanvas) return
+                if (activeSketch && activeSketch.editRevision() === window._lastExplicitCheckRev && requestId < window._lastExplicitCheckReqId) return
                 if (activeSketch) activeSketch.setCheckIssues(structuredJson)
             }
             function onSubstructureSearchFinished(resultJson, requestId) {
@@ -1303,10 +1319,9 @@ ApplicationWindow {
             }
             function onCheckFinished(requestId, report) {
                 // Inline check warnings (badges, red bonds) are driven by checkIssuesReady,
-                // which fires silently on every calc_props cycle. The modal dialog is
-                // explicit-only: opened solely when the matching explicit Validate reply arrives.
+                // which fires AFTER checkFinished (IndigoServiceAnalysis.cpp:213, 300-301),
+                // so _explicitCheckReqId is cleared in onCheckIssuesReady, not here.
                 if (requestId <= 0 || requestId !== window._explicitCheckReqId) return
-                window._explicitCheckReqId = 0
                 const target = window.calcTarget(requestId, false)
                 if (!target || target !== activeCanvas) return
                 taskDialogsGroup.checkResultDialog.reportText = report
@@ -1435,6 +1450,7 @@ ApplicationWindow {
                 similarity: (data) => indigoSvc.similarity(data, window.pendingSimilarityRef),
                 mass_composition: (data) => indigoSvc.massComposition(data),
                 pka_values: (data) => indigoSvc.pkaValues(data),
+                copy_mol: (data) => window.copyOrReport("MOL", data),
                 layout: (data) => { window.isProcessing = true; window.tagAsync("layout"); indigoSvc.layout(data); },
                 clean2d: (data) => { window.isProcessing = true; window.tagAsync("clean2d"); indigoSvc.clean2d(data); },
                 aromatize: (data) => { window.isProcessing = true; window.tagAsync("aromatize"); indigoSvc.aromatize(data); },
@@ -1446,6 +1462,8 @@ ApplicationWindow {
                 check: (data) => {
                     const reqId = window.newCalcRequest(false);
                     window._explicitCheckReqId = reqId;
+                    window._lastExplicitCheckReqId = reqId;
+                    window._lastExplicitCheckRev = activeSketch ? activeSketch.editRevision() : -1;
                     indigoSvc.checkStructure(data, reqId);
                 },
                 calc_props: (data) => {

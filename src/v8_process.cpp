@@ -528,12 +528,15 @@ void V8Process::selectAll() {
     m_docState->selectAll(); applyLocalState("selectionOnly"); return;
 }
 void V8Process::clearCanvas() {
+    m_pendingScope.clear();
     m_docState->clearCanvas(); applyLocalState(); return;
 }
 void V8Process::loadBenzene() {
+    m_pendingScope.clear();
     m_docState->loadBenzene(); applyLocalState(); return;
 }
 void V8Process::deserializeMol(const QString& data) {
+    m_pendingScope.clear();
     m_docState->deserializeMol(data); applyLocalState(); return;
 }
 void V8Process::requestStructure(const QString& fmt, const QString& reqId) {
@@ -554,6 +557,54 @@ void V8Process::requestSelectionStructure(const QString& reqId) {
     emit structureReady(reqId, mol.isValid() ? mol.toKetJson() : QString());
 }
 void V8Process::requestSerialize(const QString& reqId) {
+    m_pendingScope.remove(reqId);
+
+    const bool isMutatingScoped =
+        reqId == QStringLiteral("aromatize") ||
+        reqId == QStringLiteral("dearomatize") ||
+        reqId == QStringLiteral("unfoldH") ||
+        reqId == QStringLiteral("foldH") ||
+        reqId == QStringLiteral("normalize") ||
+        reqId == QStringLiteral("standardize") ||
+        reqId == QStringLiteral("ionize");
+    const bool isCheck = (reqId == QStringLiteral("check"));
+    const bool isCopyScoped =
+        reqId == QStringLiteral("smiles") ||
+        reqId == QStringLiteral("canonical_smiles") ||
+        reqId == QStringLiteral("inchi") ||
+        reqId == QStringLiteral("inchikey") ||
+        reqId == QStringLiteral("hash") ||
+        reqId == QStringLiteral("mass_composition") ||
+        reqId == QStringLiteral("pka_values") ||
+        reqId == QStringLiteral("copy_mol");
+
+    if (isMutatingScoped || isCheck || isCopyScoped) {
+        bool isSel = false;
+        const EditableMolecule& mol = m_docState->molecule();
+        const QList<StructureInfo> structs = StructureScope::scopeStructures(
+            mol, m_docState->selection(), m_docState->drawingStyle().bondLength, &isSel);
+        if (isSel) {
+            QList<AtomId> unionAtoms;
+            for (const StructureInfo& s : structs) unionAtoms.append(s.atomIds);
+            std::sort(unionAtoms.begin(), unionAtoms.end());
+            unionAtoms.erase(std::unique(unionAtoms.begin(), unionAtoms.end()), unionAtoms.end());
+            QList<AtomId> atomOrder;
+            QList<BondId> bondOrder;
+            const StringResult r = StructureScope::structureMolfile(mol, unionAtoms, false, &atomOrder, &bondOrder);
+            if (r.success && (isMutatingScoped || isCheck)) {
+                m_pendingScope.insert(reqId, PendingScope{
+                    m_docState->editRevision(), structs, atomOrder, bondOrder
+                });
+            }
+            emit structureReady(reqId, r.success ? r.value : QString());
+            return;
+        }
+        if (reqId == QStringLiteral("copy_mol")) {
+            emit structureReady(reqId, mol.atomCount() > 0 ? getStructure(QStringLiteral("mol")) : QString());
+            return;
+        }
+    }
+
     if ((reqId == QStringLiteral("automap") ||
          reqId == QStringLiteral("clear_mapping") ||
          reqId == QStringLiteral("correct_reacting_centers") ||
@@ -636,6 +687,61 @@ void V8Process::placeStructureAnnotations(const QString& kind, const QVariantLis
     m_docState->placeStructureAnnotations(k, list);
     applyLocalState();
 }
+bool V8Process::applyPendingJobResult(const QString& kind, const QString& molfile) {
+    if (!m_pendingScope.contains(kind)) return false;
+    const PendingScope entry = m_pendingScope.take(kind);
+    if (entry.editRevision != m_docState->editRevision()) return false;
+    if (!m_docState->spliceStructures(entry.structures, molfile)) return false;
+    applyLocalState();
+    return true;
+}
+bool V8Process::applyScopedCheckIssues(const QString& jsonMap) {
+    const QString key = QStringLiteral("check");
+    if (!m_pendingScope.contains(key)) return false;
+    const PendingScope entry = m_pendingScope.take(key);
+    if (entry.editRevision != m_docState->editRevision()) return false;
+
+    QJsonParseError err;
+    const QJsonDocument doc = QJsonDocument::fromJson(jsonMap.toUtf8(), &err);
+    if (err.error != QJsonParseError::NoError || !doc.isObject()) return false;
+
+    const EditableMolecule& mol = m_docState->molecule();
+    const QList<AtomId> docAtomOrder = mol.atomIdsInIndigoOrder();
+    const QList<BondId> docBondOrder = mol.bondIdsInIndigoOrder();
+    QHash<AtomId, int> atomPosById;
+    for (int i = 0; i < docAtomOrder.size(); ++i) atomPosById.insert(docAtomOrder[i], i);
+    QHash<BondId, int> bondPosById;
+    for (int i = 0; i < docBondOrder.size(); ++i) bondPosById.insert(docBondOrder[i], i);
+
+    QJsonArray outIssues;
+    const QJsonArray issues = doc.object().value(QStringLiteral("issues")).toArray();
+    for (const QJsonValue& iv : issues) {
+        QJsonObject obj = iv.toObject();
+        QString target = obj.value(QStringLiteral("target")).toString();
+        if (target.isEmpty()) target = QStringLiteral("atom");
+        QJsonArray remappedIds;
+        for (const QJsonValue& idVal : obj.value(QStringLiteral("ids")).toArray()) {
+            const int localIdx = idVal.toInt(-1);
+            if (target == QStringLiteral("atom")) {
+                if (localIdx < 0 || localIdx >= entry.atomOrder.size()) continue;
+                const int docIdx = atomPosById.value(entry.atomOrder[localIdx], -1);
+                if (docIdx >= 0) remappedIds.append(docIdx);
+            } else {
+                if (localIdx < 0 || localIdx >= entry.bondOrder.size()) continue;
+                const int docIdx = bondPosById.value(entry.bondOrder[localIdx], -1);
+                if (docIdx >= 0) remappedIds.append(docIdx);
+            }
+        }
+        obj.insert(QStringLiteral("ids"), remappedIds);
+        outIssues.append(obj);
+    }
+
+    QJsonObject outRoot;
+    outRoot.insert(QStringLiteral("issues"), outIssues);
+    m_docState->setCheckIssues(QString::fromUtf8(QJsonDocument(outRoot).toJson(QJsonDocument::Compact)));
+    applyLocalState(QStringLiteral("checkUpdated"));
+    return true;
+}
 void V8Process::requestMolfileForNaming(const QString& reqId) {
     QString mf = getMolfileForNaming();
     emit structureReady(reqId, mf);
@@ -657,16 +763,19 @@ QString V8Process::getMolfileForNaming() {
     return m_docState->molecule().molfileForNaming();
 }
 bool V8Process::importReaction(const QString& text) {
+    m_pendingScope.clear();
     if (!m_docState->importReaction(text)) return false;
     applyLocalState();
     return true;
 }
 bool V8Process::replaceWithReaction(const QString& text) {
+    m_pendingScope.clear();
     if (!m_docState->replaceWithReaction(text)) return false;
     applyLocalState();
     return true;
 }
 bool V8Process::loadStructure(const QString& format, const QString& data, bool centerOnPage, bool preserveExtensions) {
+    m_pendingScope.clear();
     if (data.trimmed().startsWith(QStringLiteral("$RXN"))) {
         const bool ok = preserveExtensions ? m_docState->applyReactionResult(data)
                                            : m_docState->replaceWithReaction(data);
@@ -1288,6 +1397,7 @@ bool V8Process::loadProject(const QUrl& fileUrl) {
         emit errorOccurred(QStringLiteral("Failed to load project: ") + error);
         return false;
     }
+    m_pendingScope.clear();
     m_docState->setDrawingStyleDirect(style);
     m_docState->setPageSettingsDirect(page);
     m_docState->clearSelection();

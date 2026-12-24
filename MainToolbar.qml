@@ -109,7 +109,11 @@ Rectangle {
                 required property var modelData
                 Layout.alignment: Qt.AlignVCenter
                 iconSource: "icons/" + structOpDelegate.modelData.icon
-                tip: structOpDelegate.modelData.tip
+                tip: structOpDelegate.modelData.tip + ((
+                    (structOpDelegate.modelData.id === "clean2d" ||
+                     structOpDelegate.modelData.id === "aromatize" ||
+                     structOpDelegate.modelData.id === "check") &&
+                    Selection.hasChemistry(root.win.activeSketch)) ? " (selection)" : "")
                 enabled: {
                     return structOpDelegate.modelData.id === "rgroups" || !root.win.isProcessing
                 }

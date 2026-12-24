@@ -483,6 +483,11 @@ public:
     // Rewrites lastAtomIds of links overlapping each entry's oldAtomIds to newAtomIds (highest non-zero Jaccard).
     void remapAnnotationLinks(const QList<AnnotationLinkRemap>& remaps);
 
+    // Replaces oldStructures with molfile translated to their pre-job centre(s) inside ONE EditCommand
+    // (preserving contracted S-groups and remapping salt-merged annotation links).
+    // Returns false (no command) on an empty or unreadable molfile.
+    bool spliceStructures(const QList<StructureInfo>& oldStructures, const QString& molfile);
+
     // Bracket selection (50-reactions.js's addBracketSelection): bbox over the current
     // selection's atoms (and bond endpoints), padded by 0.8, pushed onto EditableMolecule's
     // bracket stack. No-ops if the selection is empty. Undo pops the bracket (stack semantics,

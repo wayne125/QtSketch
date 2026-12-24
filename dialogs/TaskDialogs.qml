@@ -238,7 +238,7 @@ Item {
 
     TaskDialog {
         id: ionizeDialog
-        title: "Ionize at pH"
+        title: "Ionize at pH" + (Selection.hasChemistry(win.activeSketch) ? " (selection)" : "")
         standardButtons: Dialog.Ok | Dialog.Cancel
         width: Theme.dialogWidthSmall
 

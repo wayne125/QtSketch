@@ -55,12 +55,16 @@ ContractedInfo buildContractedInfo(const EditableMolecule& mol) {
     return info;
 }
 
-QPointF atomVisiblePos(const EditableMolecule& mol, const ContractedInfo& info, AtomId id) {
+bool atomVisiblePos(const EditableMolecule& mol, const ContractedInfo& info, AtomId id, QPointF& out) {
     auto it = info.visiblePos.constFind(id);
-    if (it != info.visiblePos.constEnd()) return it.value();
+    if (it != info.visiblePos.constEnd()) {
+        out = it.value();
+        return true;
+    }
     double x = 0.0, y = 0.0;
-    mol.atomPos(id, x, y);
-    return QPointF(x, y);
+    if (!mol.atomPos(id, x, y)) return false;
+    out = QPointF(x, y);
+    return true;
 }
 
 QRectF computeExplicitBBox(const EditableMolecule& mol, const QList<AtomId>& atomIds,
@@ -74,7 +78,7 @@ QRectF computeExplicitBBox(const EditableMolecule& mol, const QList<AtomId>& ato
     for (AtomId aid : atomIds) {
         QPointF p;
         if (contracted) {
-            p = atomVisiblePos(mol, *contracted, aid);
+            if (!atomVisiblePos(mol, *contracted, aid, p)) continue;
             hasAny = true;
         } else {
             double x = 0.0, y = 0.0;
@@ -103,9 +107,11 @@ double minComponentDistance(const EditableMolecule& mol, const ContractedInfo& i
                             const StructureInfo& a, const StructureInfo& b) {
     double bestSq = std::numeric_limits<double>::infinity();
     for (AtomId ia : a.atomIds) {
-        const QPointF pa = atomVisiblePos(mol, info, ia);
+        QPointF pa;
+        if (!atomVisiblePos(mol, info, ia, pa)) continue;
         for (AtomId ib : b.atomIds) {
-            const QPointF pb = atomVisiblePos(mol, info, ib);
+            QPointF pb;
+            if (!atomVisiblePos(mol, info, ib, pb)) continue;
             const double dx = pa.x() - pb.x();
             const double dy = pa.y() - pb.y();
             const double dSq = dx * dx + dy * dy;

@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
+import "js/Selection.js" as Selection
 
 Popup {
     id: root
@@ -35,15 +36,15 @@ Popup {
         
         { name: "Structure: Layout", action: function() { window.executeStructureOp("layout") } },
         { name: "Structure: Layout Selected", action: function() { window.executeStructureOp("layoutSelected") } },
-        { name: "Structure: Clean 2D", action: function() { window.executeStructureOp("clean2d") } },
-        { name: "Structure: Aromatize", action: function() { window.executeStructureOp("aromatize") } },
-        { name: "Structure: Dearomatize", action: function() { window.executeStructureOp("dearomatize") } },
-        { name: "Structure: Add Explicit H", action: function() { window.executeStructureOp("unfoldH") } },
-        { name: "Structure: Remove Explicit H", action: function() { window.executeStructureOp("foldH") } },
-        { name: "Structure: Normalize", action: function() { window.executeStructureOp("normalize") } },
-        { name: "Structure: Standardize", action: function() { window.executeStructureOp("standardize") } },
-        { name: "Structure: Ionize at pH…", action: function() { window.ionizeDialog.open() } },
-        { name: "Structure: Validate", action: function() { window.executeStructureOp("check") } },
+        { name: "Structure: Clean 2D", scopeable: true, action: function() { window.executeStructureOp("clean2d") } },
+        { name: "Structure: Aromatize", scopeable: true, action: function() { window.executeStructureOp("aromatize") } },
+        { name: "Structure: Dearomatize", scopeable: true, action: function() { window.executeStructureOp("dearomatize") } },
+        { name: "Structure: Add Explicit H", scopeable: true, action: function() { window.executeStructureOp("unfoldH") } },
+        { name: "Structure: Remove Explicit H", scopeable: true, action: function() { window.executeStructureOp("foldH") } },
+        { name: "Structure: Normalize", scopeable: true, action: function() { window.executeStructureOp("normalize") } },
+        { name: "Structure: Standardize", scopeable: true, action: function() { window.executeStructureOp("standardize") } },
+        { name: "Structure: Ionize at pH…", scopeable: true, action: function() { window.ionizeDialog.open() } },
+        { name: "Structure: Validate", scopeable: true, action: function() { window.executeStructureOp("check") } },
         { name: "Structure: Search Substructure (SMARTS)…", action: function() { window.executeStructureOp("smartsSearch") } },
         { name: "Structure: R-Groups…", action: function() { window.executeStructureOp("rgroups") } },
         
@@ -51,13 +52,14 @@ Popup {
         { name: "Reaction: Clear Mapping", action: function() { if (window.activeSketch && window.beginJob()) window.activeSketch.requestSerialize("clear_mapping") } },
         { name: "Reaction: Correct Reacting Centers", action: function() { if (window.activeSketch && window.beginJob()) window.activeSketch.requestSerialize("correct_reacting_centers") } },
         
-        { name: "Edit: Copy SMILES", action: function() { if (window.activeSketch) window.activeSketch.requestSerialize("smiles") } },
-        { name: "Edit: Copy Canonical SMILES", action: function() { if (window.activeSketch) window.activeSketch.requestSerialize("canonical_smiles") } },
-        { name: "Edit: Copy InChI", action: function() { if (window.activeSketch) window.activeSketch.requestSerialize("inchi") } },
-        { name: "Edit: Copy InChIKey", action: function() { if (window.activeSketch) window.activeSketch.requestSerialize("inchikey") } },
-        { name: "Edit: Copy Hash", action: function() { if (window.activeSketch) window.activeSketch.requestSerialize("hash") } },
-        { name: "Edit: Copy Mass Composition", action: function() { if (window.activeSketch) window.activeSketch.requestSerialize("mass_composition") } },
-        { name: "Edit: Copy pKa Values", action: function() { if (window.activeSketch) window.activeSketch.requestSerialize("pka_values") } },
+        { name: "Edit: Copy SMILES", scopeable: true, action: function() { if (window.activeSketch) window.activeSketch.requestSerialize("smiles") } },
+        { name: "Edit: Copy Canonical SMILES", scopeable: true, action: function() { if (window.activeSketch) window.activeSketch.requestSerialize("canonical_smiles") } },
+        { name: "Edit: Copy InChI", scopeable: true, action: function() { if (window.activeSketch) window.activeSketch.requestSerialize("inchi") } },
+        { name: "Edit: Copy InChIKey", scopeable: true, action: function() { if (window.activeSketch) window.activeSketch.requestSerialize("inchikey") } },
+        { name: "Edit: Copy Hash", scopeable: true, action: function() { if (window.activeSketch) window.activeSketch.requestSerialize("hash") } },
+        { name: "Edit: Copy Mass Composition", scopeable: true, action: function() { if (window.activeSketch) window.activeSketch.requestSerialize("mass_composition") } },
+        { name: "Edit: Copy pKa Values", scopeable: true, action: function() { if (window.activeSketch) window.activeSketch.requestSerialize("pka_values") } },
+        { name: "Edit: Copy as MOL", scopeable: true, action: function() { if (window.activeSketch) window.activeSketch.requestSerialize("copy_mol") } },
 
         { name: "View: Fit to Screen", action: function() { if (window.activeCanvas) window.activeCanvas.fitToMolecule() } },
         { name: "View: Zoom In", action: function() { window.zoomLevel = Math.min(3.0, window.zoomLevel + 0.1) } },
@@ -75,7 +77,13 @@ Popup {
 
     property var filteredCommands: commandRegistry
 
+    property bool _hasChemSel: false
+    function displayNameFor(cmd) {
+        return cmd.name + ((cmd.scopeable && root._hasChemSel) ? " (selection)" : "")
+    }
+
     onOpened: {
+        root._hasChemSel = Selection.hasChemistry(window.activeSketch)
         searchInput.text = ""
         searchInput.forceActiveFocus()
         filteredCommands = commandRegistry
@@ -111,7 +119,7 @@ Popup {
                 var query = text.toLowerCase()
                 var res = []
                 for (var i = 0; i < commandRegistry.length; i++) {
-                    if (commandRegistry[i].name.toLowerCase().indexOf(query) !== -1) {
+                    if (root.displayNameFor(commandRegistry[i]).toLowerCase().indexOf(query) !== -1) {
                         res.push(commandRegistry[i])
                     }
                 }
@@ -158,7 +166,7 @@ Popup {
                     anchors.verticalCenter: parent.verticalCenter
                     anchors.left: parent.left
                     anchors.leftMargin: 10
-                    text: modelData.name
+                    text: root.displayNameFor(modelData)
                     color: (ListView.isCurrentItem || mouseArea.containsMouse) ? Theme.accent : Theme.textPrimary
                     font { pixelSize: Theme.fontSizeBody; family: Theme.fontDisplay }
                 }
