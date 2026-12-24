@@ -225,6 +225,7 @@ void V8Process::sendCommand(const QString& cmd, const QVariantList& args) {
             int index = args[0].toInt();
             QString mf = m_sdfBatch.molfileAt(index);
             if (mf.isEmpty()) return; // matches the real code's silent no-response early return
+            cancelPendingJobs();
             // A reaction record (RDF, CML, CDX) opens as a reaction, with its arrow.
             if (mf.trimmed().startsWith(QLatin1String("$RXN"))) {
                 m_docState->replaceWithReaction(mf);
@@ -528,15 +529,15 @@ void V8Process::selectAll() {
     m_docState->selectAll(); applyLocalState("selectionOnly"); return;
 }
 void V8Process::clearCanvas() {
-    m_pendingScope.clear();
+    cancelPendingJobs();
     m_docState->clearCanvas(); applyLocalState(); return;
 }
 void V8Process::loadBenzene() {
-    m_pendingScope.clear();
+    cancelPendingJobs();
     m_docState->loadBenzene(); applyLocalState(); return;
 }
 void V8Process::deserializeMol(const QString& data) {
-    m_pendingScope.clear();
+    cancelPendingJobs();
     m_docState->deserializeMol(data); applyLocalState(); return;
 }
 void V8Process::requestStructure(const QString& fmt, const QString& reqId) {
@@ -556,8 +557,42 @@ void V8Process::requestSelectionStructure(const QString& reqId) {
     EditableMolecule mol(selectionMol);
     emit structureReady(reqId, mol.isValid() ? mol.toKetJson() : QString());
 }
+static bool isManagedStructureJob(const QString& kind) {
+    return kind == QStringLiteral("layout") ||
+           kind == QStringLiteral("clean2d") ||
+           kind == QStringLiteral("aromatize") ||
+           kind == QStringLiteral("dearomatize") ||
+           kind == QStringLiteral("unfoldH") ||
+           kind == QStringLiteral("foldH") ||
+           kind == QStringLiteral("normalize") ||
+           kind == QStringLiteral("standardize") ||
+           kind == QStringLiteral("ionize");
+}
+void V8Process::cancelPendingJobs() {
+    m_pendingScope.remove(QStringLiteral("check"));
+    for (auto it = m_pendingScope.begin(); it != m_pendingScope.end(); ++it) {
+        it->canceled = true;
+        it->structures.clear();
+        it->atomOrder.clear();
+        it->bondOrder.clear();
+        it->coord.reset();
+        it->isSelectionClean = false;
+    }
+}
+void V8Process::clearPendingJob(const QString& kind) {
+    m_pendingScope.remove(kind);
+}
 void V8Process::requestSerialize(const QString& reqId) {
-    m_pendingScope.remove(reqId);
+    const bool managedMutating = isManagedStructureJob(reqId);
+    if (managedMutating) {
+        if (m_pendingScope.contains(reqId)) {
+            emit statusMessage(QStringLiteral(
+                "Another structure job is still running. Try again when it finishes."));
+            return;
+        }
+    } else if (reqId == QStringLiteral("check")) {
+        m_pendingScope.remove(reqId);
+    }
 
     if (reqId == QStringLiteral("layout") || reqId == QStringLiteral("clean2d")) {
         DocumentState::CoordinateJobBuild build = m_docState->buildCoordinateJob(reqId);
@@ -568,6 +603,7 @@ void V8Process::requestSerialize(const QString& reqId) {
         }
         if (build.status == DocumentState::CoordinateJobStatus::Ready) {
             PendingScope scope;
+            scope.mode = PendingMode::Coordinate;
             scope.editRevision = m_docState->editRevision();
             scope.coord = std::move(build.job);
             scope.isSelectionClean = build.isSelectionClean;
@@ -611,12 +647,15 @@ void V8Process::requestSerialize(const QString& reqId) {
             QList<AtomId> atomOrder;
             QList<BondId> bondOrder;
             const StringResult r = StructureScope::structureMolfile(mol, unionAtoms, false, &atomOrder, &bondOrder);
-            if (r.success && (isMutatingScoped || isCheck)) {
+            if (isMutatingScoped || (isCheck && r.success)) {
                 PendingScope scope;
+                scope.mode = PendingMode::SelectionSplice;
                 scope.editRevision = m_docState->editRevision();
-                scope.structures = structs;
-                scope.atomOrder = atomOrder;
-                scope.bondOrder = bondOrder;
+                if (r.success) {
+                    scope.structures = structs;
+                    scope.atomOrder = atomOrder;
+                    scope.bondOrder = bondOrder;
+                }
                 m_pendingScope.insert(reqId, std::move(scope));
             }
             emit structureReady(reqId, r.success ? r.value : QString());
@@ -626,6 +665,13 @@ void V8Process::requestSerialize(const QString& reqId) {
             emit structureReady(reqId, mol.atomCount() > 0 ? getStructure(QStringLiteral("mol")) : QString());
             return;
         }
+    }
+
+    if (managedMutating) {
+        PendingScope scope;
+        scope.mode = PendingMode::WholeDoc;
+        scope.editRevision = m_docState->editRevision();
+        m_pendingScope.insert(reqId, std::move(scope));
     }
 
     if ((reqId == QStringLiteral("automap") ||
@@ -711,15 +757,25 @@ void V8Process::placeStructureAnnotations(const QString& kind, const QVariantLis
     applyLocalState();
 }
 QString V8Process::applyPendingJobResult(const QString& kind, const QString& molfile) {
-    if (!m_pendingScope.contains(kind)) return QStringLiteral("no_scope");
+    if (!isManagedStructureJob(kind)) return QStringLiteral("unmanaged");
+    if (!m_pendingScope.contains(kind)) return QStringLiteral("canceled");
     const PendingScope entry = m_pendingScope.take(kind);
-    if (entry.editRevision != m_docState->editRevision()) return QStringLiteral("failed");
-    if (entry.coord.has_value()) {
-        if (!m_docState->applyCoordinateJob(*entry.coord, molfile)) return QStringLiteral("no_scope");
+    if (entry.canceled || entry.editRevision != m_docState->editRevision()) {
+        return QStringLiteral("canceled");
+    }
+    if (entry.mode == PendingMode::WholeDoc) {
+        return QStringLiteral("whole_doc_fallback");
+    }
+    if (entry.mode == PendingMode::Coordinate) {
+        if (!entry.coord.has_value() || !m_docState->applyCoordinateJob(*entry.coord, molfile)) {
+            return QStringLiteral("whole_doc_fallback");
+        }
         applyLocalState();
         return QStringLiteral("applied");
     }
-    if (!m_docState->spliceStructures(entry.structures, molfile)) return QStringLiteral("failed");
+    if (!m_docState->spliceStructures(entry.structures, molfile)) {
+        return QStringLiteral("failed");
+    }
     applyLocalState();
     return QStringLiteral("applied");
 }
@@ -728,7 +784,7 @@ QVariantList V8Process::pendingCleanIndices() const {
     const QString key = QStringLiteral("clean2d");
     if (!m_pendingScope.contains(key)) return indices;
     const PendingScope& entry = m_pendingScope[key];
-    if (!entry.coord.has_value() || !entry.isSelectionClean) return indices;
+    if (entry.canceled || !entry.coord.has_value() || !entry.isSelectionClean) return indices;
     const DocumentState::CoordinateJob& job = *entry.coord;
     for (int i = 0; i < job.atomOrder.size(); ++i) {
         if (job.movable.contains(job.atomOrder[i])) indices.append(i);
@@ -739,7 +795,7 @@ bool V8Process::applyScopedCheckIssues(const QString& jsonMap) {
     const QString key = QStringLiteral("check");
     if (!m_pendingScope.contains(key)) return false;
     const PendingScope entry = m_pendingScope.take(key);
-    if (entry.editRevision != m_docState->editRevision()) return false;
+    if (entry.canceled || entry.editRevision != m_docState->editRevision()) return false;
 
     QJsonParseError err;
     const QJsonDocument doc = QJsonDocument::fromJson(jsonMap.toUtf8(), &err);
@@ -803,19 +859,19 @@ QString V8Process::getMolfileForNaming() {
     return m_docState->molecule().molfileForNaming();
 }
 bool V8Process::importReaction(const QString& text) {
-    m_pendingScope.clear();
+    cancelPendingJobs();
     if (!m_docState->importReaction(text)) return false;
     applyLocalState();
     return true;
 }
 bool V8Process::replaceWithReaction(const QString& text) {
-    m_pendingScope.clear();
+    cancelPendingJobs();
     if (!m_docState->replaceWithReaction(text)) return false;
     applyLocalState();
     return true;
 }
 bool V8Process::loadStructure(const QString& format, const QString& data, bool centerOnPage, bool preserveExtensions) {
-    m_pendingScope.clear();
+    cancelPendingJobs();
     if (data.trimmed().startsWith(QStringLiteral("$RXN"))) {
         const bool ok = preserveExtensions ? m_docState->applyReactionResult(data)
                                            : m_docState->replaceWithReaction(data);
@@ -1437,7 +1493,7 @@ bool V8Process::loadProject(const QUrl& fileUrl) {
         emit errorOccurred(QStringLiteral("Failed to load project: ") + error);
         return false;
     }
-    m_pendingScope.clear();
+    cancelPendingJobs();
     m_docState->setDrawingStyleDirect(style);
     m_docState->setPageSettingsDirect(page);
     m_docState->clearSelection();

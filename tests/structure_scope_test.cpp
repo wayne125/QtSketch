@@ -322,16 +322,19 @@ static void test_structureMolfilePreservesAtomData() {
     AtomId c = mol.addAtom(QStringLiteral("C"), 0.0, 0.0);
     AtomId n = mol.addAtom(QStringLiteral("N"), 1.5, 0.0);
     AtomId o = mol.addAtom(QStringLiteral("O"), -1.0, 1.0);
+    AtomId f = mol.addAtom(QStringLiteral("F"), -1.0, -1.0);
     mol.setAtomIsotope(c, 13);
     mol.setAtomCharge(n, 1);
     mol.setAtomRadical(o, INDIGO_DOUBLET);
     BondId b1 = mol.addBond(c, n, 1);
     mol.addBond(c, o, 1);
-    mol.setBondStereo(b1, EditableMolecule::Direction::Up);
+    mol.addBond(c, f, 1);
+    CHECK(mol.setBondStereo(b1, EditableMolecule::Direction::Up),
+          "structureMolfilePreservesAtomData: setBondStereo(Up) succeeds");
 
     QList<AtomId> atomOrder;
     QList<BondId> bondOrder;
-    StringResult res = StructureScope::structureMolfile(mol, {c, n, o}, false, &atomOrder, &bondOrder);
+    StringResult res = StructureScope::structureMolfile(mol, {c, n, o, f}, false, &atomOrder, &bondOrder);
     CHECK(res.success, "structureMolfilePreservesAtomData: succeeded");
     EditableMolecule reloaded(res.value);
     QList<AtomId> rAtoms = reloaded.atomIdsInIndigoOrder();
@@ -343,6 +346,36 @@ static void test_structureMolfilePreservesAtomData() {
     CHECK(oi >= 0 && reloaded.atomRadical(rAtoms[oi]) == INDIGO_DOUBLET, "preserves radical");
     CHECK(b1i >= 0 && reloaded.bondStereoDirectionEnum(rBonds[b1i]) == EditableMolecule::Direction::Up,
           "preserves up-wedge stereo");
+}
+
+static void test_saltMergeCollinearDianionAndTwoCations() {
+    EditableMolecule mol;
+    AtomId s = mol.addAtom(QStringLiteral("S"), 0.0, 0.0);
+    AtomId na1 = mol.addAtom(QStringLiteral("Na"), 2.0, 0.0);
+    AtomId na2 = mol.addAtom(QStringLiteral("Na"), 4.0, 0.0);
+    mol.setAtomCharge(s, -2);
+    mol.setAtomCharge(na1, 1);
+    mol.setAtomCharge(na2, 1);
+
+    auto structs = StructureScope::structures(mol, 1.0);
+    CHECK(structs.size() == 1, "saltMergeCollinearDianionAndTwoCations: merged into 1 structure");
+    CHECK(structs[0].atomIds.size() == 3, "saltMergeCollinearDianionAndTwoCations: contains all 3 ions");
+    CHECK(structs[0].netCharge == 0, "saltMergeCollinearDianionAndTwoCations: net charge is 0");
+}
+
+static void test_orderingStrictWeakOrderingNearTie() {
+    EditableMolecule mol;
+    AtomId a = mol.addAtom(QStringLiteral("C"), 0.0, 2.0);
+    AtomId b = mol.addAtom(QStringLiteral("N"), 7.5e-7, 1.0);
+    AtomId c = mol.addAtom(QStringLiteral("O"), 1.5e-6, 0.0);
+
+    auto structs = StructureScope::structures(mol, 1.5);
+    CHECK(structs.size() == 3, "orderingStrictWeakOrderingNearTie: 3 structures");
+    // Quantized at 1e6: a -> (0, 2e6), b -> (1, 1e6), c -> (2, 0).
+    CHECK(structs[0].atomIds == QList<AtomId>({a}) &&
+          structs[1].atomIds == QList<AtomId>({b}) &&
+          structs[2].atomIds == QList<AtomId>({c}),
+          "orderingStrictWeakOrderingNearTie: deterministic transitive order");
 }
 
 static void test_structureMolfileKeepsSuperatom() {
@@ -427,6 +460,8 @@ int main() {
     test_scopeIncludesSaltPartner();
     test_scopeSelectsContractedSuperatomBySGroupId();
     test_structureMolfileRemapsAndMaps();
+    test_saltMergeCollinearDianionAndTwoCations();
+    test_orderingStrictWeakOrderingNearTie();
     test_structureMolfilePreservesAtomData();
     test_structureMolfileKeepsSuperatom();
     test_movableCleanAtomsRingRule();

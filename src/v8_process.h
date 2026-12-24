@@ -83,7 +83,8 @@ public:
     Q_INVOKABLE int scopeStructureCount() const;
     Q_INVOKABLE QVariantList scopeStructureMolfiles(bool forNaming) const;
     Q_INVOKABLE void placeStructureAnnotations(const QString& kind, const QVariantList& items);
-    Q_INVOKABLE QString applyPendingJobResult(const QString& kind, const QString& molfile); // "applied" | "no_scope" | "failed"
+    Q_INVOKABLE QString applyPendingJobResult(const QString& kind, const QString& molfile); // "applied" | "whole_doc_fallback" | "canceled" | "failed" | "unmanaged"
+    Q_INVOKABLE void clearPendingJob(const QString& kind);
     Q_INVOKABLE bool applyScopedCheckIssues(const QString& jsonMap);
     Q_INVOKABLE QVariantList pendingCleanIndices() const;
     Q_INVOKABLE void requestMolfileForNaming(const QString& reqId);
@@ -231,14 +232,22 @@ private:
                                   // _sdfBatchRecords (40-serialize.js). Chemistry/Indigo work is
                                   // already fully implemented and tested in SdfBatch itself.
 
+    enum class PendingMode {
+        WholeDoc,
+        SelectionSplice,
+        Coordinate
+    };
     struct PendingScope {
+        PendingMode mode = PendingMode::WholeDoc;
         quint64 editRevision = 0;
+        bool canceled = false;
         QList<StructureInfo> structures;
         QList<AtomId> atomOrder;
         QList<BondId> bondOrder;
         std::optional<DocumentState::CoordinateJob> coord;
         bool isSelectionClean = false;
     };
+    void cancelPendingJobs();
     QHash<QString, PendingScope> m_pendingScope;
 
     QVariantMap m_primitives;

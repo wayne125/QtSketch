@@ -254,7 +254,7 @@ Item {
         onAccepted: {
             // Accept a comma decimal separator ("7,4").
             const pH = parseFloat(ionizePhInput.text.replace(",", "."))
-            if (!isNaN(pH) && win.activeSketch && win.beginJob()) {
+            if (!isNaN(pH) && win.activeSketch && !win.refuseIfBusy()) {
                 win.pendingIonizePh = pH
                 win.activeSketch.requestSerialize("ionize")
             }

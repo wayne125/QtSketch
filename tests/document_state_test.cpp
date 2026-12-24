@@ -5985,6 +5985,110 @@ static void test_splicePreservesContractedSuperatom() {
           "splicePreservesContractedSuperatom: stays contracted with Boc label");
 }
 
+static void test_spliceContractedSuperatomPreservesVisibleCentre() {
+    TemplateLibrary lib(
+        QStringLiteral(SKETCH_SOURCE_DIR "/templates/fg.sdf"),
+        QStringLiteral(SKETCH_SOURCE_DIR "/templates/library.sdf"),
+        QStringLiteral(SKETCH_SOURCE_DIR "/templates/salts-and-solvents.sdf"));
+    DocumentState doc;
+    QList<AtomId> ring = doc.molecule().addBenzeneRing(0.0, 0.0);
+    doc.insertFunctionalGroup(lib, QStringLiteral("Boc"), 3.0, 0.0, ring[0], /*fullStructure=*/false);
+    const auto sgsBefore = doc.molecule().sgroupIds();
+    CHECK(sgsBefore.size() == 1 && !doc.molecule().sgroupExpanded(sgsBefore[0]),
+          "spliceContractedSuperatomPreservesVisibleCentre: starts contracted");
+
+    const double bl = doc.drawingStyle().bondLength;
+    const auto oldStructs = StructureScope::structures(doc.molecule(), bl);
+    CHECK(oldStructs.size() == 1, "spliceContractedSuperatomPreservesVisibleCentre: 1 structure");
+    const QPointF oldVisibleCenter = oldStructs[0].bbox.center();
+
+    const StringResult res = StructureScope::structureMolfile(doc.molecule(), oldStructs[0].atomIds, false, nullptr);
+    CHECK(res.success, "spliceContractedSuperatomPreservesVisibleCentre: serialized");
+    EditableMolecule shifted(res.value);
+    for (AtomId aid : shifted.atomIds()) {
+        double x = 0.0, y = 0.0;
+        if (shifted.atomPos(aid, x, y)) shifted.setAtomPos(aid, x + 12.0, y - 7.0);
+    }
+    CHECK(doc.spliceStructures(oldStructs, shifted.toMolfile().value),
+          "spliceContractedSuperatomPreservesVisibleCentre: splice ok");
+
+    const auto sgsAfter = doc.molecule().sgroupIds();
+    CHECK(sgsAfter.size() == 1 && !doc.molecule().sgroupExpanded(sgsAfter[0]),
+          "spliceContractedSuperatomPreservesVisibleCentre: stays contracted");
+    const auto newStructs = StructureScope::structures(doc.molecule(), bl);
+    CHECK(newStructs.size() == 1, "spliceContractedSuperatomPreservesVisibleCentre: still 1 structure");
+    const QPointF newVisibleCenter = newStructs[0].bbox.center();
+    CHECK(std::abs(newVisibleCenter.x() - oldVisibleCenter.x()) < 1e-5 &&
+          std::abs(newVisibleCenter.y() - oldVisibleCenter.y()) < 1e-5,
+          "spliceContractedSuperatomPreservesVisibleCentre: visible centre preserved");
+}
+
+static void test_spliceIonizeDoesNotMoveUnselectedCounterion() {
+    DocumentState doc;
+    AtomId aN = doc.molecule().addAtom(QStringLiteral("N"), 0.0, 0.0);
+    AtomId aC = doc.molecule().addAtom(QStringLiteral("C"), -1.5, 0.0);
+    doc.molecule().addBond(aN, aC, 1);
+
+    AtomId bO = doc.molecule().addAtom(QStringLiteral("O"), 20.0, 0.0);
+    AtomId bC = doc.molecule().addAtom(QStringLiteral("C"), 21.5, 0.0);
+    doc.molecule().addBond(bO, bC, 1);
+
+    AtomId cl = doc.molecule().addAtom(QStringLiteral("Cl"), 2.0, 0.5);
+    doc.molecule().setAtomCharge(cl, -1);
+
+    doc.addAtomToSelection(aN);
+    doc.addAtomToSelection(bO);
+
+    const double bl = doc.drawingStyle().bondLength;
+    const auto scoped = StructureScope::scopeStructures(doc.molecule(), doc.selection(), bl);
+    CHECK(scoped.size() == 2, "spliceIonizeDoesNotMoveUnselectedCounterion: 2 neutral structures selected");
+    const QPointF oldACenter = scoped[0].bbox.center();
+
+    QList<AtomId> unionAtoms = scoped[0].atomIds;
+    unionAtoms.append(scoped[1].atomIds);
+    std::sort(unionAtoms.begin(), unionAtoms.end());
+    QList<AtomId> atomOrder;
+    const StringResult res = StructureScope::structureMolfile(doc.molecule(), unionAtoms, false, &atomOrder);
+    CHECK(res.success, "spliceIonizeDoesNotMoveUnselectedCounterion: serialized");
+
+    EditableMolecule ionMol(res.value);
+    const QList<AtomId> rAtoms = ionMol.atomIdsInIndigoOrder();
+    const int nIdx = atomOrder.indexOf(aN);
+    const int acIdx = atomOrder.indexOf(aC);
+    CHECK(nIdx >= 0 && acIdx >= 0, "spliceIonizeDoesNotMoveUnselectedCounterion: mapped A atoms");
+    ionMol.setAtomCharge(rAtoms[nIdx], 1);
+    double ax = 0.0, ay = 0.0;
+    ionMol.atomPos(rAtoms[nIdx], ax, ay); ionMol.setAtomPos(rAtoms[nIdx], ax + 0.4, ay - 0.3);
+    ionMol.atomPos(rAtoms[acIdx], ax, ay); ionMol.setAtomPos(rAtoms[acIdx], ax + 0.4, ay - 0.3);
+
+    CHECK(doc.spliceStructures(scoped, ionMol.toMolfile().value),
+          "spliceIonizeDoesNotMoveUnselectedCounterion: splice ok");
+
+    double clX = 0.0, clY = 0.0;
+    CHECK(doc.molecule().atomPos(cl, clX, clY) &&
+          std::abs(clX - 2.0) < 1e-12 && std::abs(clY - 0.5) < 1e-12,
+          "spliceIonizeDoesNotMoveUnselectedCounterion: unselected Cl- did not move");
+
+    QList<AtomId> newAAtoms;
+    for (AtomId aid : doc.molecule().atomIds()) {
+        if (doc.molecule().atomSymbol(aid) == QStringLiteral("N") && doc.molecule().atomCharge(aid) == 1) {
+            newAAtoms.append(aid);
+            for (BondId bid : doc.molecule().bondIds()) {
+                AtomId u = -1, v = -1;
+                if (doc.molecule().bondEndpoints(bid, u, v)) {
+                    if (u == aid) newAAtoms.append(v);
+                    else if (v == aid) newAAtoms.append(u);
+                }
+            }
+        }
+    }
+    const QRectF newABBox = StructureScope::visibleAtomBBox(doc.molecule(), newAAtoms);
+    CHECK(newAAtoms.size() == 2 &&
+          std::abs(newABBox.center().x() - oldACenter.x()) < 1e-6 &&
+          std::abs(newABBox.center().y() - oldACenter.y()) < 1e-6,
+          "spliceIonizeDoesNotMoveUnselectedCounterion: A+ re-centred to old A centre");
+}
+
 static void test_spliceRejectsEmptyMolfile() {
     DocumentState doc;
     doc.molecule().addBenzeneRing(0.0, 0.0);
@@ -6383,6 +6487,8 @@ int main() {
     test_spliceRemapsAnnotationLinks();
     test_spliceRemapsSaltAnnotationLinks();
     test_splicePreservesContractedSuperatom();
+    test_spliceContractedSuperatomPreservesVisibleCentre();
+    test_spliceIonizeDoesNotMoveUnselectedCounterion();
     test_spliceRejectsEmptyMolfile();
     test_scopedSerializeIgnoresReactionArrows();
     test_scopedCheckIssuesRemapsAtomsAndBonds();

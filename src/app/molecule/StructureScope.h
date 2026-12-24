@@ -32,6 +32,10 @@ namespace StructureScope {
     // Raw components merged into salt/ion-pair structures via fixpoint opposite-sign net-charge union-find, sorted.
     QList<StructureInfo> structures(const EditableMolecule& mol, double bondLength);
 
+    // Salt-merged structures computed strictly over atoms in `atomSubset` (using `mol`'s effective bond length).
+    QList<StructureInfo> structuresForAtoms(const EditableMolecule& mol, const QSet<AtomId>& atomSubset,
+                                            double bondLength);
+
     // Selected chemical atoms: expands contracted SGroupIds, includes sel.atoms and endpoints of sel.bonds.
     QSet<AtomId> selectionAtoms(const EditableMolecule& mol, const SelectionState& sel);
 

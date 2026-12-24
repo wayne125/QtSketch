@@ -287,9 +287,10 @@ ApplicationWindow {
             window.startAnnotationBatch("name")
             return
         }
-        // One structure job at a time, so a late reply cannot land on another tab.
+        // One structure job at a time; structureResponseRoutes sets window.isProcessing = true
+        // synchronously when structureReady dispatches to indigoSvc (so an early no-op return
+        // never wedges isProcessing).
         if (window.isProcessing) return
-        if (op !== "layout" && op !== "aromatize" && op !== "clean2d") window.isProcessing = true
         activeSketch.requestSerialize(op)
     }
 
@@ -322,6 +323,12 @@ ApplicationWindow {
         if (kind === "layout") t["load_input"] = null
         t[kind] = activeSketch ? { docId: DocumentManager.activeDocId, rev: activeSketch.editRevision() } : null
         _asyncTags = t
+    }
+    function clearTaggedPendingJob(kind) {
+        const t = _asyncTags[kind]
+        if (!t) return
+        const sketch = DocumentManager.documentFor(t.docId)
+        if (sketch) sketch.clearPendingJob(kind)
     }
     // Canvas the reply belongs to, or null if that document closed or changed.
     function asyncTarget(kind, label) {
@@ -479,7 +486,7 @@ ApplicationWindow {
             const msg = errors.join("; ")
             propPanel.iupacError = msg
             syncFloatingPanel({ iupacError: msg })
-        } else if (batch.kind === "properties" && placed.length === 0 && errors.length > 0) {
+        } else if (batch.kind === "properties" && errors.length > 0) {
             messageDialogsGroup.workerErrorDialog.errorText = "Copy to canvas: " + errors.join("; ")
             messageDialogsGroup.workerErrorDialog.severe = false
             messageDialogsGroup.workerErrorDialog.open()
@@ -519,16 +526,26 @@ ApplicationWindow {
         let problem = ""
         let applied = false
         if (!molfile) {
-            const t = asyncTarget(kind, "")
-            if (t && t.sketch) t.sketch.applyPendingJobResult(kind, "")
+            window.clearTaggedPendingJob(kind)
             problem = label + ": no result. The structure may be empty or not supported by this operation."
         } else {
             const target = asyncTarget(kind, label)
-            if (target && target.sketch) {
+            if (!target) {
+                window.clearTaggedPendingJob(kind)
+                return false
+            }
+            if (target.sketch) {
                 const scopeOutcome = target.sketch.applyPendingJobResult(kind, molfile)
                 if (scopeOutcome === "applied") {
                     target.refresh()
                     return true
+                }
+                if (scopeOutcome === "canceled") {
+                    messageDialogsGroup.workerErrorDialog.errorText =
+                        label + ": result discarded because the document changed while it was running. Run it again."
+                    messageDialogsGroup.workerErrorDialog.severe = false
+                    messageDialogsGroup.workerErrorDialog.open()
+                    return false
                 }
                 if (scopeOutcome === "failed") {
                     problem = label + ": the result could not be applied to the selection."
@@ -1074,10 +1091,13 @@ ApplicationWindow {
                 // so no forced re-centering for in-place Layout -- only Load from SMILES/InChI centers.
                 if (newMol) {
                     window.applyJobResult(kind, label, newMol)
-                } else if (error) {
-                    messageDialogsGroup.workerErrorDialog.errorText = label + ": " + error
-                    messageDialogsGroup.workerErrorDialog.severe = false
-                    messageDialogsGroup.workerErrorDialog.open()
+                } else {
+                    if (!isLoadInput) window.clearTaggedPendingJob("layout")
+                    if (error) {
+                        messageDialogsGroup.workerErrorDialog.errorText = label + ": " + error
+                        messageDialogsGroup.workerErrorDialog.severe = false
+                        messageDialogsGroup.workerErrorDialog.open()
+                    }
                 }
                 if (isLoadInput) window._asyncTags["load_input"] = null
             }
@@ -1250,6 +1270,7 @@ ApplicationWindow {
                 if (result) {
                     window.applyJobResult("ionize", "Ionize at pH", result)
                 } else {
+                    window.clearTaggedPendingJob("ionize")
                     messageDialogsGroup.workerErrorDialog.errorText = "Ionize at pH: " + (error || "unknown error")
                     messageDialogsGroup.workerErrorDialog.severe = false
                     messageDialogsGroup.workerErrorDialog.open()
@@ -1449,7 +1470,7 @@ ApplicationWindow {
                 render_png: (data) => window.exportCurrentDocument(data, "png"),
                 render_grid: (data) => indigoSvc.renderReactionGridToFile(data, window.pendingRenderUrl, "pdf"),
                 automap: (data) => { window.tagAsync("mapping"); indigoSvc.autoMapReaction(data); },
-                ionize: (data) => { window.tagAsync("ionize"); indigoSvc.ionizeAtPh(data, window.pendingIonizePh); },
+                ionize: (data) => { window.isProcessing = true; window.tagAsync("ionize"); indigoSvc.ionizeAtPh(data, window.pendingIonizePh); },
                 clear_mapping: (data) => { window.tagAsync("mapping"); indigoSvc.clearReactionMapping(data); },
                 correct_reacting_centers: (data) => { window.tagAsync("mapping"); indigoSvc.correctReactingCenters(data); },
                 smiles: (data) => indigoSvc.smiles(data),

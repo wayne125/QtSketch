@@ -2084,26 +2084,41 @@ bool DocumentState::spliceStructures(const QList<StructureInfo>& oldStructures, 
     const QList<StructureInfo> probeStructs = StructureScope::structures(probe, bl);
     if (probeStructs.isEmpty()) return false;
 
-    auto combinedBBox = [](const QList<StructureInfo>& list) -> QRectF {
+    auto combinedRect = [](const QList<QRectF>& rects) -> QRectF {
         double minX = std::numeric_limits<double>::infinity();
         double maxX = -std::numeric_limits<double>::infinity();
         double minY = std::numeric_limits<double>::infinity();
         double maxY = -std::numeric_limits<double>::infinity();
         bool any = false;
-        for (const StructureInfo& s : list) {
-            if (!std::isfinite(s.bbox.left()) || !std::isfinite(s.bbox.right())) continue;
-            minX = std::min(minX, s.bbox.left());
-            maxX = std::max(maxX, s.bbox.right());
-            minY = std::min(minY, s.bbox.top());
-            maxY = std::max(maxY, s.bbox.bottom());
+        for (const QRectF& r : rects) {
+            if (!std::isfinite(r.left()) || !std::isfinite(r.right()) ||
+                !std::isfinite(r.top()) || !std::isfinite(r.bottom())) continue;
+            minX = std::min(minX, r.left());
+            maxX = std::max(maxX, r.right());
+            minY = std::min(minY, r.top());
+            maxY = std::max(maxY, r.bottom());
             any = true;
         }
         return any ? QRectF(QPointF(minX, minY), QSizeF(maxX - minX, maxY - minY)) : QRectF();
     };
 
-    const QRectF oldCombined = combinedBBox(oldStructures);
-    const QRectF probeCombined = combinedBBox(probeStructs);
-    if (!std::isfinite(oldCombined.center().x()) || !std::isfinite(probeCombined.center().x())) return false;
+    QList<QRectF> oldVisibleRects;
+    QList<QRectF> oldRawRects;
+    oldVisibleRects.reserve(oldStructures.size());
+    oldRawRects.reserve(oldStructures.size());
+    for (const StructureInfo& s : oldStructures) {
+        oldVisibleRects.append(s.bbox);
+        oldRawRects.append(StructureScope::rawAtomBBox(m_molecule, s.atomIds));
+    }
+
+    const QRectF oldVisibleCombined = combinedRect(oldVisibleRects);
+    const QRectF oldRawCombined = combinedRect(oldRawRects);
+    const QRectF probeRawCombined = StructureScope::rawAtomBBox(probe, probe.atomIds());
+    if (!std::isfinite(oldVisibleCombined.center().x()) || !std::isfinite(oldVisibleCombined.center().y()) ||
+        !std::isfinite(oldRawCombined.center().x()) || !std::isfinite(oldRawCombined.center().y()) ||
+        !std::isfinite(probeRawCombined.center().x()) || !std::isfinite(probeRawCombined.center().y())) {
+        return false;
+    }
 
     QSet<AtomId> oldAtomSet;
     for (const StructureInfo& s : oldStructures) {
@@ -2141,7 +2156,7 @@ bool DocumentState::spliceStructures(const QList<StructureInfo>& oldStructures, 
 
     for (AtomId aid : oldAtomSet) mol.removeAtom(aid);
 
-    const QPointF delta = oldCombined.center() - probeCombined.center();
+    const QPointF delta = oldRawCombined.center() - probeRawCombined.center();
     const EditableMolecule::InsertResult ins = mol.insertStructure(
         molfile, [delta](double x, double y) { return QPointF(x + delta.x(), y + delta.y()); });
 
@@ -2183,27 +2198,18 @@ bool DocumentState::spliceStructures(const QList<StructureInfo>& oldStructures, 
         }
     }
 
-    // Compute salt-merged new structures overlapping the created atoms.
+    // Re-centre strictly over replacement atoms so unselected atoms (such as nearby
+    // counterions) keep their exact coordinates while replacement structures retain
+    // their original visible centres after superatom contraction is restored.
     const QSet<AtomId> createdSet(ins.createdAtoms.begin(), ins.createdAtoms.end());
-    auto collectNewStructs = [&]() -> QList<StructureInfo> {
-        QList<StructureInfo> result;
-        for (const StructureInfo& s : StructureScope::structures(mol, bl)) {
-            for (AtomId aid : s.atomIds) {
-                if (createdSet.contains(aid)) {
-                    result.append(s);
-                    break;
-                }
-            }
-        }
-        return result;
-    };
+    const QList<StructureInfo> createdStructs = StructureScope::structuresForAtoms(mol, createdSet, bl);
 
-    QList<StructureInfo> newStructs = collectNewStructs();
-
-    // Per-structure re-centring when multiple structures were transformed 1:1.
-    if (newStructs.size() == oldStructures.size() && newStructs.size() > 1) {
+    // Policy: keep unselected atoms (such as nearby counterions) at their exact coordinates and
+    // re-centre only the replacement structures onto their corresponding old visible centres,
+    // preserving the spatial relationship originally drawn on the canvas.
+    if (createdStructs.size() == oldStructures.size() && !createdStructs.isEmpty()) {
         QSet<int> usedOld;
-        for (const StructureInfo& ns : newStructs) {
+        for (const StructureInfo& ns : createdStructs) {
             int bestOld = -1;
             double bestDist = std::numeric_limits<double>::infinity();
             for (int i = 0; i < oldStructures.size(); ++i) {
@@ -2226,7 +2232,29 @@ bool DocumentState::spliceStructures(const QList<StructureInfo>& oldStructures, 
                 }
             }
         }
-        newStructs = collectNewStructs();
+    } else {
+        const QRectF curVisible = StructureScope::visibleAtomBBox(mol, ins.createdAtoms);
+        if (std::isfinite(curVisible.center().x()) && std::isfinite(curVisible.center().y())) {
+            const QPointF shift = oldVisibleCombined.center() - curVisible.center();
+            if (std::abs(shift.x()) > 1e-9 || std::abs(shift.y()) > 1e-9) {
+                for (AtomId aid : ins.createdAtoms) {
+                    double ax = 0.0, ay = 0.0;
+                    if (mol.atomPos(aid, ax, ay)) mol.setAtomPos(aid, ax + shift.x(), ay + shift.y());
+                }
+            }
+        }
+    }
+
+    // Compute salt-merged new structures overlapping the created atoms so annotation links
+    // stay synchronized with document-wide StructureScope::structures.
+    QList<StructureInfo> newStructs;
+    for (const StructureInfo& s : StructureScope::structures(mol, bl)) {
+        for (AtomId aid : s.atomIds) {
+            if (createdSet.contains(aid)) {
+                newStructs.append(s);
+                break;
+            }
+        }
     }
 
     // Remap annotation links from each old structure to its nearest new salt-merged structure.
