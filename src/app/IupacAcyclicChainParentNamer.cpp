@@ -196,11 +196,10 @@ QString iupacNameAcyclicChainParentImpl(const AcyclicChainParentQuery &q)
         std::vector<int> tripleBondLocants;
         std::vector<int> substituentLocants;
         std::vector<int> nSubLocants;
+        // namedNSubstituents is strictly for P-14.4 chain-direction tie-breaking; callers emit N-prefixes.
         std::vector<std::pair<QString,int>> namedSubstituents, namedNSubstituents;
-        std::set<int> handledStereoIds;
+        std::set<int> handledStereoIds, nSubStereoIds;
         std::set<std::pair<int, int>> handledBondIds;
-        std::set<int> nSubStereoIds;
-        std::set<std::pair<int, int>> nSubBondIds;
     };
 
     ChalcogenOxidationSets acycChalc = classifyChalcogenOxidationStates(g);
@@ -285,15 +284,16 @@ QString iupacNameAcyclicChainParentImpl(const AcyclicChainParentQuery &q)
                                 if (g.nodes[n2].atomicNumber == 8 && g.nodes[n2].neighbors.size() == 1) {
                                     nSub = QStringLiteral("hydroxy");
                                 } else {
-                                    nSub = iupacNameBranchGraph(BranchGraphQuery{g, n2, np.first, allIndependentRings, chainSet, stereoByGraphId, &sig.nSubStereoIds, mol, branchBondStereo, &sig.nSubBondIds});
+                                    std::set<std::pair<int, int>> dummyNB;
+                                    nSub = iupacNameBranchGraph(BranchGraphQuery{g, n2, np.first, allIndependentRings, chainSet, stereoByGraphId, &sig.nSubStereoIds, mol, branchBondStereo, &dummyNB});
                                     if (!nSub.isEmpty()) {
-                                        nSub = iupacSpliceAcyclicBranchStereoImpl(SpliceBranchStereoQuery{nSub, g, n2, np.first, allIndependentRings, stereoByGraphId, &sig.nSubStereoIds, branchBondStereo, &sig.nSubBondIds});
+                                        nSub = iupacSpliceAcyclicBranchStereoImpl(SpliceBranchStereoQuery{nSub, g, n2, np.first, allIndependentRings, stereoByGraphId, &sig.nSubStereoIds, branchBondStereo, &dummyNB});
                                     } else {
                                         std::set<int> nForbid = chainSet;
                                         nForbid.insert(np.first);
                                         if (np.second != c) nForbid.insert(np.second);
                                         bool dummyErr = false;
-                                        SubstituentContext nCtx{g, mol, allIndependentRings, acycChalc, acycCarbonSulfonamide, acycCarbonSulfinamide, stereoByGraphId, noEnsureN, &sig.nSubStereoIds, &branchBondStereo, &sig.nSubBondIds, &nForbid, &dummyErr, true};
+                                        SubstituentContext nCtx{g, mol, allIndependentRings, acycChalc, acycCarbonSulfonamide, acycCarbonSulfinamide, stereoByGraphId, noEnsureN, &sig.nSubStereoIds, &branchBondStereo, &dummyNB, &nForbid, &dummyErr, true};
                                         nSub = nameSubstituentSubtree(n2, np.first, nForbid, nCtx);
                                         if (dummyErr) nSub.clear();
                                     }

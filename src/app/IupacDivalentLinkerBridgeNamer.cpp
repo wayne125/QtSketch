@@ -19,6 +19,7 @@ QString iupacNameDivalentLinkerImpl(const DivalentLinkerQuery &q)
     const auto &ensureStereoFn = q.ensureStereoFn;
     const auto &graphBondCIP = q.graphBondCIP;
     if (linkerNodes.empty() || !linkerNodes.count(e0) || !linkerNodes.count(e1)) return "";
+    if (q.outFirstAttachLower) *q.outFirstAttachLower = true;
 
     // Case A: Single bridging atom (with optional =O oxygens on S)
     if (e0 == e1) {
@@ -107,7 +108,7 @@ QString iupacNameDivalentLinkerImpl(const DivalentLinkerQuery &q)
                     std::set<int> innerForbidden = outsideForbidden;
                     innerForbidden.insert(e0);
                     innerForbidden.insert(e1);
-                    QString inner = iupacNameDivalentLinkerImpl(DivalentLinkerQuery{g, mol, innerNodes, in0, in1, innerForbidden, allSSSRRings, carbonSulfonamide, carbonSulfinamide, stereoByGraphId, ensureStereoFn, graphBondCIP});
+                    QString inner = iupacNameDivalentLinkerImpl(DivalentLinkerQuery{g, mol, innerNodes, in0, in1, innerForbidden, allSSSRRings, carbonSulfonamide, carbonSulfinamide, stereoByGraphId, ensureStereoFn, graphBondCIP, q.outFirstAttachLower});
                     if (!inner.isEmpty()) {
                         QString term = (z == 8) ? "oxy" : (z == 16 ? "sulfanediyl" : (z == 7 ? "azanediyl" : "methylene"));
                         if (inner.contains('(') || inner.contains('[') ||
@@ -170,7 +171,7 @@ QString iupacNameDivalentLinkerImpl(const DivalentLinkerQuery &q)
                 std::set<int> innerForbidden = outsideForbidden;
                 innerForbidden.insert(e0); innerForbidden.insert(n0);
                 innerForbidden.insert(e1); innerForbidden.insert(n1);
-                QString inner = iupacNameDivalentLinkerImpl(DivalentLinkerQuery{g, mol, innerNodes, in0, in1, innerForbidden, allSSSRRings, carbonSulfonamide, carbonSulfinamide, stereoByGraphId, ensureStereoFn, graphBondCIP});
+                QString inner = iupacNameDivalentLinkerImpl(DivalentLinkerQuery{g, mol, innerNodes, in0, in1, innerForbidden, allSSSRRings, carbonSulfonamide, carbonSulfinamide, stereoByGraphId, ensureStereoFn, graphBondCIP, q.outFirstAttachLower});
                 if (!inner.isEmpty()) {
                     QString diazToken = ez0.isEmpty() ? QStringLiteral("diazene-2,1-diyl")
                                                       : QString("(%1)-diazene-2,1-diyl").arg(ez0);

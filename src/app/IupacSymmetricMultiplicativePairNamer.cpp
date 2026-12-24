@@ -111,8 +111,8 @@ IupacResult iupacTryNameSymmetricMultiplicativePair(const FusedRuntimeEnv &env, 
             molHasStereoOrCisTrans(mol) || !stereoByGraphId.empty() || !bondCIP.empty();
 
         auto nameHalfSub = [&](const std::set<int> &halfSet, int targetGraphIdx, int &outAttachLoc,
-                               AtomLocantStrMap &outOrigHalfLocs, bool primeLocants) -> IupacResult {
-            outOrigHalfLocs.clear();
+                               std::vector<std::pair<int, QString>> &outHalfLocs) -> IupacResult {
+            outHalfLocs.clear();
             std::vector<std::pair<int, int>> indAndGraph;
             indAndGraph.reserve(halfSet.size());
             for (int gn : halfSet) {
@@ -134,7 +134,6 @@ IupacResult iupacTryNameSymmetricMultiplicativePair(const FusedRuntimeEnv &env, 
             if (clone < 0) return {false, "", ""};
             indigoAromatize(clone);
             std::map<int, int> graphToCloneInd;
-            std::map<int, int> cloneIndToOrigInd;
             for (size_t vi = 0; vi < indAndGraph.size(); ++vi) {
                 int ah = indigoGetAtom(clone, static_cast<int>(vi));
                 int cIdx = (ah >= 0) ? indigoIndex(ah) : -1;
@@ -144,9 +143,6 @@ IupacResult iupacTryNameSymmetricMultiplicativePair(const FusedRuntimeEnv &env, 
                     return {false, "", ""};
                 }
                 graphToCloneInd[indAndGraph[vi].second] = cIdx;
-                if (indAndGraph[vi].first >= 0) {
-                    cloneIndToOrigInd[cIdx] = indAndGraph[vi].first;
-                }
             }
             if (needHalfStereoCheck) {
                 indigoLayout(clone);
@@ -192,46 +188,38 @@ IupacResult iupacTryNameSymmetricMultiplicativePair(const FusedRuntimeEnv &env, 
             }
             int cloneTargetIdx = graphToCloneInd.at(targetGraphIdx);
             int locOut = -1;
+            iupacSetMultAttachCapture(cloneTargetIdx, &locOut);
             AtomLocantStrMap cloneLocs;
-            IupacResult hRes;
-            {
-                ScopedAtomLocantCapture cloneCapture(&cloneLocs, clone);
-                iupacSetMultAttachCapture(cloneTargetIdx, &locOut);
-                hRes = IupacNamer::generateName(clone);
-                iupacSetMultAttachCapture(-1, nullptr);
+            IupacResult hRes = IupacNamer::generateNameWithAtomLocants(clone, cloneLocs);
+            iupacSetMultAttachCapture(-1, nullptr);
+            if (hRes.success && !cloneLocs.empty()) {
+                for (int gn : halfSet) {
+                    const auto gIt = graphToCloneInd.find(gn);
+                    if (gIt == graphToCloneInd.end()) continue;
+                    const auto lIt = cloneLocs.find(gIt->second);
+                    if (lIt != cloneLocs.end()) outHalfLocs.emplace_back(gn, lIt->second);
+                }
             }
             indigoFree(clone);
             outAttachLoc = locOut;
-            if (hRes.success) {
-                for (const auto &kv : cloneLocs) {
-                    auto itOrig = cloneIndToOrigInd.find(kv.first);
-                    if (itOrig != cloneIndToOrigInd.end() && !kv.second.isEmpty()) {
-                        outOrigHalfLocs[itOrig->second] = primeLocants ? (kv.second + QLatin1Char('\'')) : kv.second;
-                    }
-                }
-            }
             return hRes;
         };
         int loc0 = -1, loc1 = -1;
-        AtomLocantStrMap halfLocs0, halfLocs1;
-        IupacResult hRes0 = nameHalfSub(half0, rAtom0, loc0, halfLocs0, false);
-        IupacResult hRes1 = (hRes0.success && loc0 > 0) ? nameHalfSub(half1, rAtom1, loc1, halfLocs1, true) : IupacResult{false, "", ""};
-        if (!hRes0.success || !hRes1.success || loc0 <= 0 || loc0 != loc1 || hRes0.name != hRes1.name ||
-            halfLocs0.empty() || halfLocs1.empty()) {
+        std::vector<std::pair<int, QString>> halfLocs[2];
+        IupacResult hRes0 = nameHalfSub(half0, rAtom0, loc0, halfLocs[0]);
+        IupacResult hRes1 = (hRes0.success && loc0 > 0) ? nameHalfSub(half1, rAtom1, loc1, halfLocs[1]) : IupacResult{false, "", ""};
+        if (!hRes0.success || !hRes1.success || loc0 <= 0 || loc0 != loc1 || hRes0.name != hRes1.name) {
             return {false, "", ""};
         }
         std::set<int> outsideForbidden = half0;
         outsideForbidden.insert(half1.begin(), half1.end());
+        bool firstAttachLower = true;
+        AtomLocantTrialGuard multTrial(mol);
         QString linkerName = iupacNameDivalentLinkerImpl(DivalentLinkerQuery{
             g, mol, linkerNodes, bEntry0, bEntry1, outsideForbidden,
             allSSSRRings, carbonSulfonamide, carbonSulfinamide,
-            stereoByGraphId, ensureStereo, bondCIP});
+            stereoByGraphId, ensureStereo, bondCIP, &firstAttachLower});
         if (linkerName.isEmpty()) return {false, "", ""};
-        AtomLocantStrMap combinedMultLocs = std::move(halfLocs0);
-        for (const auto &kv : halfLocs1) {
-            combinedMultLocs[kv.first] = kv.second;
-        }
-        iupacCommitCapturedAtomLocants(mol, combinedMultLocs);
 
         QString pName = hRes0.name;
         bool simplePlain = true;
@@ -269,6 +257,107 @@ IupacResult iupacTryNameSymmetricMultiplicativePair(const FusedRuntimeEnv &env, 
             else linkerPart = "(" + linkerName + ")";
         }
         QString fullName = QString("%1,%2'-%3%4").arg(loc0).arg(loc0).arg(linkerPart, parentPart);
+        const int primedHalf = firstAttachLower ? 1 : 0;
+        std::set<int> allRingNodes;
+        for (const auto &r : allSSSRRings) allRingNodes.insert(r.begin(), r.end());
+        const std::set<int> *halfSets[2] = {&half0, &half1};
+        const int rootAtoms[2] = {rAtom0, rAtom1};
+        AtomLocantStrMap outLocs;
+        for (int h = 0; h < 2; ++h) {
+            const std::set<int> &hSet = *halfSets[h];
+            std::set<int> parentRingComp;
+            if (allRingNodes.count(rootAtoms[h])) {
+                std::vector<int> rq{rootAtoms[h]};
+                parentRingComp.insert(rootAtoms[h]);
+                for (size_t ri = 0; ri < rq.size(); ++ri) {
+                    for (const auto &r : allSSSRRings) {
+                        if (!r.count(rq[ri])) continue;
+                        for (int rn : r) {
+                            if (hSet.count(rn) && parentRingComp.insert(rn).second) rq.push_back(rn);
+                        }
+                    }
+                }
+            }
+            std::vector<std::set<int>> halfRings;
+            for (const auto &r : allSSSRRings) {
+                if (!r.empty() && std::all_of(r.begin(), r.end(), [&](int rn) { return hSet.count(rn) > 0; })) {
+                    halfRings.push_back(r);
+                }
+            }
+            FunctionalGroupClassification halfFgc;
+            int bestWinRank = 99;
+            for (const auto &kv : fgcSubScan.carbonGroup) {
+                if (!hSet.count(kv.first)) continue;
+                if (kv.first == rootAtoms[h] && kv.second == GroupType::AMINE) {
+                    bool hasHalfN = false;
+                    for (size_t ni = 0; ni < g.nodes[kv.first].neighbors.size(); ++ni) {
+                        const int nb = g.nodes[kv.first].neighbors[ni];
+                        if (hSet.count(nb) && g.nodes[nb].atomicNumber == 7 && g.nodes[kv.first].bondOrders[ni] == 1) {
+                            hasHalfN = true;
+                            break;
+                        }
+                    }
+                    if (!hasHalfN) continue;
+                }
+                if (kv.second == GroupType::ESTER) {
+                    const auto oxIt = fgcSubScan.esterOxygen.find(kv.first);
+                    if (oxIt == fgcSubScan.esterOxygen.end() || !hSet.count(oxIt->second)) continue;
+                    halfFgc.esterOxygen[kv.first] = oxIt->second;
+                }
+                halfFgc.carbonGroup[kv.first] = kv.second;
+                const int rk = rankToInt(kv.second);
+                if (rk < bestWinRank) {
+                    bestWinRank = rk;
+                    halfFgc.combinedWinner = kv.second;
+                }
+            }
+            int bestRingHeteroRank = 99;
+            for (int rn : parentRingComp) {
+                if (carbonSulfonicAcid.count(rn)) bestRingHeteroRank = std::min(bestRingHeteroRank, rankToInt(GroupType::SULFONIC_ACID));
+                if (carbonSulfinicAcid.count(rn)) bestRingHeteroRank = std::min(bestRingHeteroRank, rankToInt(GroupType::SULFINIC_ACID));
+                if (carbonPhosphonicAcid.count(rn)) bestRingHeteroRank = std::min(bestRingHeteroRank, rankToInt(GroupType::PHOSPHONIC_ACID));
+                if (carbonSulfonamide.count(rn)) bestRingHeteroRank = std::min(bestRingHeteroRank, rankToInt(GroupType::SULFONAMIDE));
+                if (carbonSulfinamide.count(rn)) bestRingHeteroRank = std::min(bestRingHeteroRank, rankToInt(GroupType::SULFINAMIDE));
+            }
+            const bool isChainParent =
+                parentRingComp.empty() ||
+                (bestRingHeteroRank > bestWinRank &&
+                 selectSeniorParent(g, parentRingComp, halfRings, halfFgc).kind == SeniorParentKind::CHAIN_PARENT);
+            std::set<int> chainParentComp;
+            if (isChainParent && halfFgc.combinedWinner != GroupType::NONE) {
+                std::vector<int> cq;
+                for (const auto &kv : halfFgc.carbonGroup) {
+                    if (kv.second != halfFgc.combinedWinner || allRingNodes.count(kv.first)) continue;
+                    if (isExocyclicPrincipalCarbonOnRing(g, kv.first, kv.second, parentRingComp)) continue;
+                    if (chainParentComp.insert(kv.first).second) cq.push_back(kv.first);
+                }
+                for (size_t ci = 0; ci < cq.size(); ++ci) {
+                    for (int nb : g.nodes[cq[ci]].neighbors) {
+                        if (hSet.count(nb) && !allRingNodes.count(nb) && g.nodes[nb].atomicNumber == 6 &&
+                            chainParentComp.insert(nb).second) {
+                            cq.push_back(nb);
+                        }
+                    }
+                }
+            }
+            for (const auto &pl : halfLocs[h]) {
+                const int gn = pl.first;
+                if (gn < 0 || gn >= static_cast<int>(g.nodes.size()) || g.nodes[gn].indigoIdx < 0) continue;
+                const bool isParent = isChainParent
+                    ? (chainParentComp.empty() ? !allRingNodes.count(gn) : (chainParentComp.count(gn) > 0))
+                    : (parentRingComp.count(gn) > 0);
+                if (!isParent) continue;
+                QString finalLoc = pl.second;
+                if (h == primedHalf && !finalLoc.contains(QLatin1Char('\''))) finalLoc += QLatin1Char('\'');
+                outLocs[g.nodes[gn].indigoIdx] = finalLoc;
+            }
+        }
+        // AtomLocantStrMap is a flat indigoIdx -> locant map of the senior parent
+        // assembly units (1..n and 1'..n'); central divalent linkers carry unprimed
+        // local locants (IUPAC P-15.3.1.2) with no separate primed namespace and are
+        // intentionally omitted so they do not collide with unprimed half locants.
+        multTrial.trialMap = std::move(outLocs);
+        multTrial.commit();
         return {true, fullName, ""};
 }
 

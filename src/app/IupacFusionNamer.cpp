@@ -6,8 +6,9 @@ RingSystemNameResult namePhase31BenzoFusion(
     int mol,
     const std::map<int, int> &indigoToGraphIdx,
     int ringCount,
-    const std::vector<std::set<int>> *ringSubsetOverride) {
-    iupac_fusion::BenzoFusionQuery q{g, mol, indigoToGraphIdx, ringCount, ringSubsetOverride};
+    const std::vector<std::set<int>> *ringSubsetOverride,
+    const std::set<int> *principalNodesOverride) {
+    iupac_fusion::BenzoFusionQuery q{g, mol, indigoToGraphIdx, ringCount, ringSubsetOverride, principalNodesOverride};
     return iupac_fusion::namePhase31BenzoFusionImpl(q);
 }
 

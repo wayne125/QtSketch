@@ -101,12 +101,14 @@ if (fgc.hasEarlyResult) return std::nullopt;
 if (iupacHasAcyclicChainSeniorGroup(env, allSystemNodes, fgc)) {
     ParentChoice pChoice = selectSeniorParent(g, allSystemNodes, allSSSRRings, fgc);
     if (pChoice.kind == SeniorParentKind::CHAIN_PARENT) {
+        AtomLocantTrialGuard chainTrial(mol);
         QString hardErr;
         QString chainName = iupacTryChainParentWithRingAndNSub(env, allSystemNodes, fgc, &hardErr);
         if (!hardErr.isEmpty()) {
             return IupacResult{false, "", hardErr};
         }
         if (!chainName.isEmpty()) {
+            chainTrial.commit();
             return IupacResult{true, chainName, "", NamingStatus::SystematicIupacName};
         }
         return std::nullopt;

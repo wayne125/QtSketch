@@ -1,5 +1,6 @@
 #include "IupacOniumSaltNamer.h"
 #include "IupacChargedNamer.h"
+#include "NameAssembly.h"
 #include "indigo.h"
 #include <QRegularExpression>
 
@@ -335,21 +336,58 @@ bool handleThreeComponentSalt(int mol, IupacResult &outRes) {
         outRes = {false, QString(), QStringLiteral("Unrecognized metal in salt.")};
         return true;
     }
-    static const QRegularExpression reSimpleAnion(QStringLiteral(
-        "^((?:meth|eth|prop|but|pent|hex|hept|oct|non|dec)(?:ano|eno|yno)ate|"
-        "(?:meth|eth|prop|but|pent|hex)(?:oxide|anolate)|"
-        "formate|acetate|benzoate|benzenecarboxylate|phenolate|phenoxide)$"));
+    auto isSimpleSaltMonoAnion = [](const QString &nm) -> bool {
+        static const QRegularExpression reFixed(QStringLiteral(
+            "^(formate|acetate|acrylate|propiolate|benzoate|"
+            "methoxide|ethoxide|propoxide|butoxide|phenoxide|phenolate)$"));
+        if (reFixed.match(nm).hasMatch()) return true;
+        auto isChainStem = [](const QString &stem, int minN) -> bool {
+            for (int n = minN; n <= 100; ++n) {
+                if (stem == chainRoot(n)) return true;
+            }
+            return false;
+        };
+        if (nm.endsWith(QLatin1String("anoate"))) {
+            return isChainStem(nm.left(nm.length() - 6), 1);
+        }
+        auto isRingHydrideStem = [&](const QString &stem) -> bool {
+            if (stem == QLatin1String("benzen")) return true;
+            return stem.length() > 7 &&
+                   stem.startsWith(QLatin1String("cyclo")) &&
+                   stem.endsWith(QLatin1String("an")) &&
+                   isChainStem(stem.mid(5, stem.length() - 7), 3);
+        };
+        if (nm.endsWith(QLatin1String("ecarboxylate"))) {
+            return isRingHydrideStem(nm.left(nm.length() - 12));
+        }
+        auto isUnsubHydrideStem = [&](const QString &stem) -> bool {
+            return stem == QLatin1String("methan") ||
+                   stem == QLatin1String("ethan") ||
+                   stem == QLatin1String("ethen") ||
+                   stem == QLatin1String("ethyn") ||
+                   isRingHydrideStem(stem);
+        };
+        static const QLatin1String kHydrideSuffixes[] = {
+            QLatin1String("esulfonate"),
+            QLatin1String("esulfinate"),
+            QLatin1String("ethiolate"),
+            QLatin1String("eselenolate"),
+            QLatin1String("etellurolate"),
+            QLatin1String("eperoxolate"),
+            QLatin1String("olate"),
+        };
+        for (const QLatin1String suf : kHydrideSuffixes) {
+            if (nm.endsWith(suf) && isUnsubHydrideStem(nm.left(nm.length() - suf.size()))) {
+                return true;
+            }
+        }
+        return false;
+    };
     QString anionWord = anionName;
     if (!usedIonicAnion) {
-        if (reSimpleAnion.match(anionName).hasMatch()) {
-            anionWord = QStringLiteral("di") + anionName;
-        } else if (anionName.contains(QLatin1Char('[')) && !anionName.contains(QLatin1Char('{'))) {
-            anionWord = QStringLiteral("bis{") + anionName + QLatin1Char('}');
-        } else if (anionName.contains(QLatin1Char('(')) || anionName.contains(QLatin1Char('['))) {
-            anionWord = QStringLiteral("bis[") + anionName + QLatin1Char(']');
-        } else {
-            anionWord = QStringLiteral("bis(") + anionName + QLatin1Char(')');
-        }
+        anionWord = isSimpleSaltMonoAnion(anionName)
+                        ? (QStringLiteral("di") + anionName)
+                        : (QStringLiteral("bis") + (isEntirelyBracketEnclosed(anionName) ? anionName : wrapWithNextEnclosingMark(anionName)));
     }
     outRes = {true, metalName + QLatin1Char(' ') + anionWord, QString()};
     return true;

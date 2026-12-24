@@ -56,7 +56,11 @@ bool parsePrefixedRingSubs(const QString &cleanName,
                                      : (locCount == 5) ? QStringLiteral("pentakis")
                                      : (locCount == 6) ? QStringLiteral("hexakis")
                                                        : QString();
-            if (!complexPfx.isEmpty() && cleanName.mid(pos).startsWith(complexPfx)) {
+            const bool compEnc = (pos + complexPfx.length() < len) &&
+                                 (cleanName[pos + complexPfx.length()] == QLatin1Char('(') ||
+                                  cleanName[pos + complexPfx.length()] == QLatin1Char('[') ||
+                                  cleanName[pos + complexPfx.length()] == QLatin1Char('{'));
+            if (!complexPfx.isEmpty() && cleanName.mid(pos).startsWith(complexPfx) && compEnc) {
                 pos += complexPfx.length();
             } else if (!simplePfx.isEmpty() && cleanName.mid(pos).startsWith(simplePfx)) {
                 pos += simplePfx.length();

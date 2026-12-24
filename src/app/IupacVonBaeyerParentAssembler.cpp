@@ -2,6 +2,29 @@
 #include "IupacVonBaeyerNamer.h"
 #include "NameAssembly.h"
 #include <algorithm>
+#include <climits>
+
+std::vector<int> iupacBuildFusedEsterAlphaLocsInt(
+    const FusedParentContext &ctx,
+    const std::map<int, int> &locantOf) {
+    struct KeyLoc { QString key; QString base; int loc; };
+    std::vector<KeyLoc> items;
+    items.reserve(ctx.esterTerms.size());
+    for (const auto &t : ctx.esterTerms) {
+        auto it = locantOf.find(t.ringAtom);
+        items.push_back({alphabetizationKey(t.alkylName).toLower(), t.alkylName,
+                         it != locantOf.end() ? it->second : INT_MAX});
+    }
+    std::sort(items.begin(), items.end(), [](const KeyLoc &a, const KeyLoc &b) {
+        if (a.key != b.key) return a.key < b.key;
+        if (a.base != b.base) return a.base < b.base;
+        return a.loc < b.loc;
+    });
+    std::vector<int> out;
+    out.reserve(items.size());
+    for (const auto &it : items) out.push_back(it.loc);
+    return out;
+}
 
 namespace iupac_core {
 
@@ -155,25 +178,6 @@ struct PolyKekCand {
     QString fullName;
     std::map<int, int> locantOf;
 };
-auto buildPolyEsterAlphaLocs = [&](const std::map<int, int> &locOf) {
-    struct KeyLoc { QString key; QString base; int loc; };
-    std::vector<KeyLoc> items;
-    items.reserve(prep.ctx.esterTerms.size());
-    for (const auto &t : prep.ctx.esterTerms) {
-        auto it = locOf.find(t.ringAtom);
-        items.push_back({alphabetizationKey(t.alkylName).toLower(), t.alkylName,
-                         it != locOf.end() ? it->second : 1000000});
-    }
-    std::sort(items.begin(), items.end(), [](const KeyLoc &a, const KeyLoc &b) {
-        if (a.key != b.key) return a.key < b.key;
-        if (a.base != b.base) return a.base < b.base;
-        return a.loc < b.loc;
-    });
-    std::vector<int> out;
-    out.reserve(items.size());
-    for (const auto &it : items) out.push_back(it.loc);
-    return out;
-};
 std::optional<PolyKekCand> bestPolyCand;
 for (const Graph &candG : polyCandidateGraphs) {
     PolycyclicEvalResult evalRes = evaluatePolycyclicVonBaeyerSystem(candG, ringUnionNodes, polySubs, pNodesSet);
@@ -228,8 +232,7 @@ for (const Graph &candG : polyCandidateGraphs) {
         if (!estPfx.isEmpty()) {
             fullName = estPfx + " " + fullName;
         }
-        PolyKekCand pk{best.doubleBondLocants, buildAlphabeticalLocantKey(best.namedSubs),
-                       buildPolyEsterAlphaLocs(best.locantOf), fullName, best.locantOf};
+        PolyKekCand pk{best.doubleBondLocants, buildAlphabeticalLocantKey(best.namedSubs), iupacBuildFusedEsterAlphaLocsInt(prep.ctx, best.locantOf), fullName, best.locantOf};
         auto betterPoly = [](const PolyKekCand &a, const PolyKekCand &b) {
             if (a.dbLocs != b.dbLocs) return lessDoubleBondLocants(a.dbLocs, b.dbLocs);
             if (a.alphaKey != b.alphaKey) return a.alphaKey < b.alphaKey;
@@ -372,25 +375,6 @@ struct BicycKekCand {
     QString fullName;
     std::map<int, int> locantOf;
 };
-auto buildBicycEsterAlphaLocs = [&](const std::map<int, int> &locOf) {
-    struct KeyLoc { QString key; QString base; int loc; };
-    std::vector<KeyLoc> items;
-    items.reserve(prep.ctx.esterTerms.size());
-    for (const auto &t : prep.ctx.esterTerms) {
-        auto it = locOf.find(t.ringAtom);
-        items.push_back({alphabetizationKey(t.alkylName).toLower(), t.alkylName,
-                         it != locOf.end() ? it->second : 1000000});
-    }
-    std::sort(items.begin(), items.end(), [](const KeyLoc &a, const KeyLoc &b) {
-        if (a.key != b.key) return a.key < b.key;
-        if (a.base != b.base) return a.base < b.base;
-        return a.loc < b.loc;
-    });
-    std::vector<int> out;
-    out.reserve(items.size());
-    for (const auto &it : items) out.push_back(it.loc);
-    return out;
-};
 std::optional<BicycKekCand> bestBicycCand;
 for (const Graph &candG : bicycCandidateGraphs) {
     BicyclicEvalResult evalRes = evaluateBicyclicSystem(candG, ringUnionNodes, bicycSubs, pNodesSet);
@@ -445,8 +429,7 @@ for (const Graph &candG : bicycCandidateGraphs) {
         if (!estPfx.isEmpty()) {
             fullName = estPfx + " " + fullName;
         }
-        BicycKekCand bk{best.doubleBondLocants, buildAlphabeticalLocantKey(best.namedSubs),
-                        buildBicycEsterAlphaLocs(best.locantOf), fullName, best.locantOf};
+        BicycKekCand bk{best.doubleBondLocants, buildAlphabeticalLocantKey(best.namedSubs), iupacBuildFusedEsterAlphaLocsInt(prep.ctx, best.locantOf), fullName, best.locantOf};
         auto betterBicyc = [](const BicycKekCand &a, const BicycKekCand &b) {
             if (a.dbLocs != b.dbLocs) return lessDoubleBondLocants(a.dbLocs, b.dbLocs);
             if (a.alphaKey != b.alphaKey) return a.alphaKey < b.alphaKey;
