@@ -2452,11 +2452,14 @@ bool DocumentState::applyCoordinateJob(const CoordinateJob& job, const QString& 
     for (int i = 0; i < scratchOrder.size(); ++i) {
         if (scratch.atomSymbol(scratchOrder[i]) != job.elements[i]) return false;
     }
+    if (scratch.bondCount() != m_molecule.bondCount()) return false;
 
     const int n = scratchOrder.size();
     QVector<QPointF> newPos(n);
     QHash<AtomId, int> idxByDocAtom;
+    QHash<AtomId, AtomId> docAtomForScratch;
     idxByDocAtom.reserve(n);
+    docAtomForScratch.reserve(n);
     for (int i = 0; i < n; ++i) {
         double x = 0.0, y = 0.0;
         if (!scratch.atomPos(scratchOrder[i], x, y) || !std::isfinite(x) || !std::isfinite(y)) {
@@ -2464,6 +2467,7 @@ bool DocumentState::applyCoordinateJob(const CoordinateJob& job, const QString& 
         }
         newPos[i] = QPointF(x, y);
         idxByDocAtom.insert(job.atomOrder[i], i);
+        docAtomForScratch.insert(scratchOrder[i], job.atomOrder[i]);
     }
 
     // Scale-then-translate for layout (Indigo layout always outputs ~1.0 bond length).
@@ -2519,19 +2523,48 @@ bool DocumentState::applyCoordinateJob(const CoordinateJob& job, const QString& 
         beforePos.insert(aid, QPointF(ox, oy));
         afterPos.insert(aid, newPos[it.value()]);
     }
-    if (afterPos.isEmpty()) return true;
+    QList<QPair<BondId, EditableMolecule::Direction>> beforeStereos;
+    QList<QPair<BondId, EditableMolecule::Direction>> afterStereos;
+    for (BondId sb : scratch.bondIdsInIndigoOrder()) {
+        AtomId sa = -1, sbEnd = -1;
+        if (!scratch.bondEndpoints(sb, sa, sbEnd)) return false;
+        const AtomId mappedA = docAtomForScratch.value(sa, -1);
+        const AtomId mappedB = docAtomForScratch.value(sbEnd, -1);
+        if (mappedA < 0 || mappedB < 0) return false;
+        const BondId db = m_molecule.findBond(mappedA, mappedB);
+        if (db < 0) return false;
+        if (!job.movable.contains(mappedA) && !job.movable.contains(mappedB)) continue;
+        const EditableMolecule::Direction oldDir = m_molecule.bondStereoDirectionEnum(db);
+        const EditableMolecule::Direction newDir = scratch.bondStereoDirectionEnum(sb);
+        if (newDir == oldDir) continue;
+        if (m_molecule.bondOrder(db) != 1) return false;
+        AtomId da = -1, dbEnd = -1;
+        if (!m_molecule.bondEndpoints(db, da, dbEnd)) return false;
+        if (newDir != EditableMolecule::Direction::None && (da != mappedA || dbEnd != mappedB)) {
+            return false;
+        }
+        beforeStereos.append({db, oldDir});
+        afterStereos.append({db, newDir});
+    }
+    if (afterPos.isEmpty() && afterStereos.isEmpty()) return true;
 
     EditableMolecule& mol = m_molecule;
     EditCommand cmd;
-    cmd.affectsChemistry = false;
-    cmd.execute = [&mol, afterPos]() {
+    cmd.affectsChemistry = !afterStereos.isEmpty();
+    cmd.execute = [&mol, afterPos, afterStereos]() {
         for (auto it = afterPos.constBegin(); it != afterPos.constEnd(); ++it) {
             mol.setAtomPos(it.key(), it.value().x(), it.value().y());
         }
+        if (!afterStereos.isEmpty()) {
+            mol.setBondStereos(afterStereos);
+        }
     };
-    cmd.invert = [&mol, beforePos]() {
+    cmd.invert = [&mol, beforePos, beforeStereos]() {
         for (auto it = beforePos.constBegin(); it != beforePos.constEnd(); ++it) {
             mol.setAtomPos(it.key(), it.value().x(), it.value().y());
+        }
+        if (!beforeStereos.isEmpty()) {
+            mol.setBondStereos(beforeStereos);
         }
     };
     executeCommand(std::move(cmd));

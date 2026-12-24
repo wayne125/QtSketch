@@ -6344,6 +6344,61 @@ static void test_coordinateJobLayoutPreservesBondLength() {
           "coordinateJobLayoutPreservesBondLength: centre preserved");
 }
 
+static void test_coordinateJobLayoutPreservesStereocenterOnReflection() {
+    DocumentState doc;
+    AtomId cAtom = doc.molecule().addAtom(QStringLiteral("C"), 0.0, 1.0);
+    AtomId fAtom = doc.molecule().addAtom(QStringLiteral("F"), 0.0, 2.0);
+    AtomId clAtom = doc.molecule().addAtom(QStringLiteral("Cl"), -0.866, 0.5);
+    AtomId brAtom = doc.molecule().addAtom(QStringLiteral("Br"), 0.866, 0.5);
+    doc.molecule().addBond(cAtom, fAtom, 1);
+    doc.molecule().addBond(cAtom, clAtom, 1);
+    BondId cBrBond = doc.molecule().addBond(cAtom, brAtom, 1);
+    CHECK(doc.molecule().setBondStereo(cBrBond, EditableMolecule::Direction::Up),
+          "coordinateJobLayoutPreservesStereocenterOnReflection: set initial Up wedge");
+
+    const int origCip = doc.molecule().atomCipDescriptor(cAtom);
+    CHECK(origCip > 0, "coordinateJobLayoutPreservesStereocenterOnReflection: initial CIP defined");
+
+    auto build = doc.buildCoordinateJob(QStringLiteral("layout"));
+    CHECK(build.status == DocumentState::CoordinateJobStatus::Ready,
+          "coordinateJobLayoutPreservesStereocenterOnReflection: Ready");
+
+    EditableMolecule reflected(doc.molecule().toMolfile().value);
+    const QList<AtomId> rAtoms = reflected.atomIdsInIndigoOrder();
+    const QList<BondId> rBonds = reflected.bondIdsInIndigoOrder();
+    for (AtomId aid : rAtoms) {
+        double x = 0.0, y = 0.0;
+        if (reflected.atomPos(aid, x, y)) reflected.setAtomPos(aid, -x, y);
+    }
+    BondId rBrBond = -1;
+    for (BondId bid : rBonds) {
+        AtomId a = -1, b = -1;
+        if (reflected.bondEndpoints(bid, a, b) &&
+            ((reflected.atomSymbol(a) == QStringLiteral("C") && reflected.atomSymbol(b) == QStringLiteral("Br")) ||
+             (reflected.atomSymbol(b) == QStringLiteral("C") && reflected.atomSymbol(a) == QStringLiteral("Br")))) {
+            rBrBond = bid;
+            break;
+        }
+    }
+    CHECK(rBrBond >= 0 && reflected.setBondStereo(rBrBond, EditableMolecule::Direction::Down),
+          "coordinateJobLayoutPreservesStereocenterOnReflection: flipped wedge in reflected layout");
+    CHECK(reflected.atomCipDescriptor(rAtoms[0]) == origCip,
+          "coordinateJobLayoutPreservesStereocenterOnReflection: reflected layout preserves CIP");
+
+    CHECK(doc.applyCoordinateJob(build.job, reflected.toMolfile().value),
+          "coordinateJobLayoutPreservesStereocenterOnReflection: applied");
+    CHECK(doc.molecule().bondStereoDirectionEnum(cBrBond) == EditableMolecule::Direction::Down,
+          "coordinateJobLayoutPreservesStereocenterOnReflection: wedge flipped to Down");
+    CHECK(doc.molecule().atomCipDescriptor(cAtom) == origCip,
+          "coordinateJobLayoutPreservesStereocenterOnReflection: CIP preserved after layout");
+
+    doc.undo();
+    CHECK(doc.molecule().bondStereoDirectionEnum(cBrBond) == EditableMolecule::Direction::Up,
+          "coordinateJobLayoutPreservesStereocenterOnReflection: undo restores Up wedge");
+    CHECK(doc.molecule().atomCipDescriptor(cAtom) == origCip,
+          "coordinateJobLayoutPreservesStereocenterOnReflection: undo preserves CIP");
+}
+
 static void test_coordinateJobPartialSelectionNoTranslate() {
     DocumentState doc;
     QList<AtomId> ring = doc.molecule().addBenzeneRing(0.0, 0.0);
@@ -6612,6 +6667,7 @@ int main() {
     test_toMolfileMatchesAtomIdsInIndigoOrder();
     test_coordinateJobRecentresEachComponent();
     test_coordinateJobLayoutPreservesBondLength();
+    test_coordinateJobLayoutPreservesStereocenterOnReflection();
     test_coordinateJobPartialSelectionNoTranslate();
     test_coordinateJobFullComponentRecentred();
     test_coordinateJobEmptyMovableReturnsNoOp();
