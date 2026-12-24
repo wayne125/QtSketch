@@ -48,6 +48,8 @@ Rectangle {
         return null
     }
     property bool drugPropertiesExpanded: true
+    property bool propertiesExpanded: true
+    property int  selectedStructureCount: 0
 
     property string molName: ""
     property var sdfProps: ({})
@@ -80,6 +82,7 @@ Rectangle {
         iupacName = ""
         iupacError = ""
         iupacLoading = false
+        selectedStructureCount = 0
         const atomList = (canvas && canvas.sketch && canvas.sketch.primitives && canvas.sketch.primitives.atoms) ? canvas.sketch.primitives.atoms : []
         const bondList = (canvas && canvas.sketch && canvas.sketch.primitives && canvas.sketch.primitives.bonds) ? canvas.sketch.primitives.bonds : []
         molName = ""
@@ -413,62 +416,28 @@ Rectangle {
 
         ColumnLayout {
             Layout.fillWidth: true
-            visible: root.molAtoms > 0 && !root.hasContextSelection
+            visible: root.molAtoms > 0
             spacing: 6
 
-            Text {
-                textFormat: Text.RichText
-                text: root._formulaHtml(root.molFormula)
-                color: Theme.textPrimary
-                // Deliberately the one serif hold-out in this panel: the molecular
-                // formula is the chemistry, and reads as a journal figure caption.
-                // Surrounding chrome labels are sans (Theme.fontFamily).
-                font {
-                    pixelSize: Theme.fontSizeDisplay
-                    bold: true
-                    family: Theme.fontDisplay
-                }
-                Layout.alignment: Qt.AlignHCenter
-            }
-
-            GridLayout {
-                columns: 2
-                columnSpacing: 8
-                rowSpacing: 4
-                Layout.fillWidth: true
-
-                Text { textFormat: Text.PlainText; text: "MW";        color: Theme.textSecondary; font { pixelSize: Theme.fontSizeLabel; family: Theme.fontFamily } }
-                Text { textFormat: Text.PlainText; text: root._fmtNum(root.molMW, 3, " g/mol"); color: Theme.textPrimary; font { pixelSize: Theme.fontSizeLabel; family: Theme.fontMono } Layout.fillWidth: true; elide: Text.ElideRight }
-                Text { textFormat: Text.PlainText; text: "Exact";     color: Theme.textSecondary; font { pixelSize: Theme.fontSizeLabel; family: Theme.fontFamily } }
-                Text { textFormat: Text.PlainText; text: root._fmtNum(root.molMono, 4, " Da");   color: Theme.textPrimary; font { pixelSize: Theme.fontSizeLabel; family: Theme.fontMono } Layout.fillWidth: true; elide: Text.ElideRight }
-                Text { textFormat: Text.PlainText; text: "Atoms";     color: Theme.textSecondary; font { pixelSize: Theme.fontSizeLabel; family: Theme.fontFamily } }
-                Text { textFormat: Text.PlainText; text: root.molAtoms.toString();                 color: Theme.textPrimary; font { pixelSize: Theme.fontSizeLabel; family: Theme.fontMono } Layout.fillWidth: true; elide: Text.ElideRight }
-                Text { textFormat: Text.PlainText; text: "Bonds";     color: Theme.textSecondary; font { pixelSize: Theme.fontSizeLabel; family: Theme.fontFamily } }
-                Text { textFormat: Text.PlainText; text: root.molBonds.toString();                 color: Theme.textPrimary; font { pixelSize: Theme.fontSizeLabel; family: Theme.fontMono } Layout.fillWidth: true; elide: Text.ElideRight }
-            }
-
-            Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: Theme.outline; opacity: 0.5 }
-
-            // MouseArea kept outside the RowLayout: anchors don't apply to layout children.
             Item {
                 Layout.fillWidth: true
-                implicitHeight: drugHeaderRow.implicitHeight
+                implicitHeight: propsHeaderRow.implicitHeight
 
                 RowLayout {
-                    id: drugHeaderRow
+                    id: propsHeaderRow
                     anchors.fill: parent
                     spacing: 4
 
                     Text {
                         textFormat: Text.PlainText
-                        text: "Drug Properties"
+                        text: "Properties"
                         color: Theme.textSecondary
                         font { pixelSize: Theme.fontSizeCaption; bold: true; letterSpacing: 1; family: Theme.fontFamily }
                         Layout.fillWidth: true
                     }
                     Text {
                         textFormat: Text.PlainText
-                        text: root.drugPropertiesExpanded ? "\u25be" : "\u25b8"
+                        text: root.propertiesExpanded ? "\u25be" : "\u25b8"
                         color: Theme.textSecondary
                         font { pixelSize: Theme.fontSizeCaption; family: Theme.fontFamily }
                     }
@@ -477,52 +446,132 @@ Rectangle {
                 MouseArea {
                     anchors.fill: parent
                     cursorShape: Qt.PointingHandCursor
-                    onClicked: root.drugPropertiesExpanded = !root.drugPropertiesExpanded
+                    onClicked: root.propertiesExpanded = !root.propertiesExpanded
                 }
             }
 
-            GridLayout {
-                columns: 2
-                columnSpacing: 8
-                rowSpacing: 4
+            Text {
+                textFormat: Text.PlainText
+                visible: root.propertiesExpanded && root.selectedStructureCount > 1
+                text: root.selectedStructureCount + " structures selected"
+                color: Theme.textSecondary
+                font { pixelSize: Theme.fontSizeCaption; italic: true; family: Theme.fontFamily }
                 Layout.fillWidth: true
-                visible: root.drugPropertiesExpanded
+            }
 
-                Text { textFormat: Text.PlainText; text: "TPSA";   color: Theme.textSecondary; font { pixelSize: Theme.fontSizeLabel; family: Theme.fontFamily } }
-                Text { textFormat: Text.PlainText; text: root._fmtNum(root.molTPSA, 2, " Å²");  color: Theme.textPrimary; font { pixelSize: Theme.fontSizeLabel; family: Theme.fontMono } Layout.fillWidth: true; elide: Text.ElideRight }
+            ColumnLayout {
+                Layout.fillWidth: true
+                visible: root.propertiesExpanded
+                spacing: 6
 
-                Text { textFormat: Text.PlainText; text: "LogP";   color: Theme.textSecondary; font { pixelSize: Theme.fontSizeLabel; family: Theme.fontFamily } }
-                Text { textFormat: Text.PlainText; text: root._fmtNum(root.molLogP, 2, "", true);  color: Theme.textPrimary; font { pixelSize: Theme.fontSizeLabel; family: Theme.fontMono } Layout.fillWidth: true; elide: Text.ElideRight }
+                Text {
+                    textFormat: Text.RichText
+                    text: root._formulaHtml(root.molFormula)
+                    color: Theme.textPrimary
+                    // Deliberately the one serif hold-out in this panel: the molecular
+                    // formula is the chemistry, and reads as a journal figure caption.
+                    // Surrounding chrome labels are sans (Theme.fontFamily).
+                    font {
+                        pixelSize: Theme.fontSizeDisplay
+                        bold: true
+                        family: Theme.fontDisplay
+                    }
+                    Layout.alignment: Qt.AlignHCenter
+                }
 
-                Text { textFormat: Text.PlainText; text: "HBA";    color: Theme.textSecondary; font { pixelSize: Theme.fontSizeLabel; family: Theme.fontFamily } }
-                Text { textFormat: Text.PlainText; text: root._fmtInt(root.molHBA);                color: Theme.textPrimary; font { pixelSize: Theme.fontSizeLabel; family: Theme.fontMono } Layout.fillWidth: true; elide: Text.ElideRight }
+                GridLayout {
+                    columns: 2
+                    columnSpacing: 8
+                    rowSpacing: 4
+                    Layout.fillWidth: true
 
-                Text { textFormat: Text.PlainText; text: "HBD";    color: Theme.textSecondary; font { pixelSize: Theme.fontSizeLabel; family: Theme.fontFamily } }
-                Text { textFormat: Text.PlainText; text: root._fmtInt(root.molHBD);                color: Theme.textPrimary; font { pixelSize: Theme.fontSizeLabel; family: Theme.fontMono } Layout.fillWidth: true; elide: Text.ElideRight }
+                    Text { textFormat: Text.PlainText; text: "MW";        color: Theme.textSecondary; font { pixelSize: Theme.fontSizeLabel; family: Theme.fontFamily } }
+                    Text { textFormat: Text.PlainText; text: root._fmtNum(root.molMW, 3, " g/mol"); color: Theme.textPrimary; font { pixelSize: Theme.fontSizeLabel; family: Theme.fontMono } Layout.fillWidth: true; elide: Text.ElideRight }
+                    Text { textFormat: Text.PlainText; text: "Exact";     color: Theme.textSecondary; font { pixelSize: Theme.fontSizeLabel; family: Theme.fontFamily } }
+                    Text { textFormat: Text.PlainText; text: root._fmtNum(root.molMono, 4, " Da");   color: Theme.textPrimary; font { pixelSize: Theme.fontSizeLabel; family: Theme.fontMono } Layout.fillWidth: true; elide: Text.ElideRight }
+                    Text { textFormat: Text.PlainText; text: "Atoms";     color: Theme.textSecondary; font { pixelSize: Theme.fontSizeLabel; family: Theme.fontFamily } }
+                    Text { textFormat: Text.PlainText; text: root.molAtoms.toString();                 color: Theme.textPrimary; font { pixelSize: Theme.fontSizeLabel; family: Theme.fontMono } Layout.fillWidth: true; elide: Text.ElideRight }
+                    Text { textFormat: Text.PlainText; text: "Bonds";     color: Theme.textSecondary; font { pixelSize: Theme.fontSizeLabel; family: Theme.fontFamily } }
+                    Text { textFormat: Text.PlainText; text: root.molBonds.toString();                 color: Theme.textPrimary; font { pixelSize: Theme.fontSizeLabel; family: Theme.fontMono } Layout.fillWidth: true; elide: Text.ElideRight }
+                }
 
-                Text { textFormat: Text.PlainText; text: "RotB";   color: Theme.textSecondary; font { pixelSize: Theme.fontSizeLabel; family: Theme.fontFamily } }
-                Text { textFormat: Text.PlainText; text: root._fmtInt(root.molRotBonds);           color: Theme.textPrimary; font { pixelSize: Theme.fontSizeLabel; family: Theme.fontMono } Layout.fillWidth: true; elide: Text.ElideRight }
+                Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: Theme.outline; opacity: 0.5 }
 
-                Text { textFormat: Text.PlainText; text: "MolRef";  color: Theme.textSecondary; font { pixelSize: Theme.fontSizeLabel; family: Theme.fontFamily } }
-                Text { textFormat: Text.PlainText; text: root._fmtNum(root.molMolarRefractivity, 2);  color: Theme.textPrimary; font { pixelSize: Theme.fontSizeLabel; family: Theme.fontMono } Layout.fillWidth: true; elide: Text.ElideRight }
+                // MouseArea kept outside the RowLayout: anchors don't apply to layout children.
+                Item {
+                    Layout.fillWidth: true
+                    implicitHeight: drugHeaderRow.implicitHeight
 
-                Text { textFormat: Text.PlainText; text: "pKa";     color: Theme.textSecondary; font { pixelSize: Theme.fontSizeLabel; family: Theme.fontFamily } }
-                Text { textFormat: Text.PlainText; text: root._fmtNum(root.molPka, 2, "", true);  color: Theme.textPrimary; font { pixelSize: Theme.fontSizeLabel; family: Theme.fontMono } Layout.fillWidth: true; elide: Text.ElideRight }
+                    RowLayout {
+                        id: drugHeaderRow
+                        anchors.fill: parent
+                        spacing: 4
 
-                Text { textFormat: Text.PlainText; text: "Heavy Atoms"; color: Theme.textSecondary; font { pixelSize: Theme.fontSizeLabel; family: Theme.fontFamily } }
-                Text { textFormat: Text.PlainText; text: root._fmtInt(root.molHeavyAtoms); color: Theme.textPrimary; font { pixelSize: Theme.fontSizeLabel; family: Theme.fontMono } Layout.fillWidth: true; elide: Text.ElideRight }
+                        Text {
+                            textFormat: Text.PlainText
+                            text: "Drug Properties"
+                            color: Theme.textSecondary
+                            font { pixelSize: Theme.fontSizeCaption; bold: true; letterSpacing: 1; family: Theme.fontFamily }
+                            Layout.fillWidth: true
+                        }
+                        Text {
+                            textFormat: Text.PlainText
+                            text: root.drugPropertiesExpanded ? "\u25be" : "\u25b8"
+                            color: Theme.textSecondary
+                            font { pixelSize: Theme.fontSizeCaption; family: Theme.fontFamily }
+                        }
+                    }
 
-                Text { textFormat: Text.PlainText; text: "Chiral"; color: Theme.textSecondary; font { pixelSize: Theme.fontSizeLabel; family: Theme.fontFamily } }
-                Text { textFormat: Text.PlainText; text: root.molIsChiral ? "Yes" : "No"; color: Theme.textPrimary; font { pixelSize: Theme.fontSizeLabel; family: Theme.fontMono } Layout.fillWidth: true; elide: Text.ElideRight }
+                    MouseArea {
+                        anchors.fill: parent
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: root.drugPropertiesExpanded = !root.drugPropertiesExpanded
+                    }
+                }
 
-                Text { textFormat: Text.PlainText; text: "Abundant Mass"; color: Theme.textSecondary; font { pixelSize: Theme.fontSizeLabel; family: Theme.fontFamily } }
-                Text { textFormat: Text.PlainText; text: root._fmtNum(root.molMostAbundantMass, 3, " g/mol"); color: Theme.textPrimary; font { pixelSize: Theme.fontSizeLabel; family: Theme.fontMono } Layout.fillWidth: true; elide: Text.ElideRight }
+                GridLayout {
+                    columns: 2
+                    columnSpacing: 8
+                    rowSpacing: 4
+                    Layout.fillWidth: true
+                    visible: root.drugPropertiesExpanded
 
-                Text { textFormat: Text.PlainText; text: "Fragments"; color: Theme.textSecondary; font { pixelSize: Theme.fontSizeLabel; family: Theme.fontFamily } }
-                Text { textFormat: Text.PlainText; text: root.molFragmentCount.toString(); color: Theme.textPrimary; font { pixelSize: Theme.fontSizeLabel; family: Theme.fontMono } Layout.fillWidth: true; elide: Text.ElideRight }
+                    Text { textFormat: Text.PlainText; text: "TPSA";   color: Theme.textSecondary; font { pixelSize: Theme.fontSizeLabel; family: Theme.fontFamily } }
+                    Text { textFormat: Text.PlainText; text: root._fmtNum(root.molTPSA, 2, " Å²");  color: Theme.textPrimary; font { pixelSize: Theme.fontSizeLabel; family: Theme.fontMono } Layout.fillWidth: true; elide: Text.ElideRight }
 
-                Text { textFormat: Text.PlainText; text: "Rings (SSSR)"; color: Theme.textSecondary; font { pixelSize: Theme.fontSizeLabel; family: Theme.fontFamily } }
-                Text { textFormat: Text.PlainText; text: root.molRingCount.toString(); color: Theme.textPrimary; font { pixelSize: Theme.fontSizeLabel; family: Theme.fontMono } Layout.fillWidth: true; elide: Text.ElideRight }
+                    Text { textFormat: Text.PlainText; text: "LogP";   color: Theme.textSecondary; font { pixelSize: Theme.fontSizeLabel; family: Theme.fontFamily } }
+                    Text { textFormat: Text.PlainText; text: root._fmtNum(root.molLogP, 2, "", true);  color: Theme.textPrimary; font { pixelSize: Theme.fontSizeLabel; family: Theme.fontMono } Layout.fillWidth: true; elide: Text.ElideRight }
+
+                    Text { textFormat: Text.PlainText; text: "HBA";    color: Theme.textSecondary; font { pixelSize: Theme.fontSizeLabel; family: Theme.fontFamily } }
+                    Text { textFormat: Text.PlainText; text: root._fmtInt(root.molHBA);                color: Theme.textPrimary; font { pixelSize: Theme.fontSizeLabel; family: Theme.fontMono } Layout.fillWidth: true; elide: Text.ElideRight }
+
+                    Text { textFormat: Text.PlainText; text: "HBD";    color: Theme.textSecondary; font { pixelSize: Theme.fontSizeLabel; family: Theme.fontFamily } }
+                    Text { textFormat: Text.PlainText; text: root._fmtInt(root.molHBD);                color: Theme.textPrimary; font { pixelSize: Theme.fontSizeLabel; family: Theme.fontMono } Layout.fillWidth: true; elide: Text.ElideRight }
+
+                    Text { textFormat: Text.PlainText; text: "RotB";   color: Theme.textSecondary; font { pixelSize: Theme.fontSizeLabel; family: Theme.fontFamily } }
+                    Text { textFormat: Text.PlainText; text: root._fmtInt(root.molRotBonds);           color: Theme.textPrimary; font { pixelSize: Theme.fontSizeLabel; family: Theme.fontMono } Layout.fillWidth: true; elide: Text.ElideRight }
+
+                    Text { textFormat: Text.PlainText; text: "MolRef";  color: Theme.textSecondary; font { pixelSize: Theme.fontSizeLabel; family: Theme.fontFamily } }
+                    Text { textFormat: Text.PlainText; text: root._fmtNum(root.molMolarRefractivity, 2);  color: Theme.textPrimary; font { pixelSize: Theme.fontSizeLabel; family: Theme.fontMono } Layout.fillWidth: true; elide: Text.ElideRight }
+
+                    Text { textFormat: Text.PlainText; text: "pKa";     color: Theme.textSecondary; font { pixelSize: Theme.fontSizeLabel; family: Theme.fontFamily } }
+                    Text { textFormat: Text.PlainText; text: root._fmtNum(root.molPka, 2, "", true);  color: Theme.textPrimary; font { pixelSize: Theme.fontSizeLabel; family: Theme.fontMono } Layout.fillWidth: true; elide: Text.ElideRight }
+
+                    Text { textFormat: Text.PlainText; text: "Heavy Atoms"; color: Theme.textSecondary; font { pixelSize: Theme.fontSizeLabel; family: Theme.fontFamily } }
+                    Text { textFormat: Text.PlainText; text: root._fmtInt(root.molHeavyAtoms); color: Theme.textPrimary; font { pixelSize: Theme.fontSizeLabel; family: Theme.fontMono } Layout.fillWidth: true; elide: Text.ElideRight }
+
+                    Text { textFormat: Text.PlainText; text: "Chiral"; color: Theme.textSecondary; font { pixelSize: Theme.fontSizeLabel; family: Theme.fontFamily } }
+                    Text { textFormat: Text.PlainText; text: root.molIsChiral ? "Yes" : "No"; color: Theme.textPrimary; font { pixelSize: Theme.fontSizeLabel; family: Theme.fontMono } Layout.fillWidth: true; elide: Text.ElideRight }
+
+                    Text { textFormat: Text.PlainText; text: "Abundant Mass"; color: Theme.textSecondary; font { pixelSize: Theme.fontSizeLabel; family: Theme.fontFamily } }
+                    Text { textFormat: Text.PlainText; text: root._fmtNum(root.molMostAbundantMass, 3, " g/mol"); color: Theme.textPrimary; font { pixelSize: Theme.fontSizeLabel; family: Theme.fontMono } Layout.fillWidth: true; elide: Text.ElideRight }
+
+                    Text { textFormat: Text.PlainText; text: "Fragments"; color: Theme.textSecondary; font { pixelSize: Theme.fontSizeLabel; family: Theme.fontFamily } }
+                    Text { textFormat: Text.PlainText; text: root.molFragmentCount.toString(); color: Theme.textPrimary; font { pixelSize: Theme.fontSizeLabel; family: Theme.fontMono } Layout.fillWidth: true; elide: Text.ElideRight }
+
+                    Text { textFormat: Text.PlainText; text: "Rings (SSSR)"; color: Theme.textSecondary; font { pixelSize: Theme.fontSizeLabel; family: Theme.fontFamily } }
+                    Text { textFormat: Text.PlainText; text: root.molRingCount.toString(); color: Theme.textPrimary; font { pixelSize: Theme.fontSizeLabel; family: Theme.fontMono } Layout.fillWidth: true; elide: Text.ElideRight }
+                }
             }
         }
 

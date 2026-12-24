@@ -14,6 +14,7 @@
 #include "app/molecule/RenderPrimitivesToVariant.h"
 #include "app/molecule/ClipboardPreview.h"
 #include "app/molecule/EditableMolecule.h"
+#include "app/molecule/StructureScope.h"
 #include "app/render/RenderScene.h"
 #include "app/render/Exporter.h"
 #include "app/PlacementEngines.h"
@@ -325,12 +326,18 @@ void V8Process::sendCommand(const QString& cmd, const QVariantList& args) {
             m_docState->selectRing(
                 (!args.isEmpty() && args[0].isValid()) ? args[0].toInt() : -1,
                 (args.size() > 1 && args[1].isValid()) ? args[1].toInt() : -1);
+            applyLocalState(QStringLiteral("selectionOnly"));
+            return;
         } else if (cmd == "selectChain") {
             m_docState->selectChain(
                 (!args.isEmpty() && args[0].isValid()) ? args[0].toInt() : -1,
                 (args.size() > 1 && args[1].isValid()) ? args[1].toInt() : -1);
+            applyLocalState(QStringLiteral("selectionOnly"));
+            return;
         } else if (cmd == "selectSubstructureMatches" && !args.isEmpty()) {
             m_docState->selectSubstructureMatches(args[0].toString());
+            applyLocalState(QStringLiteral("selectionOnly"));
+            return;
         } else if (cmd == "setShowExplicitH" && !args.isEmpty()) {
             m_docState->setShowExplicitH(args[0].toBool());
         } else if (cmd == "layoutSelectedChain") {
@@ -560,6 +567,33 @@ void V8Process::requestSerialize(const QString& reqId) {
         return;
     }
     requestStructure("mol", reqId);
+}
+void V8Process::requestScopedSerialize(const QString& reqId) {
+    bool isSel = false;
+    const EditableMolecule& mol = m_docState->molecule();
+    const QList<StructureInfo> structs = StructureScope::scopeStructures(
+        mol, m_docState->selection(), m_docState->drawingStyle().bondLength, &isSel);
+    if (isSel) {
+        QList<AtomId> unionAtoms;
+        for (const StructureInfo& s : structs) unionAtoms.append(s.atomIds);
+        std::sort(unionAtoms.begin(), unionAtoms.end());
+        unionAtoms.erase(std::unique(unionAtoms.begin(), unionAtoms.end()), unionAtoms.end());
+        const StringResult r = StructureScope::structureMolfile(mol, unionAtoms, false, nullptr, nullptr);
+        emit structureReady(reqId, r.success ? r.value : QString());
+        return;
+    }
+    if (mol.atomCount() == 0) {
+        emit structureReady(reqId, QString());
+        return;
+    }
+    const StringResult r = mol.toMolfile();
+    emit structureReady(reqId, r.success ? r.value : QString());
+}
+int V8Process::scopeStructureCount() const {
+    bool isSel = false;
+    const QList<StructureInfo> structs = StructureScope::scopeStructures(
+        m_docState->molecule(), m_docState->selection(), m_docState->drawingStyle().bondLength, &isSel);
+    return isSel ? structs.size() : 0;
 }
 void V8Process::requestMolfileForNaming(const QString& reqId) {
     QString mf = getMolfileForNaming();

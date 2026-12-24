@@ -79,6 +79,8 @@ public:
     Q_INVOKABLE void requestStructure(const QString& fmt, const QString& reqId);
     Q_INVOKABLE void requestSelectionStructure(const QString& reqId);
     Q_INVOKABLE void requestSerialize(const QString& reqId);
+    Q_INVOKABLE void requestScopedSerialize(const QString& reqId);
+    Q_INVOKABLE int scopeStructureCount() const;
     Q_INVOKABLE void requestMolfileForNaming(const QString& reqId);
     // Selection-scoped variant: names only the currently selected fragment
     // (ChemDraw's "Structure to Name" behavior -- selection required, only

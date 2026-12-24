@@ -192,6 +192,7 @@ ApplicationWindow {
     onActiveCanvasChanged: {
         window._marginDragActive = false
         window._marginDragBase = null
+        propScopeTimer.stop()
         if (activeCanvas && activeCanvas.sketch) {
             AppController.setV8Process(activeCanvas.sketch)
             const docId = DocumentManager.activeDocId
@@ -352,6 +353,8 @@ ApplicationWindow {
     // does not supersede a calculation.
     property int _calcSeq: 0
     property int _calcLatest: 0
+    property int _propsRequest: 0
+    property var _propsScopeByReq: ({})
     property var _calcTags: ({})
     // Latest name and substructure-search requests; replies to older ones are dropped.
     property int _iupacRequest: 0
@@ -1112,7 +1115,9 @@ ApplicationWindow {
                 }
             }
             function onPropertiesReady(requestId, mw, mono, mf, atoms, bonds, tpsa, logp, hba, hbd, rotBonds, molarRefractivity, pka, heavyAtoms, isChiral, mostAbundantMass, fragmentCount, ringCount) {
-                if (!activeCanvas || window.calcTarget(requestId, true) !== activeCanvas) return
+                if (!activeCanvas || requestId !== window._propsRequest || window.calcTarget(requestId, false) !== activeCanvas) return
+                const scopeCount = window._propsScopeByReq[requestId] || 0
+                propPanel.selectedStructureCount = scopeCount
                 propPanel.molMW       = mw
                 propPanel.molMono     = mono
                 propPanel.molFormula  = mf
@@ -1131,6 +1136,7 @@ ApplicationWindow {
                 propPanel.molFragmentCount = fragmentCount
                 propPanel.molRingCount = ringCount
                 syncFloatingPanel({
+                    selectedStructureCount: scopeCount,
                     molMW: mw, molMono: mono, molFormula: mf, molAtoms: atoms,
                     molBonds: bonds, molTPSA: tpsa, molLogP: logp, molHBA: hba,
                     molHBD: hbd, molRotBonds: rotBonds, molMolarRefractivity: molarRefractivity,
@@ -1245,6 +1251,13 @@ ApplicationWindow {
         }
 
         Timer {
+            id: propScopeTimer
+            interval: 75
+            repeat: false
+            onTriggered: if (activeSketch) activeSketch.requestScopedSerialize("calc_props_scoped")
+        }
+
+        Timer {
             id: autosaveTimer
             interval: 60000
             repeat: true
@@ -1306,13 +1319,22 @@ ApplicationWindow {
                 iupac_name: (data) => { window._iupacRequest = window.newCalcRequest(false); indigoSvc.generateIupacName(data, window._iupacRequest); },
                 calc_props: (data) => {
                     const calcId = window.newCalcRequest(true);
-                    indigoSvc.calcProperties(data, calcId);
                     indigoSvc.calcStereoDescriptors(data, calcId);
                     indigoSvc.checkStructure(data, calcId);
                     if (activeSketch) {
                         activeSketch.sendCommand("getMoleculeName", []);
                         activeSketch.sendCommand("getSdfProps", []);
+                        activeSketch.requestScopedSerialize("calc_props_scoped");
                     }
+                },
+                calc_props_scoped: (data) => {
+                    const id = window.newCalcRequest(false);
+                    window._propsRequest = id;
+                    const m = window._propsScopeByReq;
+                    m[id] = activeSketch ? activeSketch.scopeStructureCount() : 0;
+                    delete m[id - 16];
+                    window._propsScopeByReq = m;
+                    indigoSvc.calcProperties(data, id);
                 },
                 bio_seq: (data) => indigoSvc.exportBioSequence(data),
                 bio_fasta: (data) => indigoSvc.exportBioFasta(data),
@@ -1442,7 +1464,10 @@ ApplicationWindow {
                         window.syncUiFromDocumentPageSettings(ps)
                     }
                 }
-                if (result !== "stereoUpdated" && result !== "checkUpdated" && result !== "selectionOnly") {
+                if (result === "selectionOnly") {
+                    propScopeTimer.restart()
+                } else if (result !== "stereoUpdated" && result !== "checkUpdated") {
+                    propScopeTimer.stop()
                     propUpdateTimer.restart()
                     // A generated name is only valid for the exact structure it was
                     // generated from; any real structural edit (or undo/redo) invalidates it.
