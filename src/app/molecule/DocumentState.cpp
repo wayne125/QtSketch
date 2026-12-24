@@ -2152,6 +2152,7 @@ bool DocumentState::spliceStructures(const QList<StructureInfo>& oldStructures, 
     }
 
     struct CrossBond {
+        AtomId insideId = -1;
         AtomId outside = -1;
         int order = 0;
         QString insideSymbol;
@@ -2168,7 +2169,7 @@ bool DocumentState::spliceStructures(const QList<StructureInfo>& oldStructures, 
         const AtomId outside = aIn ? b : a;
         double ix = 0.0, iy = 0.0;
         if (!m_molecule.atomPos(inside, ix, iy)) continue;
-        crossBonds.append({outside, m_molecule.bondOrder(bid), m_molecule.atomSymbol(inside), QPointF(ix, iy)});
+        crossBonds.append({inside, outside, m_molecule.bondOrder(bid), m_molecule.atomSymbol(inside), QPointF(ix, iy)});
     }
 
     EditableMolecule& mol = m_molecule;
@@ -2267,25 +2268,60 @@ bool DocumentState::spliceStructures(const QList<StructureInfo>& oldStructures, 
     }
 
     // Restore cross-boundary bonds (for example, order-10 hydrogen bonds to unselected
-    // components) onto the closest matching replacement atom. Reject the splice if any
-    // such bond cannot be preserved.
+    // components) with a 1:1 mapping from each original inside atom to a distinct
+    // matching replacement atom. Reject the splice if any bond cannot be preserved.
     if (!crossBonds.isEmpty()) {
         const double maxMatchDist = std::max(0.75 * bl, 1.0);
+        struct InsideTarget {
+            AtomId insideId = -1;
+            QString symbol;
+            QPointF pos;
+        };
+        QList<InsideTarget> targets;
+        QSet<AtomId> seenInside;
         for (const CrossBond& cb : crossBonds) {
-            AtomId bestAtom = -1;
-            double bestDist = std::numeric_limits<double>::infinity();
+            if (!seenInside.contains(cb.insideId)) {
+                seenInside.insert(cb.insideId);
+                targets.append({cb.insideId, cb.insideSymbol, cb.insidePos});
+            }
+        }
+        struct InsideMatchCandidate {
+            int targetIdx = 0;
+            AtomId newAtom = -1;
+            double dist = 0.0;
+        };
+        QList<InsideMatchCandidate> candidates;
+        for (int ti = 0; ti < targets.size(); ++ti) {
             for (AtomId newAid : ins.createdAtoms) {
-                if (mol.atomSymbol(newAid) != cb.insideSymbol) continue;
+                if (mol.atomSymbol(newAid) != targets[ti].symbol) continue;
                 double nx = 0.0, ny = 0.0;
                 if (!mol.atomPos(newAid, nx, ny)) continue;
-                const double d = std::hypot(nx - cb.insidePos.x(), ny - cb.insidePos.y());
-                if (d < bestDist) {
-                    bestDist = d;
-                    bestAtom = newAid;
-                }
+                const double d = std::hypot(nx - targets[ti].pos.x(), ny - targets[ti].pos.y());
+                if (d <= maxMatchDist) candidates.append({ti, newAid, d});
             }
-            if (bestAtom < 0 || bestDist > maxMatchDist ||
-                (mol.findBond(bestAtom, cb.outside) < 0 && mol.addBond(bestAtom, cb.outside, cb.order) < 0)) {
+        }
+        std::sort(candidates.begin(), candidates.end(), [](const InsideMatchCandidate& a, const InsideMatchCandidate& b) {
+            if (a.dist != b.dist) return a.dist < b.dist;
+            if (a.targetIdx != b.targetIdx) return a.targetIdx < b.targetIdx;
+            return a.newAtom < b.newAtom;
+        });
+        QHash<AtomId, AtomId> matchedInside;
+        QSet<AtomId> usedNewAtoms;
+        for (const InsideMatchCandidate& c : candidates) {
+            const AtomId oldIn = targets[c.targetIdx].insideId;
+            if (matchedInside.contains(oldIn) || usedNewAtoms.contains(c.newAtom)) continue;
+            matchedInside.insert(oldIn, c.newAtom);
+            usedNewAtoms.insert(c.newAtom);
+        }
+        if (matchedInside.size() != targets.size()) {
+            mol.restore(*before);
+            m_annotationLinks = beforeLinks;
+            return false;
+        }
+        for (const CrossBond& cb : crossBonds) {
+            const AtomId newInside = matchedInside.value(cb.insideId, -1);
+            if (newInside < 0 || mol.findBond(newInside, cb.outside) >= 0 ||
+                mol.addBond(newInside, cb.outside, cb.order) < 0) {
                 mol.restore(*before);
                 m_annotationLinks = beforeLinks;
                 return false;
@@ -4592,23 +4628,53 @@ bool DocumentState::deserializeMol(const QString& data, bool centerOnPage, bool 
             m_bioView = BiopolymerSequenceView();
         } else if (!beforeLinks.isEmpty()) {
             const QList<StructureInfo> newStructs = StructureScope::structures(mol, m_drawingStyle.bondLength);
-            QList<AnnotationLinkRemap> remaps;
-            remaps.reserve(oldStructs.size());
-            for (const StructureInfo& os : oldStructs) {
-                int bestNew = -1;
-                double bestDist = std::numeric_limits<double>::infinity();
+            struct PairCandidate {
+                int oldIdx = 0;
+                int newIdx = 0;
+                double dist = 0.0;
+            };
+            QList<PairCandidate> pairs;
+            pairs.reserve(oldStructs.size() * newStructs.size());
+            for (int i = 0; i < oldStructs.size(); ++i) {
                 for (int j = 0; j < newStructs.size(); ++j) {
-                    const QPointF d = newStructs[j].bbox.center() - os.bbox.center();
-                    const double dist = std::hypot(d.x(), d.y());
-                    if (dist < bestDist) {
-                        bestDist = dist;
-                        bestNew = j;
+                    const QPointF d = newStructs[j].bbox.center() - oldStructs[i].bbox.center();
+                    pairs.append({i, j, std::hypot(d.x(), d.y())});
+                }
+            }
+            std::sort(pairs.begin(), pairs.end(), [](const PairCandidate& a, const PairCandidate& b) {
+                if (a.dist != b.dist) return a.dist < b.dist;
+                if (a.oldIdx != b.oldIdx) return a.oldIdx < b.oldIdx;
+                return a.newIdx < b.newIdx;
+            });
+            QSet<int> usedOld;
+            QSet<int> usedNew;
+            QList<AnnotationLinkRemap> remaps;
+            for (const PairCandidate& p : pairs) {
+                if (usedOld.contains(p.oldIdx) || usedNew.contains(p.newIdx)) continue;
+                usedOld.insert(p.oldIdx);
+                usedNew.insert(p.newIdx);
+                remaps.append({oldStructs[p.oldIdx].atomIds, newStructs[p.newIdx].atomIds});
+            }
+            m_annotationLinks.clear();
+            for (const AnnotationLink& link : beforeLinks) {
+                int bestIdx = -1;
+                double bestScore = 0.0;
+                for (int i = 0; i < remaps.size(); ++i) {
+                    const double score = annotationJaccard(link.lastAtomIds, remaps[i].oldAtomIds);
+                    if (score > bestScore) {
+                        bestScore = score;
+                        bestIdx = i;
                     }
                 }
-                if (bestNew >= 0) remaps.append({os.atomIds, newStructs[bestNew].atomIds});
+                if (bestIdx >= 0) {
+                    AnnotationLink updated = link;
+                    QList<AtomId> sorted = remaps[bestIdx].newAtomIds;
+                    std::sort(sorted.begin(), sorted.end());
+                    sorted.erase(std::unique(sorted.begin(), sorted.end()), sorted.end());
+                    updated.lastAtomIds = sorted;
+                    m_annotationLinks.append(std::move(updated));
+                }
             }
-            m_annotationLinks = beforeLinks;
-            remapAnnotationLinks(remaps);
         }
         m_selection.clear();
         if (centerOnPage) centerMoleculeOnOrigin();

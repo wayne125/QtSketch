@@ -6141,6 +6141,67 @@ static void test_splicePreservesHydrogenBondToUnselected() {
     CHECK(foundHBond, "splicePreservesHydrogenBondToUnselected: order-10 H-bond still attached to partner");
 }
 
+static void test_splicePreservesMultipleHydrogenBondsDistinctAtoms() {
+    DocumentState doc;
+    AtomId o1 = doc.molecule().addAtom(QStringLiteral("O"), 0.0, 0.0);
+    AtomId o2 = doc.molecule().addAtom(QStringLiteral("O"), 0.4, 0.0);
+    doc.molecule().addBond(o1, o2, 1);
+    AtomId partner = doc.molecule().addAtom(QStringLiteral("N"), 0.2, 2.5);
+    CHECK(doc.molecule().addBond(o1, partner, 10) >= 0 &&
+          doc.molecule().addBond(o2, partner, 10) >= 0,
+          "splicePreservesMultipleHydrogenBondsDistinctAtoms: two order-10 H-bonds created");
+
+    doc.addAtomToSelection(o1);
+    const double bl = doc.drawingStyle().bondLength;
+    const auto scoped = StructureScope::scopeStructures(doc.molecule(), doc.selection(), bl);
+    CHECK(scoped.size() == 1 && scoped[0].atomIds.size() == 2,
+          "splicePreservesMultipleHydrogenBondsDistinctAtoms: selects peroxide only");
+
+    const StringResult res = StructureScope::structureMolfile(doc.molecule(), scoped[0].atomIds, false, nullptr);
+    CHECK(res.success && doc.spliceStructures(scoped, res.value),
+          "splicePreservesMultipleHydrogenBondsDistinctAtoms: splice ok");
+
+    int hBondCount = 0;
+    for (BondId bid : doc.molecule().bondIds()) {
+        AtomId a = -1, b = -1;
+        if (doc.molecule().bondOrder(bid) == 10 &&
+            doc.molecule().bondEndpoints(bid, a, b) &&
+            (a == partner || b == partner)) {
+            ++hBondCount;
+        }
+    }
+    CHECK(hBondCount == 2,
+          "splicePreservesMultipleHydrogenBondsDistinctAtoms: both order-10 H-bonds preserved on distinct atoms");
+}
+
+static void test_preserveExtensionsRemapsDistinctStructures() {
+    DocumentState doc;
+    QList<AtomId> s1 = { doc.molecule().addAtom(QStringLiteral("C"), 0.0, 0.0) };
+    QList<AtomId> s2 = { doc.molecule().addAtom(QStringLiteral("N"), 4.0, 0.0) };
+    doc.placeStructureAnnotations(DocumentState::AnnotationKind::Name, {
+        {s1, QStringLiteral("methane"), 2.0, 0.4},
+        {s2, QStringLiteral("ammonia"), 2.0, 0.4}
+    });
+    CHECK(doc.molecule().textAnnotationIds().size() == 2,
+          "preserveExtensionsRemapsDistinctStructures: starts with 2 annotations");
+
+    // Reload with two structures where both old centres (0 and 4) are closer to new[0] (x=5) than new[1] (x=15).
+    EditableMolecule next;
+    next.addAtom(QStringLiteral("N"), 5.0, 0.0);
+    next.addAtom(QStringLiteral("C"), 15.0, 0.0);
+    CHECK(doc.deserializeMol(next.toMolfile().value, false, true),
+          "preserveExtensionsRemapsDistinctStructures: preserveExtensions reload ok");
+
+    const auto newStructs = StructureScope::structures(doc.molecule(), doc.drawingStyle().bondLength);
+    CHECK(newStructs.size() == 2, "preserveExtensionsRemapsDistinctStructures: 2 new structures");
+    doc.placeStructureAnnotations(DocumentState::AnnotationKind::Name, {
+        {newStructs[0].atomIds, QStringLiteral("ammonia-2"), 2.0, 0.4},
+        {newStructs[1].atomIds, QStringLiteral("methane-2"), 2.0, 0.4}
+    });
+    CHECK(doc.molecule().textAnnotationIds().size() == 2,
+          "preserveExtensionsRemapsDistinctStructures: no duplicate text created");
+}
+
 static void test_spliceRejectsEmptyMolfile() {
     DocumentState doc;
     doc.molecule().addBenzeneRing(0.0, 0.0);
@@ -6543,6 +6604,8 @@ int main() {
     test_spliceContractedSuperatomPreservesVisibleCentre();
     test_spliceIonizeDoesNotMoveUnselectedCounterion();
     test_splicePreservesHydrogenBondToUnselected();
+    test_splicePreservesMultipleHydrogenBondsDistinctAtoms();
+    test_preserveExtensionsRemapsDistinctStructures();
     test_spliceRejectsEmptyMolfile();
     test_scopedSerializeIgnoresReactionArrows();
     test_scopedCheckIssuesRemapsAtomsAndBonds();
