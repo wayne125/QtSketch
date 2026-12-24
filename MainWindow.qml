@@ -365,6 +365,7 @@ ApplicationWindow {
     // Latest substructure-search request; replies to older ones are dropped.
     property int _smartsRequest: 0
     property int _lastExplicitCheckReqId: 0
+    property int _lastExplicitCheckDocId: -1
     property double _lastExplicitCheckRev: -1
     property var _annotationBatch: null
 
@@ -1346,7 +1347,9 @@ ApplicationWindow {
                     return
                 }
                 if (!activeCanvas || window.calcTarget(requestId, requestId === window._calcLatest) !== activeCanvas) return
-                if (activeSketch && activeSketch.editRevision() === window._lastExplicitCheckRev && requestId < window._lastExplicitCheckReqId) return
+                if (DocumentManager.activeDocId === window._lastExplicitCheckDocId &&
+                    activeSketch && activeSketch.editRevision() === window._lastExplicitCheckRev &&
+                    requestId < window._lastExplicitCheckReqId) return
                 if (activeSketch) activeSketch.setCheckIssues(structuredJson)
             }
             function onSubstructureSearchFinished(resultJson, requestId) {
@@ -1507,6 +1510,7 @@ ApplicationWindow {
                     const reqId = window.newCalcRequest(false);
                     window._explicitCheckReqId = reqId;
                     window._lastExplicitCheckReqId = reqId;
+                    window._lastExplicitCheckDocId = DocumentManager.activeDocId;
                     window._lastExplicitCheckRev = activeSketch ? activeSketch.editRevision() : -1;
                     indigoSvc.checkStructure(data, reqId);
                 },
