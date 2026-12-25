@@ -1,11 +1,14 @@
 #include "IndigoServiceInternal.h"
+#include "BondStereoPerception.h"
 #include "NameToStructure.h"
 #include <QClipboard>
 #include <QDebug>
 #include <QGuiApplication>
+#include <QHash>
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
 #include <QNetworkRequest>
+#include <QQueue>
 #include <QtConcurrent>
 #include <QSet>
 #include <algorithm>
@@ -1018,6 +1021,541 @@ void IndigoService::canonicalTautomer(const QString &molfile) {
         const QString err = res.entries.isEmpty() ? res.error : QString();
         emitOnGuiThread(self, [best, err](IndigoService* s) {
             emit s->canonicalTautomerFinished(best, err);
+        });
+    });
+}
+
+namespace {
+
+struct StereoAtomSite {
+    int atomIdx = -1;
+    QList<int> neighbors; // 3 or 4 Indigo atom indices
+};
+
+struct StereoBondSite {
+    int bondIdx = -1;
+    int seedStereo = 0; // INDIGO_CIS (7) or INDIGO_TRANS (8)
+    int ringSize = 0;   // 0 = acyclic, >= 8 = macrocyclic ring
+};
+
+struct StereoisomerEntry {
+    QString molfile;
+    QString canonSmiles;
+    QString cipBadge;
+};
+
+struct StereoisomerEnumResult {
+    QList<StereoisomerEntry> entries;
+    QString note;
+    QString error;
+};
+
+int smallestRingSizeForBond(int mol, int bIdx) {
+    int b = indigoGetBond(mol, bIdx);
+    if (b < 0) return 0;
+    int src = indigoSource(b);
+    int dst = indigoDestination(b);
+    const int u = (src >= 0) ? indigoIndex(src) : -1;
+    const int v = (dst >= 0) ? indigoIndex(dst) : -1;
+    if (src >= 0) indigoFree(src);
+    if (dst >= 0) indigoFree(dst);
+    indigoFree(b);
+    if (u < 0 || v < 0) return 0;
+
+    QQueue<QPair<int, int>> queue;
+    QSet<int> visited;
+    queue.enqueue({u, 0});
+    visited.insert(u);
+    while (!queue.isEmpty()) {
+        const auto cur = queue.dequeue();
+        if (cur.first == v) return cur.second + 1;
+        int atom = indigoGetAtom(mol, cur.first);
+        if (atom < 0) continue;
+        int iter = indigoIterateNeighbors(atom);
+        if (iter >= 0) {
+            int nei;
+            while ((nei = indigoNext(iter)) > 0) {
+                int nb = indigoBond(nei);
+                const int nbIdx = (nb >= 0) ? indigoIndex(nb) : -1;
+                if (nb >= 0) indigoFree(nb);
+                const int ni = indigoIndex(nei);
+                indigoFree(nei);
+                if (nbIdx == bIdx || visited.contains(ni)) continue;
+                visited.insert(ni);
+                queue.enqueue({ni, cur.second + 1});
+            }
+            indigoFree(iter);
+        }
+        indigoFree(atom);
+    }
+    return 0;
+}
+
+void reflectNeighborsAcrossBond(int mol, int bondIdx) {
+    int b = indigoGetBond(mol, bondIdx);
+    if (b < 0) return;
+    int u = indigoSource(b);
+    int v = indigoDestination(b);
+    indigoFree(b);
+    if (u < 0 || v < 0) {
+        if (u >= 0) indigoFree(u);
+        if (v >= 0) indigoFree(v);
+        return;
+    }
+    const int vIdx = indigoIndex(v);
+    float* pu = indigoXYZ(u);
+    const double ux = pu ? pu[0] : 0.0;
+    const double uy = pu ? pu[1] : 0.0;
+    float* pv = indigoXYZ(v);
+    const double vx = pv ? pv[0] : 0.0;
+    const double vy = pv ? pv[1] : 0.0;
+    indigoFree(v);
+    const double dx = vx - ux;
+    const double dy = vy - uy;
+    const double lenSq = dx * dx + dy * dy;
+    if (lenSq < 1e-8) {
+        indigoFree(u);
+        return;
+    }
+
+    int iter = indigoIterateNeighbors(u);
+    if (iter >= 0) {
+        int nei;
+        while ((nei = indigoNext(iter)) > 0) {
+            if (indigoIndex(nei) != vIdx) {
+                float* pn = indigoXYZ(nei);
+                if (pn) {
+                    const double nx = pn[0] - ux;
+                    const double ny = pn[1] - uy;
+                    const double proj = (nx * dx + ny * dy) / lenSq;
+                    const double rx = ux + 2.0 * proj * dx - nx;
+                    const double ry = uy + 2.0 * proj * dy - ny;
+                    indigoSetXYZ(nei, static_cast<float>(rx), static_cast<float>(ry), pn[2]);
+                }
+            }
+            indigoFree(nei);
+        }
+        indigoFree(iter);
+    }
+    indigoFree(u);
+}
+
+QString formatCipBadge(int mol) {
+    if (cipRankingCost(mol, 50000) >= 50000) return QString();
+    QStringList parts;
+    const auto atomCip = computeAtomCIP(mol);
+    for (const auto& kv : atomCip) {
+        if (kv.second == QLatin1Char('R') || kv.second == QLatin1Char('S') ||
+            kv.second == QLatin1Char('r') || kv.second == QLatin1Char('s')) {
+            parts.append(QString(kv.second));
+        }
+    }
+    const auto bondCip = computeIndigoBondCIP(mol);
+    for (const auto& kv : bondCip) {
+        if (kv.second == QLatin1Char('E') || kv.second == QLatin1Char('Z')) {
+            parts.append(QString(kv.second));
+        }
+    }
+    return parts.isEmpty() ? QString() : QStringLiteral(" (%1)").arg(parts.join(QStringLiteral(", ")));
+}
+
+StereoisomerEnumResult runStereoisomerEnumeration(const QString& molfile) {
+    StereoisomerEnumResult out;
+    if (molfile.trimmed().isEmpty()) {
+        out.error = QStringLiteral("No structure to analyze.");
+        return out;
+    }
+    if (isReactionFormat(molfile)) {
+        out.error = QStringLiteral("Stereoisomer enumeration requires a molecule structure (select one structure if working on a reaction canvas).");
+        return out;
+    }
+
+    const unsigned long long sid = indigoAllocSessionId();
+    indigoSetSessionId(sid);
+    QHash<QString, QList<int>> buckets;
+    auto freeBuckets = [&buckets]() {
+        for (auto it = buckets.begin(); it != buckets.end(); ++it) {
+            for (int h : it.value()) {
+                if (h >= 0) indigoFree(h);
+            }
+        }
+        buckets.clear();
+    };
+
+    try {
+        int src = loadMoleculeTolerant(molfile.toUtf8().constData());
+        if (src < 0) {
+            out.error = QStringLiteral("Failed to load structure: %1").arg(QString::fromUtf8(indigoGetLastError()));
+            indigoReleaseSessionId(sid);
+            return out;
+        }
+        const int numAtoms = indigoCountAtoms(src);
+        if (numAtoms <= 0) {
+            indigoFree(src);
+            out.error = QStringLiteral("No atoms in structure.");
+            indigoReleaseSessionId(sid);
+            return out;
+        }
+        if (indigoCheckRGroups(src) > 0) {
+            indigoFree(src);
+            out.error = QStringLiteral("Cannot enumerate stereoisomers on R-group structures.");
+            indigoReleaseSessionId(sid);
+            return out;
+        }
+        {
+            const int aIt = indigoIterateAtoms(src);
+            bool hasQueryAtom = false;
+            if (aIt >= 0) {
+                int a;
+                while ((a = indigoNext(aIt)) > 0) {
+                    if (indigoIsRSite(a) > 0 || indigoIsPseudoatom(a) > 0 || indigoAtomicNumber(a) <= 0) {
+                        hasQueryAtom = true;
+                    }
+                    indigoFree(a);
+                    if (hasQueryAtom) break;
+                }
+                indigoFree(aIt);
+            }
+            if (hasQueryAtom) {
+                indigoFree(src);
+                out.error = QStringLiteral("Cannot enumerate stereoisomers on query, R-group, or pseudoatom structures.");
+                indigoReleaseSessionId(sid);
+                return out;
+            }
+        }
+
+        const QPointF oldCenter = indigoCentroid(src, false);
+        const double targetBL = tautomerMedianBondLength(src);
+
+        QList<StereoAtomSite> rawCandAtoms;
+        for (int ai = 0; ai < numAtoms; ++ai) {
+            int a = indigoGetAtom(src, ai);
+            if (a < 0) continue;
+            const int st = indigoStereocenterType(a);
+            if (st == INDIGO_ABS || st == INDIGO_OR || st == INDIGO_AND) {
+                indigoFree(a);
+                continue;
+            }
+            if (indigoIsRSite(a) == 0 && indigoIsPseudoatom(a) == 0) {
+                const int ih = indigoCountImplicitHydrogens(a);
+                if (ih == 0 || ih == 1) {
+                    QList<int> neis;
+                    bool allSingle = true;
+                    int iter = indigoIterateNeighbors(a);
+                    if (iter >= 0) {
+                        int nei;
+                        while ((nei = indigoNext(iter)) > 0) {
+                            int nb = indigoBond(nei);
+                            if (nb >= 0) {
+                                if (indigoBondOrder(nb) != 1) allSingle = false;
+                                indigoFree(nb);
+                            }
+                            neis.append(indigoIndex(nei));
+                            indigoFree(nei);
+                        }
+                        indigoFree(iter);
+                    }
+                    if (allSingle && ((neis.size() == 3 && ih == 1) || (neis.size() == 4 && ih == 0))) {
+                        rawCandAtoms.append({ai, neis});
+                    }
+                }
+            }
+            indigoFree(a);
+        }
+
+        QHash<int, int> fixedBonds;
+        const int numBonds = indigoCountBonds(src);
+        for (int bi = 0; bi < numBonds; ++bi) {
+            int b = indigoGetBond(src, bi);
+            if (b < 0) continue;
+            if (indigoBondOrder(b) == 2) {
+                const int st = indigoBondStereo(b);
+                if (st == INDIGO_CIS || st == INDIGO_TRANS) {
+                    fixedBonds.insert(bi, st);
+                }
+            }
+            indigoFree(b);
+        }
+
+        // Build a laid-out seed with perceived cis/trans on double bonds, while preserving
+        // any pre-specified E/Z configuration from src.
+        int tmp = indigoClone(src);
+        if (tmp < 0) {
+            indigoFree(src);
+            out.error = QString::fromUtf8(indigoGetLastError());
+            indigoReleaseSessionId(sid);
+            return out;
+        }
+        indigoClearCisTrans(tmp);
+        indigoLayout(tmp);
+        indigoMarkStereobonds(tmp);
+        const char* seedMf = indigoMolfile(tmp);
+        int seed = seedMf ? loadMoleculeTolerant(seedMf) : -1;
+        indigoFree(tmp);
+        if (seed < 0) {
+            indigoFree(src);
+            out.error = QStringLiteral("Failed to prepare structure layout for stereoisomer enumeration.");
+            indigoReleaseSessionId(sid);
+            return out;
+        }
+        indigoResetSymmetricCisTrans(seed);
+        bool fixedFlipped = false;
+        for (auto it = fixedBonds.constBegin(); it != fixedBonds.constEnd(); ++it) {
+            int b = indigoGetBond(seed, it.key());
+            if (b >= 0) {
+                const int curSt = indigoBondStereo(b);
+                if ((curSt == INDIGO_CIS || curSt == INDIGO_TRANS) && curSt != it.value()) {
+                    indigoInvertStereo(b);
+                    fixedFlipped = true;
+                }
+                indigoFree(b);
+            }
+        }
+        if (fixedFlipped) {
+            indigoLayout(seed);
+            indigoMarkStereobonds(seed);
+        }
+
+        // 2-pass symmetry filter on rawCandAtoms to drop constitutionally symmetric achiral centers
+        // (e.g., propan-2-ol, cyclohexanol) while keeping meso/ring-diastereomer pairs (e.g., 1,4-dimethylcyclohexane).
+        QSet<int> survivingAtomSet;
+        for (int probeAlt = 0; probeAlt < 2; ++probeAlt) {
+            int p = indigoClone(seed);
+            if (p < 0) continue;
+            for (int k = 0; k < rawCandAtoms.size(); ++k) {
+                const StereoAtomSite& site = rawCandAtoms[k];
+                int v0 = site.neighbors[0];
+                int v1 = site.neighbors[1];
+                const int v2 = site.neighbors[2];
+                const int v3 = (site.neighbors.size() == 4) ? site.neighbors[3] : -1;
+                if (probeAlt == 1 && (k % 2 == 1)) std::swap(v0, v1);
+                int pa = indigoGetAtom(p, site.atomIdx);
+                if (pa >= 0) {
+                    indigoAddStereocenter(pa, INDIGO_ABS, v0, v1, v2, v3);
+                    indigoFree(pa);
+                }
+            }
+            indigoResetSymmetricStereocenters(p);
+            for (const StereoAtomSite& site : rawCandAtoms) {
+                int pa = indigoGetAtom(p, site.atomIdx);
+                if (pa >= 0) {
+                    if (indigoStereocenterType(pa) > 0) survivingAtomSet.insert(site.atomIdx);
+                    indigoFree(pa);
+                }
+            }
+            indigoFree(p);
+        }
+
+        QList<StereoAtomSite> survivingAtoms;
+        for (const StereoAtomSite& site : rawCandAtoms) {
+            if (survivingAtomSet.contains(site.atomIdx)) survivingAtoms.append(site);
+        }
+
+        QList<StereoBondSite> candBonds;
+        const int seedBondCount = indigoCountBonds(seed);
+        for (int bi = 0; bi < seedBondCount; ++bi) {
+            if (fixedBonds.contains(bi)) continue;
+            int b = indigoGetBond(seed, bi);
+            if (b < 0) continue;
+            const int ord = indigoBondOrder(b);
+            const int st = indigoBondStereo(b);
+            indigoFree(b);
+            if (ord == 2 && (st == INDIGO_CIS || st == INDIGO_TRANS)) {
+                const int rsize = smallestRingSizeForBond(seed, bi);
+                if (rsize == 0 || rsize >= 8) {
+                    candBonds.append({bi, st, rsize});
+                }
+            }
+        }
+
+        const int totalSites = survivingAtoms.size() + candBonds.size();
+        const int effK = std::min(totalSites, IndigoService::kMaxStereoisomerSites);
+
+        if (totalSites == 0) {
+            out.note = QStringLiteral("No unassigned stereogenic centers or E/Z double bonds found.");
+            int clean = indigoClone(src);
+            if (clean >= 0) {
+                const char* mf = indigoMolfile(clean);
+                QString mfStr = mf ? QString::fromUtf8(mf) : QString();
+                int arom = indigoClone(clean);
+                QString canon;
+                if (arom >= 0) {
+                    indigoAromatize(arom);
+                    const char* cs = indigoCanonicalSmiles(arom);
+                    if (cs) canon = QString::fromUtf8(cs);
+                    indigoFree(arom);
+                }
+                const QString badge = formatCipBadge(clean);
+                indigoFree(clean);
+                if (!mfStr.isEmpty()) {
+                    out.entries.append({mfStr, canon, badge});
+                }
+            }
+        } else {
+            if (totalSites > effK) {
+                out.note = QStringLiteral("Enumerated first %1 of %2 unassigned stereogenic sites (max %3 combinations).")
+                               .arg(effK)
+                               .arg(totalSites)
+                               .arg(1 << IndigoService::kMaxStereoisomerSites);
+            }
+
+            const int numCombos = (1 << effK);
+            for (int mask = 0; mask < numCombos; ++mask) {
+                int cand = indigoClone(seed);
+                if (cand < 0) continue;
+                int bit = 0;
+                for (const StereoAtomSite& site : survivingAtoms) {
+                    if (bit >= effK) break;
+                    int v0 = site.neighbors[0];
+                    int v1 = site.neighbors[1];
+                    const int v2 = site.neighbors[2];
+                    const int v3 = (site.neighbors.size() == 4) ? site.neighbors[3] : -1;
+                    // Keep -1 (implicit H) in v3; swap v0 and v1 to invert parity.
+                    if ((mask >> bit) & 1) std::swap(v0, v1);
+                    int a = indigoGetAtom(cand, site.atomIdx);
+                    if (a >= 0) {
+                        indigoAddStereocenter(a, INDIGO_ABS, v0, v1, v2, v3);
+                        indigoFree(a);
+                    }
+                    ++bit;
+                }
+
+                QList<QPair<int, int>> desiredMacroBonds;
+                bool anyBondInverted = false;
+                for (const StereoBondSite& site : candBonds) {
+                    if (bit >= effK) break;
+                    int desiredSt = site.seedStereo;
+                    if ((mask >> bit) & 1) {
+                        int b = indigoGetBond(cand, site.bondIdx);
+                        if (b >= 0) {
+                            indigoInvertStereo(b);
+                            indigoFree(b);
+                        }
+                        desiredSt = (site.seedStereo == INDIGO_CIS) ? INDIGO_TRANS : INDIGO_CIS;
+                        anyBondInverted = true;
+                    }
+                    if (site.ringSize >= 8) {
+                        desiredMacroBonds.append({site.bondIdx, desiredSt});
+                    }
+                    ++bit;
+                }
+
+                if (anyBondInverted) indigoLayout(cand);
+                indigoResetSymmetricStereocenters(cand);
+                indigoResetSymmetricCisTrans(cand);
+                indigoMarkStereobonds(cand);
+                const double laidBL = tautomerMedianBondLength(cand);
+                if (laidBL > 1e-3 && targetBL > 1e-3) {
+                    rescaleMoleculeAroundOrigin(cand, targetBL / laidBL);
+                }
+                const QPointF newCenter = indigoCentroid(cand, false);
+                indigoShiftAll(cand, false, oldCenter.x() - newCenter.x(), oldCenter.y() - newCenter.y());
+
+                const char* mfRaw = indigoMolfile(cand);
+                QString mfStr = mfRaw ? QString::fromUtf8(mfRaw) : QString();
+                int cr = !mfStr.isEmpty() ? loadMoleculeTolerant(mfStr.toUtf8().constData()) : -1;
+
+                // indigoLayout draws macrocycles (size >= 8) as convex polygons, which can collapse
+                // a requested trans double bond back to cis. Reflect neighbors across the C=C axis if needed.
+                if (cr >= 0 && !desiredMacroBonds.isEmpty()) {
+                    bool reflected = false;
+                    for (const auto& mb : desiredMacroBonds) {
+                        int b = indigoGetBond(cr, mb.first);
+                        if (b >= 0) {
+                            const int gotSt = indigoBondStereo(b);
+                            indigoFree(b);
+                            if (gotSt != mb.second) {
+                                reflectNeighborsAcrossBond(cand, mb.first);
+                                reflected = true;
+                            }
+                        }
+                    }
+                    if (reflected) {
+                        indigoMarkStereobonds(cand);
+                        indigoFree(cr);
+                        const char* mf2 = indigoMolfile(cand);
+                        mfStr = mf2 ? QString::fromUtf8(mf2) : QString();
+                        cr = !mfStr.isEmpty() ? loadMoleculeTolerant(mfStr.toUtf8().constData()) : -1;
+                    }
+                }
+                indigoFree(cand);
+                if (cr < 0) continue;
+
+                int arom = indigoClone(cr);
+                QString canon;
+                if (arom >= 0) {
+                    indigoAromatize(arom);
+                    const char* cs = indigoCanonicalSmiles(arom);
+                    if (cs) canon = QString::fromUtf8(cs);
+                    indigoFree(arom);
+                }
+                if (canon.isEmpty()) {
+                    indigoFree(cr);
+                    continue;
+                }
+
+                bool isDup = false;
+                const auto& bucket = buckets[canon];
+                for (int prev : bucket) {
+                    if (indigoExactMatch(cr, prev, "ALL") > 0) {
+                        isDup = true;
+                        break;
+                    }
+                }
+                if (isDup) {
+                    indigoFree(cr);
+                    continue;
+                }
+                buckets[canon].append(cr);
+                out.entries.append({mfStr, canon, formatCipBadge(cr)});
+            }
+        }
+
+        indigoFree(seed);
+        indigoFree(src);
+
+        if (out.entries.isEmpty()) {
+            out.error = QStringLiteral("No valid stereoisomers could be generated.");
+        }
+    } catch (const std::exception& e) {
+        out.error = QString::fromUtf8(e.what());
+    } catch (...) {
+        out.error = QStringLiteral("Unknown exception during stereoisomer enumeration.");
+    }
+    freeBuckets();
+    indigoReleaseSessionId(sid);
+    return out;
+}
+
+} // namespace
+
+void IndigoService::enumerateStereoisomers(const QString &molfile) {
+    if (molfile.trimmed().isEmpty()) {
+        emit stereoisomersReady(0, QString(), QStringLiteral("No structure to analyze."));
+        return;
+    }
+    if (isReactionFormat(molfile)) {
+        emit stereoisomersReady(0, QString(), QStringLiteral("Stereoisomer enumeration requires a molecule structure (select one structure if working on a reaction canvas)."));
+        return;
+    }
+    QPointer<IndigoService> self = this;
+    (void)QtConcurrent::run([self, molfile]() {
+        const StereoisomerEnumResult res = runStereoisomerEnumeration(molfile);
+        SdfBatch::Records records;
+        for (int i = 0; i < res.entries.size(); ++i) {
+            SdfBatch::BatchRecord rec;
+            rec.molfileText = res.entries[i].molfile;
+            rec.label = QStringLiteral("Stereoisomer %1%2").arg(i + 1).arg(res.entries[i].cipBadge);
+            if (!res.entries[i].canonSmiles.isEmpty()) {
+                rec.props.append({QStringLiteral("SMILES"), res.entries[i].canonSmiles});
+            }
+            records.append(rec);
+        }
+        const QString note = res.note;
+        const QString err = res.error;
+        emitOnGuiThread(self, [records, note, err](IndigoService* s) {
+            s->m_parsedBatch = records;
+            emit s->stereoisomersReady(records.size(), note, err);
         });
     });
 }

@@ -348,9 +348,9 @@ ApplicationWindow {
             return
         }
         if (op === "enumerate_stereoisomers") {
-            messageDialogsGroup.workerErrorDialog.errorText = "Stereoisomer enumeration will be wired in Phase 5."
-            messageDialogsGroup.workerErrorDialog.severe = false
-            messageDialogsGroup.workerErrorDialog.open()
+            if (!window.beginJob()) return
+            window.tagAsync("stereoisomers")
+            activeSketch.requestScopedSerialize("enumerate_stereoisomers")
             return
         }
         // One structure job at a time; structureResponseRoutes sets window.isProcessing = true
@@ -1430,6 +1430,21 @@ ApplicationWindow {
                     messageDialogsGroup.workerErrorDialog.open()
                 }
             }
+            function onStereoisomersReady(count, note, error) {
+                window.isProcessing = false
+                const target = window.asyncTarget("stereoisomers", "Stereoisomers")
+                if (!target || target !== activeCanvas) return
+                if (count > 0 && activeSketch) {
+                    window.pendingSdfBatchUrl = ""
+                    window._forceOpenBatchPicker = true
+                    activeSketch.takeBatch(indigoSvc)
+                    window.showNote("Stereoisomers", note)
+                } else {
+                    messageDialogsGroup.workerErrorDialog.errorText = "Stereoisomers: " + (error || "no stereoisomers found.")
+                    messageDialogsGroup.workerErrorDialog.severe = false
+                    messageDialogsGroup.workerErrorDialog.open()
+                }
+            }
             function onPropertiesReady(requestId, mw, mono, mf, atoms, bonds, tpsa, logp, hba, hbd, rotBonds, molarRefractivity, pka, heavyAtoms, isChiral, mostAbundantMass, fragmentCount, ringCount) {
                 if (window._annotationBatch && Object.prototype.hasOwnProperty.call(window._annotationBatch.pending, requestId)) {
                     const fmt = propPanel.formatTickedProperties(window._annotationBatch.propKeys, {
@@ -1662,6 +1677,16 @@ ApplicationWindow {
                         return;
                     }
                     indigoSvc.enumerateTautomers(data);
+                },
+                enumerate_stereoisomers: (data) => {
+                    if (!data) {
+                        window.isProcessing = false;
+                        messageDialogsGroup.workerErrorDialog.errorText = "Stereoisomers: draw or select a molecule first.";
+                        messageDialogsGroup.workerErrorDialog.severe = false;
+                        messageDialogsGroup.workerErrorDialog.open();
+                        return;
+                    }
+                    indigoSvc.enumerateStereoisomers(data);
                 },
                 check: (data) => {
                     const reqId = window.newCalcRequest(false);

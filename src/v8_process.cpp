@@ -692,6 +692,9 @@ void V8Process::requestSerialize(const QString& reqId) {
     requestStructure("mol", reqId);
 }
 void V8Process::requestScopedSerialize(const QString& reqId) {
+    const bool forNaming = (reqId == QStringLiteral("enumerate_stereoisomers"));
+    const bool singleStructEnum = (reqId == QStringLiteral("enumerate_tautomers") ||
+                                   reqId == QStringLiteral("enumerate_stereoisomers"));
     bool isSel = false;
     const EditableMolecule& mol = m_docState->molecule();
     const QList<StructureInfo> structs = StructureScope::scopeStructures(
@@ -701,12 +704,20 @@ void V8Process::requestScopedSerialize(const QString& reqId) {
         for (const StructureInfo& s : structs) unionAtoms.append(s.atomIds);
         std::sort(unionAtoms.begin(), unionAtoms.end());
         unionAtoms.erase(std::unique(unionAtoms.begin(), unionAtoms.end()), unionAtoms.end());
-        const StringResult r = StructureScope::structureMolfile(mol, unionAtoms, false, nullptr, nullptr);
+        const StringResult r = StructureScope::structureMolfile(mol, unionAtoms, forNaming, nullptr, nullptr);
         emit structureReady(reqId, r.success ? r.value : QString());
         return;
     }
     if (mol.atomCount() == 0) {
         emit structureReady(reqId, QString());
+        return;
+    }
+    if (singleStructEnum && mol.rxnArrowCount() > 0) {
+        emit structureReady(reqId, QStringLiteral("$RXN\n"));
+        return;
+    }
+    if (forNaming) {
+        emit structureReady(reqId, mol.molfileForNaming());
         return;
     }
     const StringResult r = mol.toMolfile();

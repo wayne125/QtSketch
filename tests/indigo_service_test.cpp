@@ -17,6 +17,7 @@
 #include <QTimer>
 #include "app/IndigoService.h"
 #include "app/NameToStructure.h"
+#include "molecule/EditableMolecule.h"
 #include "indigo.h"
 
 static int g_pass = 0, g_fail = 0;
@@ -27,6 +28,7 @@ static int g_pass = 0, g_fail = 0;
 
 // One service for the whole run, as in the app: its destructor closes the session of this thread.
 static IndigoService* g_service = nullptr;
+static unsigned long long g_testSession = 0;
 
 // Gross formula of the imported structure, or the error text.
 static QString import(const std::function<void(IndigoService&)>& start, bool* spread = nullptr,
@@ -316,19 +318,27 @@ static void test_clean2dSubsetKeepsOtherAtoms() {
 static void test_tautomers() {
     IndigoService& service = *g_service;
     auto makeMolAtBL = [](const char* smiles, double bl) {
+        const unsigned long long sid = indigoAllocSessionId();
+        indigoSetSessionId(sid);
+        QString mf;
         const int m = indigoLoadMoleculeFromString(smiles);
-        indigoLayout(m);
-        if (std::abs(bl - 1.0) > 1e-3) {
-            int it = indigoIterateAtoms(m), a;
-            while ((a = indigoNext(it)) > 0) {
-                float* p = indigoXYZ(a);
-                if (p) indigoSetXYZ(a, static_cast<float>(p[0] * bl), static_cast<float>(p[1] * bl), p[2]);
-                indigoFree(a);
+        if (m >= 0) {
+            indigoLayout(m);
+            if (std::abs(bl - 1.0) > 1e-3) {
+                int it = indigoIterateAtoms(m), a;
+                while ((a = indigoNext(it)) > 0) {
+                    float* p = indigoXYZ(a);
+                    if (p) indigoSetXYZ(a, static_cast<float>(p[0] * bl), static_cast<float>(p[1] * bl), p[2]);
+                    indigoFree(a);
+                }
+                indigoFree(it);
             }
-            indigoFree(it);
+            const char* raw = indigoMolfile(m);
+            if (raw) mf = QString::fromUtf8(raw);
+            indigoFree(m);
         }
-        const QString mf = QString::fromUtf8(indigoMolfile(m));
-        indigoFree(m);
+        indigoReleaseSessionId(sid);
+        if (g_testSession != 0) indigoSetSessionId(g_testSession);
         return mf;
     };
 
@@ -518,12 +528,153 @@ static void test_nameToStructure() {
     }
 }
 
+static void test_stereoisomers() {
+    IndigoService& service = *g_service;
+    auto makeMolAtBL = [](const char* smiles, double bl) {
+        const unsigned long long sid = indigoAllocSessionId();
+        indigoSetSessionId(sid);
+        QString mf;
+        const int m = indigoLoadMoleculeFromString(smiles);
+        if (m >= 0) {
+            indigoLayout(m);
+            if (std::abs(bl - 1.0) > 1e-3) {
+                int it = indigoIterateAtoms(m), a;
+                while ((a = indigoNext(it)) > 0) {
+                    float* p = indigoXYZ(a);
+                    if (p) indigoSetXYZ(a, static_cast<float>(p[0] * bl), static_cast<float>(p[1] * bl), p[2]);
+                    indigoFree(a);
+                }
+                indigoFree(it);
+            }
+            const char* raw = indigoMolfile(m);
+            if (raw) mf = QString::fromUtf8(raw);
+            indigoFree(m);
+        }
+        indigoReleaseSessionId(sid);
+        if (g_testSession != 0) indigoSetSessionId(g_testSession);
+        return mf;
+    };
+
+    auto enumSync = [&](const QString& molfile, QString* outNote = nullptr, QString* outErr = nullptr) {
+        int gotCount = -1;
+        QString gotNote, gotErr = QStringLiteral("timeout");
+        QEventLoop loop;
+        const auto c = QObject::connect(&service, &IndigoService::stereoisomersReady, &loop,
+            [&](int count, const QString& note, const QString& err) {
+                gotCount = count; gotNote = note; gotErr = err; loop.quit();
+            });
+        QTimer::singleShot(15000, &loop, &QEventLoop::quit);
+        QTimer::singleShot(0, &loop, [&]() { service.enumerateStereoisomers(molfile); });
+        loop.exec();
+        QObject::disconnect(c);
+        if (outNote) *outNote = gotNote;
+        if (outErr) *outErr = gotErr;
+        if (!gotErr.isEmpty()) {
+            std::printf("  [stereoisomers err] count=%d note=%s err=%s\n",
+                        gotCount, gotNote.toUtf8().constData(), gotErr.toUtf8().constData());
+        }
+        SdfBatch::Records recs = service.takeParsedBatch();
+        CHECK(gotCount == recs.size(), "stereoisomers count matches handed-over records");
+        return recs;
+    };
+
+    // 1. 2-butanol: 2 enantiomers, preserving stereocenter and bond length
+    {
+        QString note, err;
+        const SdfBatch::Records recs = enumSync(makeMolAtBL("CC(O)CC", 1.5), &note, &err);
+        CHECK(recs.size() == 2 && err.isEmpty(), "2-butanol enumerates 2 enantiomers");
+        bool scOk = (recs.size() == 2);
+        bool blOk = (recs.size() == 2);
+        const unsigned long long sid = indigoAllocSessionId();
+        indigoSetSessionId(sid);
+        for (const auto& r : recs) {
+            const int m = indigoLoadMoleculeFromString(r.molfileText.toUtf8().constData());
+            if (m < 0 || indigoCountStereocenters(m) != 1) scOk = false;
+            if (m >= 0) indigoFree(m);
+            const double bl = bondLengthAndAngle(r.molfileText).first;
+            if (std::abs(bl - 1.5) > 0.08) blOk = false;
+        }
+        indigoReleaseSessionId(sid);
+        CHECK(scOk, "both 2-butanol isomers carry 1 stereocenter");
+        CHECK(blOk, "both 2-butanol isomers preserve document bond length");
+    }
+
+    // 2. Tartaric acid: 3 stereoisomers (2 enantiomers + 1 deduplicated meso)
+    {
+        QString err;
+        const SdfBatch::Records recs = enumSync(makeMolAtBL("OC(C(O)C(=O)O)C(=O)O", 1.5), nullptr, &err);
+        std::printf("  tartaric acid stereoisomers: %d\n", int(recs.size()));
+        CHECK(recs.size() == 3 && err.isEmpty(), "tartaric acid enumerates 3 stereoisomers (meso deduplicated)");
+    }
+
+    // 3. 1,4-dimethylcyclohexane: 2 stereoisomers (cis and trans)
+    {
+        QString err;
+        const SdfBatch::Records recs = enumSync(makeMolAtBL("CC1CCC(C)CC1", 1.5), nullptr, &err);
+        std::printf("  1,4-dimethylcyclohexane stereoisomers: %d\n", int(recs.size()));
+        CHECK(recs.size() == 2 && err.isEmpty(), "1,4-dimethylcyclohexane enumerates 2 stereoisomers");
+    }
+
+    // 4. but-2-ene via EditableMolecule::molfileForNaming() (unspecified E/Z intent)
+    {
+        EditableMolecule em(QStringLiteral("CC=CC"));
+        const QString mf = em.molfileForNaming();
+        QString err;
+        const SdfBatch::Records recs = enumSync(mf, nullptr, &err);
+        std::printf("  but-2-ene stereoisomers: %d\n", int(recs.size()));
+        CHECK(recs.size() == 2 && err.isEmpty(), "unspecified but-2-ene enumerates 2 E/Z isomers");
+    }
+
+    // 5. Ring-size filter: cyclohexene -> 1, unspecified cyclooctene -> 2 distinct (exactMatch == 0)
+    {
+        EditableMolecule c6em(QStringLiteral("C1=CCCCC1"));
+        QString err;
+        const SdfBatch::Records c6 = enumSync(c6em.molfileForNaming(), nullptr, &err);
+        CHECK(c6.size() == 1 && err.isEmpty(), "cyclohexene (6-ring) stays 1 isomer (no trans-cyclohexene)");
+
+        EditableMolecule c8em(QStringLiteral("C1=CCCCCCC1"));
+        const SdfBatch::Records c8 = enumSync(c8em.molfileForNaming(), nullptr, &err);
+        std::printf("  cyclooctene stereoisomers: %d\n", int(c8.size()));
+        bool distinct = false;
+        if (c8.size() == 2) {
+            const unsigned long long sid = indigoAllocSessionId();
+            indigoSetSessionId(sid);
+            const int m0 = indigoLoadMoleculeFromString(c8[0].molfileText.toUtf8().constData());
+            const int m1 = indigoLoadMoleculeFromString(c8[1].molfileText.toUtf8().constData());
+            distinct = (m0 >= 0 && m1 >= 0 && indigoExactMatch(m0, m1, "ALL") == 0);
+            if (m0 >= 0) indigoFree(m0);
+            if (m1 >= 0) indigoFree(m1);
+            indigoReleaseSessionId(sid);
+        }
+        if (g_testSession != 0) indigoSetSessionId(g_testSession);
+        CHECK(c8.size() == 2 && distinct && err.isEmpty(), "cyclooctene (8-ring) enumerates distinct cis and trans isomers");
+    }
+
+    // 6. Pre-specified stereo preserved: C/C=C/C(C)O -> 2 isomers, not 4
+    {
+        QString err;
+        const SdfBatch::Records recs = enumSync(makeMolAtBL("C/C=C/C(C)O", 1.5), nullptr, &err);
+        std::printf("  fixed-E + chiral center stereoisomers: %d\n", int(recs.size()));
+        CHECK(recs.size() == 2 && err.isEmpty(), "pre-specified E double bond stays fixed (2 isomers, not 4)");
+    }
+
+    // 7. Cap at k <= 6 sites (max 64 combinations)
+    {
+        QString note, err;
+        const SdfBatch::Records recs = enumSync(makeMolAtBL("CC(O)C(O)C(O)C(O)C(O)C(O)C(O)CC", 1.5), &note, &err);
+        std::printf("  7-center cap: count=%d note=%s\n", int(recs.size()), note.toUtf8().constData());
+        CHECK(recs.size() > 0 && recs.size() <= 64 && note.contains(QStringLiteral("6 of 7")) && err.isEmpty(),
+              "7 unassigned sites capped at 6 (max 64 combinations) with note");
+    }
+}
+
 int main(int argc, char** argv) {
     qputenv("QT_QPA_PLATFORM", "offscreen");
     QGuiApplication app(argc, argv);
     IndigoService service;
     g_service = &service;
-    indigoSetSessionId(indigoAllocSessionId());
+    g_testSession = indigoAllocSessionId();
+    indigoSetSessionId(g_testSession);
 
     // Ala-Cys-Asp-Glu: residues C3H7NO2 + C3H7NO2S + C4H7NO4 + C5H9NO4 minus three waters.
     const QString acde = QStringLiteral("C15 H24 N4 O9 S");
@@ -574,6 +725,7 @@ int main(int argc, char** argv) {
     test_clean2dSubsetKeepsOtherAtoms();
     test_tautomers();
     test_nameToStructure();
+    test_stereoisomers();
 
     std::printf("\nSummary: %d passed, %d failed.\n", g_pass, g_fail);
     return g_fail == 0 ? 0 : 1;

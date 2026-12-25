@@ -50,6 +50,7 @@ Popup {
         { name: "Structure: Stereo Group — Absolute (ABS)", action: function() { window.applyStereoGroup("abs", 0) } },
         { name: "Structure: Stereo Group — AND (&1)", action: function() { window.applyStereoGroup("and", 1) } },
         { name: "Structure: Stereo Group — OR (or1)", action: function() { window.applyStereoGroup("or", 1) } },
+        { name: "Structure: Enumerate Stereoisomers\u2026", scopeable: true, action: function() { window.executeStructureOp("enumerate_stereoisomers") } },
         { name: "Structure: Ionize at pH…", scopeable: true, action: function() { window.ionizeDialog.open() } },
         { name: "Structure: Validate", scopeable: true, action: function() { window.executeStructureOp("check") } },
         { name: "Structure: Generate IUPAC Name", scopeable: true, action: function() { window.executeStructureOp("iupac_name") } },

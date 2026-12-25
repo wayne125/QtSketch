@@ -39,6 +39,7 @@ public:
     // batchParsed; the records are then picked up once with takeParsedBatch.
     static constexpr int kBatchRecordLimit = 10000;   // RDF, SMILES, CML and CDX files
     static constexpr int kMaxEnumeratedTautomers = 128;
+    static constexpr int kMaxStereoisomerSites = 6;
     Q_INVOKABLE void parseSdfBatch(const QString &sdfText);
     Q_INVOKABLE void parseRdfBatch(const QUrl &fileUrl);
     Q_INVOKABLE void parseIndigoBatchFile(const QUrl &fileUrl, const QString &format);
@@ -53,6 +54,7 @@ public:
     Q_INVOKABLE void ionizeAtPh(const QString &molfile, double pH);
     Q_INVOKABLE void enumerateTautomers(const QString &molfile);
     Q_INVOKABLE void canonicalTautomer(const QString &molfile);
+    Q_INVOKABLE void enumerateStereoisomers(const QString &molfile);
     Q_INVOKABLE void resolveNameToStructure(const QString &name, bool allowOnlinePubChem = false);
     Q_INVOKABLE void calcProperties(const QString &molfile, int requestId);
     Q_INVOKABLE void calcStereoDescriptors(const QString &molfile, int requestId);
@@ -108,6 +110,7 @@ Q_SIGNALS:
     void ionizeFinished(const QString &result, const QString &error);
     void tautomersReady(int count, const QString &note, const QString &error);
     void canonicalTautomerFinished(const QString &result, const QString &error);
+    void stereoisomersReady(int count, const QString &note, const QString &error);
     void nameToStructureFinished(const QString &molfile, const QString &source, const QString &error);
     void propertiesReady(int requestId, double mw, double mono, const QString &mf,
                          int atoms, int bonds,
