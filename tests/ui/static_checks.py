@@ -77,7 +77,11 @@ def toolpanel_has_no_text_icons():
     require('glyph: "S&S"' not in src)
 
 
-NEW_ICONS = ["select-ring.svg", "select-chain.svg", "text-numbering.svg", "pyridine.svg", "salts-solvents.svg"]
+NEW_ICONS = [
+    "select-ring.svg", "select-chain.svg", "text-numbering.svg", "pyridine.svg", "salts-solvents.svg",
+    "align.svg", "distribute.svg", "iupac-name.svg", "name-to-structure.svg", "tautomers.svg",
+    "invert-stereo.svg", "stereo-group.svg", "stereoisomers.svg", "check-balance.svg", "stoichiometry-table.svg",
+]
 
 
 @rule
@@ -114,9 +118,13 @@ def status_bar_not_monospace():
 
 
 @rule
-def no_settings_in_toolbar():
-    tb = read("MainToolbar.qml")
-    require("letterSpacing" not in tb and "pageSizeCombo" not in tb and "stereoFlagsCombo" not in tb)
+def document_settings_and_iupac_in_ribbon():
+    rb = read("RibbonBar.qml")
+    pp = read("PropertyPanel.qml")
+    for token in ("drawingStyleCombo", "stereoFlagCombo", "pageSizeCombo", '"iupac_name"'):
+        require(token in rb, f"missing {token} in RibbonBar.qml")
+    for token in ("drawingStyleCombo", "stereoFlagCombo", "pageSizeCombo", "IUPAC Name (beta)"):
+        require(token not in pp, f"stale {token} still in PropertyPanel.qml")
     require("pageSizeCombo" not in read("MainWindow.qml"))
 
 

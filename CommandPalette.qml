@@ -45,6 +45,7 @@ Popup {
         { name: "Structure: Standardize", scopeable: true, action: function() { window.executeStructureOp("standardize") } },
         { name: "Structure: Ionize at pH…", scopeable: true, action: function() { window.ionizeDialog.open() } },
         { name: "Structure: Validate", scopeable: true, action: function() { window.executeStructureOp("check") } },
+        { name: "Structure: Generate IUPAC Name", scopeable: true, action: function() { window.executeStructureOp("iupac_name") } },
         { name: "Structure: Search Substructure (SMARTS)…", action: function() { window.executeStructureOp("smartsSearch") } },
         { name: "Structure: R-Groups…", action: function() { window.executeStructureOp("rgroups") } },
         
@@ -68,6 +69,9 @@ Popup {
         { name: "View: Toggle CPK Atom Colors", action: function() { 
             window.uiSettings.cpkColorsEnabled = !window.uiSettings.cpkColorsEnabled; 
             Theme.cpkColorsEnabled = window.uiSettings.cpkColorsEnabled
+        } },
+        { name: "View: Toggle Single-Line Ribbon", action: function() {
+            window.uiSettings.ribbonCollapsed = !window.uiSettings.ribbonCollapsed
         } },
 
         { name: "Tools: Compare Similarity…", action: function() { window.similarityDialog.open() } },

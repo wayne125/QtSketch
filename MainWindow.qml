@@ -57,20 +57,82 @@ ApplicationWindow {
     header: Rectangle {
         visible: Theme.isWindows
         enabled: Theme.isWindows
-        height: Theme.isWindows ? Theme.captionBarHeight : 0
+        height: Theme.isWindows ? 36 : 0
         clip: true
-        color: Theme.surface
+        color: Theme.background
         RowLayout {
             anchors.fill: parent
             spacing: 0
-            Text {
-                text: window.title
-                color: Theme.textPrimary
-                font { pixelSize: Theme.fontSizeCaption; family: Theme.fontFamily }
-                Layout.leftMargin: 16
+            Image {
+                source: "icons/app_icon_32.png"
+                Layout.leftMargin: 10
+                Layout.preferredWidth: 18
+                Layout.preferredHeight: 18
+                sourceSize: Qt.size(36, 36)
+                Layout.alignment: Qt.AlignVCenter
+            }
+            // Quick Access Toolbar (Save / Undo / Redo)
+            RowLayout {
+                Layout.leftMargin: 8
+                Layout.alignment: Qt.AlignVCenter
+                spacing: 2
+                IconCell {
+                    iconSource: "icons/save.svg"
+                    tip: "Save (Ctrl+S)"
+                    cellWidth: 28
+                    cellHeight: 28
+                    iconSize: 15
+                    enabled: !!window.activeSketch
+                    onClicked: window.saveActive(false)
+                }
+                IconCell {
+                    iconSource: "icons/undo.svg"
+                    tip: "Undo (Ctrl+Z)"
+                    cellWidth: 28
+                    cellHeight: 28
+                    iconSize: 15
+                    enabled: !!(window.activeCanvas && window.activeCanvas.canUndo)
+                    onClicked: if (window.activeCanvas) window.activeCanvas.undo()
+                }
+                IconCell {
+                    iconSource: "icons/redo.svg"
+                    tip: "Redo (Ctrl+Y)"
+                    cellWidth: 28
+                    cellHeight: 28
+                    iconSize: 15
+                    enabled: !!(window.activeCanvas && window.activeCanvas.canRedo)
+                    onClicked: if (window.activeCanvas) window.activeCanvas.redo()
+                }
+            }
+            Item {
                 Layout.fillWidth: true
-                elide: Text.ElideRight
-                verticalAlignment: Text.AlignVCenter
+                Layout.fillHeight: true
+                Text {
+                    anchors {
+                        left: parent.left
+                        right: parent.right
+                        leftMargin: 10
+                        rightMargin: 10
+                        verticalCenter: parent.verticalCenter
+                    }
+                    text: window.title
+                    color: Theme.textPrimary
+                    font { pixelSize: Theme.fontSizeCaption; family: Theme.fontFamily }
+                    elide: Text.ElideRight
+                    verticalAlignment: Text.AlignVCenter
+                }
+                TapHandler {
+                    acceptedButtons: Qt.LeftButton
+                    onTapped: if (tapCount === 2) {
+                        if (window.visibility === Window.Maximized)
+                            window.showNormal()
+                        else
+                            window.showMaximized()
+                    }
+                }
+                DragHandler {
+                    onActiveChanged: if(active) window.startSystemMove()
+                }
             }
             CaptionButton {
                 glyph: Theme.icon(0xE921, 0xF05B0)                       // ChromeMinimize
@@ -94,18 +156,6 @@ ApplicationWindow {
                 Accessible.name: "Close"
                 onClicked: window.close()
             }
-        }
-        TapHandler {
-            acceptedButtons: Qt.LeftButton
-            onTapped: if (tapCount === 2) {
-                if (window.visibility === Window.Maximized)
-                    window.showNormal()
-                else
-                    window.showMaximized()
-            }
-        }
-        DragHandler {
-            onActiveChanged: if(active) window.startSystemMove()
         }
     }
 
@@ -287,11 +337,40 @@ ApplicationWindow {
             window.startAnnotationBatch("name")
             return
         }
+        if (op === "enumerate_tautomers" || op === "canonical_tautomer" || op === "invert_stereo") {
+            messageDialogsGroup.workerErrorDialog.errorText = "This operation will be wired in Phase 2."
+            messageDialogsGroup.workerErrorDialog.severe = false
+            messageDialogsGroup.workerErrorDialog.open()
+            return
+        }
+        if (op === "enumerate_stereoisomers") {
+            messageDialogsGroup.workerErrorDialog.errorText = "Stereoisomer enumeration will be wired in Phase 5."
+            messageDialogsGroup.workerErrorDialog.severe = false
+            messageDialogsGroup.workerErrorDialog.open()
+            return
+        }
         // One structure job at a time; structureResponseRoutes sets window.isProcessing = true
         // synchronously when structureReady dispatches to indigoSvc (so an early no-op return
         // never wedges isProcessing).
         if (window.isProcessing || window._annotationBatch !== null) return
         activeSketch.requestSerialize(op)
+    }
+
+    function applyStereoGroup(type, groupNum) {
+        if (!activeSketch) return
+        activeSketch.setStereoFlags(type, groupNum)
+    }
+
+    function openNameToStructure() {
+        messageDialogsGroup.workerErrorDialog.errorText = "Name \u2192 Structure will be wired in Phase 4."
+        messageDialogsGroup.workerErrorDialog.severe = false
+        messageDialogsGroup.workerErrorDialog.open()
+    }
+
+    function checkReactionBalance() {
+        messageDialogsGroup.workerErrorDialog.errorText = "Check Balance will be wired in Phase 3."
+        messageDialogsGroup.workerErrorDialog.severe = false
+        messageDialogsGroup.workerErrorDialog.open()
     }
 
     // What to do once a save started from the unsaved-changes prompt lands:
@@ -487,6 +566,9 @@ ApplicationWindow {
             const msg = errors.join("; ")
             propPanel.iupacError = msg
             syncFloatingPanel({ iupacError: msg })
+            messageDialogsGroup.workerErrorDialog.errorText = "IUPAC name: " + msg
+            messageDialogsGroup.workerErrorDialog.severe = false
+            messageDialogsGroup.workerErrorDialog.open()
         } else if (batch.kind === "properties" && errors.length > 0) {
             messageDialogsGroup.workerErrorDialog.errorText = "Copy to canvas: " + errors.join("; ")
             messageDialogsGroup.workerErrorDialog.severe = false
@@ -879,6 +961,8 @@ ApplicationWindow {
         id: uiSettings
         category: "ui"
         property bool compactDensity: true
+        property bool compactDensityV2: false
+        property bool ribbonCollapsed: false
         property bool cpkColorsEnabled: true
         property string recentFiles: "[]"       // JSON array, see js/RecentFiles.js
         property string recentFilesJoined: ""   // read once by Component.onCompleted, then empty
@@ -894,7 +978,7 @@ ApplicationWindow {
             uiSettings.recentFiles = RecentFiles.fromJoined(uiSettings.recentFilesJoined)
             uiSettings.recentFilesJoined = ""
         }
-        Theme.compactDensity = uiSettings.compactDensity
+        Theme.compactDensity = uiSettings.compactDensityV2
         Theme.cpkColorsEnabled = uiSettings.cpkColorsEnabled
         AppController.fgFullStructure = uiSettings.fgFullStructure
         
@@ -974,7 +1058,7 @@ ApplicationWindow {
     height: 900
     title: (window.titleRev, window.titleFor(DocumentManager.activeDocId))
            + (activeCanvas && activeCanvas.isDirty ? " *" : "")
-           + " \u2014 Sketch"
+           + " - QtSketch"
     color: Theme.background
 
     property bool _forceQuit: false
@@ -1695,22 +1779,11 @@ ApplicationWindow {
             }
         }
 
-        AppMenus {
+        RibbonBar {
+            id: ribbonBar
             win: window
-            Layout.fillWidth: true
-        }
-
-        // Top Toolbar
-        MainToolbar {
-            id: mainToolbar
-            win: window
-        }
-
-        // Horizontal separator
-        Rectangle {
-            Layout.fillWidth: true
-            Layout.preferredHeight: 1
-            color: Theme.outline
+            collapsed: uiSettings.ribbonCollapsed
+            onToggleCollapsed: uiSettings.ribbonCollapsed = !uiSettings.ribbonCollapsed
         }
 
         // Document tabs
@@ -1830,20 +1903,56 @@ ApplicationWindow {
             Layout.fillHeight: true
             spacing: 0
 
-            ToolPanel {
-                Layout.preferredWidth: Theme.toolPanelWidth
-                Layout.fillHeight: true
-                sketch: window.activeSketch
-                win: window
-                currentTool: activeCanvas ? activeCanvas.currentTool : "SELECT"
-                onToolSelected: (toolId) => window.selectTool(toolId)
-            }
-
-            // Thin separator
+            // Unified floating 2-column left rail (Drawing Tools + Atoms)
             Rectangle {
-                Layout.preferredWidth: 1
+                Layout.preferredWidth: Theme.leftRailWidth
                 Layout.fillHeight: true
-                color: Theme.outline
+                Layout.leftMargin: 6
+                Layout.rightMargin: 6
+                Layout.topMargin: 2
+                Layout.bottomMargin: 6
+                radius: Theme.radiusSurface
+                color: Theme.surface
+                border.color: Theme.outline
+                border.width: 1
+
+                ScrollView {
+                    id: leftRailScroll
+                    anchors.fill: parent
+                    anchors.margins: 1
+                    clip: true
+                    contentWidth: availableWidth
+                    ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+
+                    ColumnLayout {
+                        width: leftRailScroll.availableWidth
+                        spacing: 0
+
+                        ToolPanel {
+                            Layout.fillWidth: true
+                            embeddedInRail: true
+                            sketch: window.activeSketch
+                            win: window
+                            currentTool: activeCanvas ? activeCanvas.currentTool : "SELECT"
+                            onToolSelected: (toolId) => window.selectTool(toolId)
+                        }
+
+                        Rectangle {
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: 1
+                            Layout.leftMargin: 8
+                            Layout.rightMargin: 8
+                            color: Theme.outline
+                        }
+
+                        AtomBar {
+                            Layout.fillWidth: true
+                            embeddedInRail: true
+                            currentTool: activeCanvas ? activeCanvas.currentTool : "SELECT"
+                            onToolSelected: (id) => window.selectTool(id)
+                        }
+                    }
+                }
             }
 
             ColumnLayout {
@@ -2333,10 +2442,21 @@ ApplicationWindow {
                             }
 
                             Rectangle {
+                                x: docRect.x + 2
+                                y: docRect.y + 3
+                                width: docRect.width * window.zoomLevel
+                                height: docRect.height * window.zoomLevel
+                                radius: 2
+                                color: "#18000000"
+                            }
+
+                            Rectangle {
                                 id: docRect
                                 width: Math.round(window.pageMm.w * window.pixelsPerCm / 10)
                                 height: Math.round(window.pageMm.h * window.pixelsPerCm / 10)
                                 color: Theme.surface
+                                border.color: "#D8D8D8"
+                                border.width: 1
                                 scale: window.zoomLevel
                                 transformOrigin: Item.TopLeft
                                 
@@ -2451,19 +2571,6 @@ ApplicationWindow {
                 }
             }
 
-            Rectangle {
-                Layout.preferredWidth: 1
-                Layout.fillHeight: true
-                color: Theme.outline
-            }
-
-            AtomBar {
-                Layout.preferredWidth: Theme.toolPanelWidth
-                Layout.fillHeight: true
-                currentTool: activeCanvas ? activeCanvas.currentTool : "SELECT"
-                onToolSelected: (id) => window.selectTool(id)
-            }
-
             // Thin separator (hidden when the docked panel is collapsed/floating --
             // there's nothing for it to separate from in that state).
             Rectangle {
@@ -2551,8 +2658,8 @@ ApplicationWindow {
         // squeezed, which is what made the zoom handle read as oversized.
         Rectangle {
             Layout.fillWidth: true
-            Layout.preferredHeight: Theme.controlHeight + 8
-            color: Theme.surface
+            Layout.preferredHeight: Theme.controlHeight + 6
+            color: Theme.background
 
             Rectangle {
                 anchors.top: parent.top
@@ -2633,6 +2740,31 @@ ApplicationWindow {
                 }
 
                 Rectangle {
+                    visible: !!(activeSketch && activeSketch.primitives && activeSketch.primitives.atoms && activeSketch.primitives.atoms.length > 0 && statusIssueBadge.issueCount === 0)
+                    Layout.preferredWidth: validRow.implicitWidth + 8
+                    Layout.preferredHeight: 20
+                    Layout.alignment: Qt.AlignVCenter
+                    color: "transparent"
+
+                    RowLayout {
+                        id: validRow
+                        anchors.centerIn: parent
+                        spacing: 4
+                        Text {
+                            text: "\u2713"
+                            color: Theme.success
+                            font { pixelSize: Theme.fontSizeCaption; bold: true; family: Theme.fontFamily }
+                        }
+                        Text {
+                            text: "Valid"
+                            color: Theme.success
+                            font { pixelSize: Theme.fontSizeCaption; family: Theme.fontFamily }
+                        }
+                    }
+                }
+
+                Rectangle {
+                    id: statusIssueBadge
                     property int issueCount: {
                         if (!activeSketch || !activeSketch.primitives) return 0;
                         let count = 0;
@@ -2688,14 +2820,11 @@ ApplicationWindow {
 
                 Item { Layout.fillWidth: true }
 
-                CheckBox {
-                    id: showHydrogensCheck
-                    text: "Show Hydrogens"
-                    Binding on checked {
-                        value: activeCanvas ? activeCanvas.showExplicitH : false
-                        restoreMode: Binding.RestoreNone
-                    }
-                    onToggled: if (activeCanvas) activeCanvas.showExplicitH = checked
+                Text {
+                    text: PageSizes.label(window.pageMm.w, window.pageMm.h) + " (" + Math.round(window.pageMm.w) + " \u00d7 " + Math.round(window.pageMm.h) + " mm)"
+                    color: Theme.textSecondary
+                    font { pixelSize: Theme.fontSizeCaption; family: Theme.fontFamily }
+                    Layout.rightMargin: 6
                 }
 
                 ToolButton {
@@ -2709,7 +2838,7 @@ ApplicationWindow {
                     Accessible.name: Theme.compactDensity ? "Switch to comfortable density" : "Switch to compact density"
                     onClicked: {
                         Theme.compactDensity = !Theme.compactDensity
-                        uiSettings.compactDensity = Theme.compactDensity
+                        uiSettings.compactDensityV2 = Theme.compactDensity
                     }
                     ToolTip.text: Theme.compactDensity ? "Switch to comfortable density" : "Switch to compact density"
                     ToolTip.visible: hovered
@@ -2815,6 +2944,8 @@ ApplicationWindow {
     property url pendingSdfBatchUrl: ""
     property bool msPanelVisible: false
     property real msPanelHeight: 270
+    property bool stoichiometryPanelVisible: false
+    property real stoichiometryPanelHeight: 230
     property string _pendingBatchAction: "scaffold"
     property var _pendingBatchLabels: []
     property var _pendingBatchGridMolfiles: []

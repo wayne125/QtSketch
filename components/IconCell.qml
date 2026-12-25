@@ -37,6 +37,7 @@ T.AbstractButton {
     // Selection/emphasis, driven by the caller (currentTool comparisons etc).
     property bool selected: false
     property bool showSelectionBorder: true
+    property bool showAccentBar: false
     property bool borderAlwaysVisible: false
     property color accentColor: Theme.accent
     property bool mirrorIcon: false
@@ -69,8 +70,21 @@ T.AbstractButton {
         radius: 4
         color: root.selected ? Theme.selected : (root.hovered && root.enabled ? Theme.hover : "transparent")
         border.color: root.accentColor
-        border.width: (root.borderAlwaysVisible || (root.selected && root.showSelectionBorder)) ? 1 : 0
+        border.width: (root.borderAlwaysVisible || (root.selected && root.showSelectionBorder && !root.showAccentBar)) ? 1 : 0
         Behavior on color { ColorAnimation { duration: Theme.durationFast; easing.type: Easing.BezierSpline; easing.bezierCurve: Theme.easingDecelerate } }
+
+        Rectangle {
+            visible: root.showAccentBar && root.selected
+            width: 3
+            height: Math.round(root.height * 0.5)
+            radius: 1.5
+            color: root.accentColor
+            anchors {
+                left: parent.left
+                leftMargin: 1
+                verticalCenter: parent.verticalCenter
+            }
+        }
     }
 
     contentItem: Item {

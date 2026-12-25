@@ -8,18 +8,21 @@ Rectangle {
 
     property string currentTool: "SELECT"
     property var win: undefined
+    property bool embeddedInRail: false
     // Bound by MainWindow to the currently-active document's V8Process instance.
     property var sketch: null
 
     signal toolSelected(string toolId)
 
-    color: Theme.surface
+    color: "transparent"
+    implicitHeight: embeddedInRail ? (toolColumn.implicitHeight + Theme.marginSmall * 2) : 0
 
     component PaletteDivider: Rectangle {
         Layout.fillWidth: true
+        Layout.columnSpan: 2
         Layout.preferredHeight: 1
-        Layout.leftMargin: Theme.marginSmall
-        Layout.rightMargin: Theme.marginSmall
+        Layout.topMargin: 2
+        Layout.bottomMargin: 2
         color: Theme.outline
     }
 
@@ -28,20 +31,26 @@ Rectangle {
         anchors.fill: parent
         topPadding: Theme.marginSmall
         bottomPadding: Theme.marginSmall
-        leftPadding: 0
-        rightPadding: 0
-        clip: true
+        leftPadding: Theme.marginSmall
+        rightPadding: Theme.marginSmall
+        clip: !root.embeddedInRail
+        enabled: true
         contentWidth: availableWidth
         ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+        ScrollBar.vertical.policy: root.embeddedInRail ? ScrollBar.AlwaysOff : ScrollBar.AsNeeded
 
-        ColumnLayout {
+        GridLayout {
+            id: toolColumn
             width: toolScroll.availableWidth
-            spacing: Theme.spacingSmall
+            columns: 2
+            columnSpacing: Theme.toolGridGap
+            rowSpacing: Theme.toolGridGap
 
             // ── Select ───────────────────────────────────────────────────────
             FlyoutToolButton {
                 Layout.alignment: Qt.AlignHCenter
                 settingsKey: "select"
+                showAccentBar: true
                 currentTool: root.currentTool
                 variants: [
                     { id: "SELECT",          icon: "select.svg",          tip: "Selection tool (S)" },
@@ -55,6 +64,7 @@ Rectangle {
             IconCell {
                 Layout.alignment: Qt.AlignHCenter
                 iconSource: "icons/erase.svg"
+                showAccentBar: true
                 tip: "Erase tool (E)"
                 selected: root.currentTool === "ERASE"
                 onClicked: root.toolSelected("ERASE")
@@ -62,17 +72,15 @@ Rectangle {
             IconCell {
                 Layout.alignment: Qt.AlignHCenter
                 iconSource: "icons/hand.svg"
+                showAccentBar: true
                 tip: "Hand tool - drag to pan canvas (H)"
                 selected: root.currentTool === "HAND"
                 onClicked: root.toolSelected("HAND")
             }
-
-            PaletteDivider {}
-
-            // ── Draw ─────────────────────────────────────────────────────────
             FlyoutToolButton {
                 Layout.alignment: Qt.AlignHCenter
                 settingsKey: "bonds"
+                showAccentBar: true
                 currentTool: root.currentTool
                 variants: [
                     { id: "BOND_1",      icon: "single_bond.svg", tip: "Single bond (B)" },
@@ -87,6 +95,7 @@ Rectangle {
             IconCell {
                 Layout.alignment: Qt.AlignHCenter
                 iconSource: "icons/chain.svg"
+                showAccentBar: true
                 tip: "Draw carbon chain (drag)"
                 selected: root.currentTool === "CHAIN"
                 onClicked: root.toolSelected("CHAIN")
@@ -94,6 +103,7 @@ Rectangle {
             FlyoutToolButton {
                 Layout.alignment: Qt.AlignHCenter
                 settingsKey: "rings"
+                showAccentBar: true
                 currentTool: root.currentTool
                 variants: [
                     // template-N files are in Ketcher's palette order, not ring size:
@@ -113,6 +123,7 @@ Rectangle {
                 id: templatesBtn
                 Layout.alignment: Qt.AlignHCenter
                 iconSource: "icons/template-lib.svg"
+                showAccentBar: true
                 tip: "Templates"
                 selected: root.currentTool.indexOf("FG_") === 0
                           || root.currentTool.indexOf("SS_") === 0
@@ -120,13 +131,10 @@ Rectangle {
                           || root.currentTool.indexOf("USER_") === 0
                 onClicked: templatesPopup.opened ? templatesPopup.close() : templatesPopup.open()
             }
-
-            PaletteDivider {}
-
-            // ── Annotate ─────────────────────────────────────────────────────
             FlyoutToolButton {
                 Layout.alignment: Qt.AlignHCenter
                 settingsKey: "charge"
+                showAccentBar: true
                 currentTool: root.currentTool
                 variants: [
                     { id: "CHARGE_PLUS",  icon: "charge-plus.svg",  tip: "Charge Plus" },
@@ -137,6 +145,7 @@ Rectangle {
             FlyoutToolButton {
                 Layout.alignment: Qt.AlignHCenter
                 settingsKey: "text"
+                showAccentBar: true
                 currentTool: root.currentTool
                 variants: [
                     { id: "TEXT",        icon: "text.svg",           tip: "Text annotation (click canvas)" },
@@ -147,6 +156,7 @@ Rectangle {
             IconCell {
                 Layout.alignment: Qt.AlignHCenter
                 iconSource: "icons/add-image.svg"
+                showAccentBar: true
                 tip: "Insert image"
                 selected: root.currentTool === "IMAGE"
                 onClicked: root.toolSelected("IMAGE")
@@ -158,6 +168,7 @@ Rectangle {
             FlyoutToolButton {
                 Layout.alignment: Qt.AlignHCenter
                 settingsKey: "arrows"
+                showAccentBar: true
                 currentTool: root.currentTool
                 variants: [
                     { id: "RXN_ARROW",       icon: "reaction-arrow-open-angle.svg", tip: "Reaction Arrow" },
@@ -168,6 +179,7 @@ Rectangle {
             IconCell {
                 Layout.alignment: Qt.AlignHCenter
                 iconSource: "icons/reaction-plus.svg"
+                showAccentBar: true
                 tip: "Reaction Plus"
                 selected: root.currentTool === "RXN_PLUS"
                 onClicked: root.toolSelected("RXN_PLUS")
@@ -175,12 +187,11 @@ Rectangle {
             IconCell {
                 Layout.alignment: Qt.AlignHCenter
                 iconSource: "icons/reaction-map.svg"
+                showAccentBar: true
                 tip: "Atom-Atom Mapping"
                 selected: root.currentTool === "AAM"
                 onClicked: root.toolSelected("AAM")
             }
-
-            Item { Layout.fillHeight: true }  // Spacer
         }
     }
 

@@ -340,6 +340,7 @@ qt_add_qml_module(sketch
         MainWindow.qml
         AppMenus.qml
         MainToolbar.qml
+        RibbonBar.qml
         dialogs/FileDialogs.qml
         dialogs/TaskDialogs.qml
         dialogs/MessageDialogs.qml
@@ -365,6 +366,7 @@ qt_add_qml_module(sketch
 
         components/FocusRing.qml
         components/IconCell.qml
+        components/RibbonButton.qml
         components/FlyoutToolButton.qml
         components/ThumbnailGridItem.qml
         components/StatusPlaceholder.qml
@@ -456,6 +458,16 @@ qt_add_qml_module(sketch
         icons/salts-solvents.svg
         icons/add-image.svg
         icons/search.svg
+        icons/align.svg
+        icons/distribute.svg
+        icons/iupac-name.svg
+        icons/name-to-structure.svg
+        icons/tautomers.svg
+        icons/invert-stereo.svg
+        icons/stereo-group.svg
+        icons/stereoisomers.svg
+        icons/check-balance.svg
+        icons/stoichiometry-table.svg
 )
 
 target_link_libraries(sketch PRIVATE Qt6::Core Qt6::Gui Qt6::Qml Qt6::Quick Qt6::QuickControls2 Qt6::Concurrent Qt6::Svg Qt6::SvgWidgets molecule_model iupac_naming ms_engine
