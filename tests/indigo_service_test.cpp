@@ -16,6 +16,7 @@
 #include <QGuiApplication>
 #include <QTimer>
 #include "app/IndigoService.h"
+#include "app/NameToStructure.h"
 #include "indigo.h"
 
 static int g_pass = 0, g_fail = 0;
@@ -382,6 +383,141 @@ static void test_tautomers() {
     CHECK(std::abs(blEnol - 1.5) < 0.05, "canonical tautomer preserves document bond length");
 }
 
+static void test_nameToStructure() {
+    IndigoService& service = *g_service;
+
+    // 1. Verify every bundled dictionary SMILES loads cleanly in Indigo
+    const auto entries = NameToStructure::allDictionaryEntries();
+    CHECK(entries.size() >= 150, "offline dictionary has >= 150 entries");
+    int badCount = 0;
+    for (const auto& entry : entries) {
+        const int m = indigoLoadMoleculeFromString(entry.second.toUtf8().constData());
+        if (m < 0 || indigoCountAtoms(m) <= 0) {
+            std::printf("  [BAD DICT] %s -> %s (%s)\n",
+                        entry.first.toUtf8().constData(),
+                        entry.second.toUtf8().constData(),
+                        indigoGetLastError());
+            ++badCount;
+        }
+        if (m >= 0) indigoFree(m);
+    }
+    CHECK(badCount == 0, "every bundled dictionary SMILES parses in Indigo");
+
+    auto resolveSync = [&](const QString& name, bool allowOnline) {
+        QString mol, src, err = QStringLiteral("timeout");
+        QEventLoop loop;
+        const auto c = QObject::connect(&service, &IndigoService::nameToStructureFinished, &loop,
+            [&](const QString& m, const QString& s, const QString& e) {
+                mol = m; src = s; err = e; loop.quit();
+            });
+        QTimer::singleShot(15000, &loop, &QEventLoop::quit);
+        QTimer::singleShot(0, &loop, [&]() { service.resolveNameToStructure(name, allowOnline); });
+        loop.exec();
+        QObject::disconnect(c);
+        return std::make_tuple(mol, src, err);
+    };
+
+    auto canonSmilesOf = [](const QString& molfile) {
+        const int m = indigoLoadMoleculeFromString(molfile.toUtf8().constData());
+        if (m < 0) return QString();
+        indigoAromatize(m);
+        const QString s = QString::fromUtf8(indigoCanonicalSmiles(m));
+        indigoFree(m);
+        return s;
+    };
+
+    auto grossFormulaOf = [](const QString& molfile) {
+        const int m = indigoLoadMoleculeFromString(molfile.toUtf8().constData());
+        if (m < 0) return QString();
+        const int f = indigoGrossFormula(m);
+        const QString s = (f >= 0) ? QString::fromUtf8(indigoToString(f)) : QString();
+        if (f >= 0) indigoFree(f);
+        indigoFree(m);
+        return s;
+    };
+
+    const QString aspirinRef = canonSmilesOf(QStringLiteral("CC(=O)Oc1ccccc1C(=O)O"));
+
+    // 2. Tier 1 drug name and IUPAC alias
+    {
+        auto [mol, src, err] = resolveSync(QStringLiteral("Aspirin"), false);
+        CHECK(!mol.isEmpty() && src == QLatin1String("dictionary") && err.isEmpty()
+              && canonSmilesOf(mol) == aspirinRef,
+              "Tier 1 resolves Aspirin offline via dictionary");
+    }
+    {
+        auto [mol, src, err] = resolveSync(QStringLiteral("2-(acetyloxy)benzoic acid"), false);
+        CHECK(!mol.isEmpty() && src == QLatin1String("dictionary") && err.isEmpty()
+              && canonSmilesOf(mol) == aspirinRef,
+              "Tier 1 resolves 2-(acetyloxy)benzoic acid offline via dictionary");
+    }
+
+    // 3. Tier 1 solvent abbreviation and chiral amino acid
+    {
+        auto [mol, src, err] = resolveSync(QStringLiteral("THF"), false);
+        int heavy = 0;
+        if (!mol.isEmpty()) {
+            const int m = indigoLoadMoleculeFromString(mol.toUtf8().constData());
+            if (m >= 0) { heavy = indigoCountHeavyAtoms(m); indigoFree(m); }
+        }
+        CHECK(!mol.isEmpty() && src == QLatin1String("dictionary") && err.isEmpty() && heavy == 5,
+              "Tier 1 resolves THF with 5 heavy atoms");
+    }
+    {
+        auto [mol, src, err] = resolveSync(QStringLiteral("L-alanine"), false);
+        int sc = 0;
+        if (!mol.isEmpty()) {
+            const int m = indigoLoadMoleculeFromString(mol.toUtf8().constData());
+            if (m >= 0) { sc = indigoCountStereocenters(m); indigoFree(m); }
+        }
+        CHECK(!mol.isEmpty() && src == QLatin1String("dictionary") && err.isEmpty() && sc == 1,
+              "Tier 1 resolves L-alanine preserving 1 stereocenter");
+    }
+
+    // 4. Tier 2 bundled indigoNameToStructure (heptane omitted from dictionary)
+    {
+        auto [mol, src, err] = resolveSync(QStringLiteral("heptane"), false);
+        std::printf("  heptane: src=%s formula=%s err=%s\n",
+                    src.toUtf8().constData(),
+                    grossFormulaOf(mol).toUtf8().constData(),
+                    err.toUtf8().constData());
+        CHECK(!mol.isEmpty() && src == QLatin1String("indigo") && err.isEmpty()
+              && grossFormulaOf(mol) == QLatin1String("C7 H16"),
+              "Tier 2 resolves heptane via indigoNameToStructure");
+    }
+
+    // 5. PubChem URL & JSON extraction helpers
+    {
+        const QUrl url = NameToStructure::buildPubChemUrl(QStringLiteral("2-(acetyloxy)benzoic acid"));
+        const QString encodedUrl = url.toString(QUrl::FullyEncoded);
+        CHECK(encodedUrl.startsWith(QLatin1String("https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/name/"))
+              && encodedUrl.contains(QLatin1String("2-%28acetyloxy%29benzoic%20acid")),
+              "PubChem URL percent-encodes chemical names properly");
+        CHECK(NameToStructure::extractSmilesFromPubChemJson(
+                  R"({"PropertyTable":{"Properties":[{"CID":2244,"IsomericSMILES":"CC(=O)Oc1ccccc1C(=O)O"}]}})")
+              == QLatin1String("CC(=O)Oc1ccccc1C(=O)O"),
+              "PubChem JSON extracts IsomericSMILES");
+        CHECK(NameToStructure::extractSmilesFromPubChemJson(
+                  R"({"PropertyTable":{"Properties":[{"CID":2244,"SMILES":"CC(=O)Oc1ccccc1C(=O)O"}]}})")
+              == QLatin1String("CC(=O)Oc1ccccc1C(=O)O"),
+              "PubChem JSON extracts SMILES key");
+        CHECK(NameToStructure::extractSmilesFromPubChemJson(
+                  R"({"PropertyTable":{"Properties":[{"CID":2244,"ConnectivitySMILES":"CC(=O)Oc1ccccc1C(=O)O"}]}})")
+              == QLatin1String("CC(=O)Oc1ccccc1C(=O)O"),
+              "PubChem JSON extracts ConnectivitySMILES fallback");
+        CHECK(NameToStructure::extractSmilesFromPubChemJson(R"({"Fault":{"Code":"PUGREST.NotFound"}})").isEmpty()
+              && NameToStructure::extractSmilesFromPubChemJson("not json").isEmpty(),
+              "PubChem JSON returns empty string on fault or invalid JSON");
+    }
+
+    // 6. Graceful offline refusal when allowOnlinePubChem == false
+    {
+        auto [mol, src, err] = resolveSync(QStringLiteral("xyzunknownchemical987"), false);
+        CHECK(mol.isEmpty() && src.isEmpty() && err.contains(QLatin1String("Allow online PubChem lookup")),
+              "unknown name fails gracefully offline with actionable message");
+    }
+}
+
 int main(int argc, char** argv) {
     qputenv("QT_QPA_PLATFORM", "offscreen");
     QGuiApplication app(argc, argv);
@@ -437,6 +573,7 @@ int main(int argc, char** argv) {
     testRequestNumbers();
     test_clean2dSubsetKeepsOtherAtoms();
     test_tautomers();
+    test_nameToStructure();
 
     std::printf("\nSummary: %d passed, %d failed.\n", g_pass, g_fail);
     return g_fail == 0 ? 0 : 1;

@@ -366,9 +366,7 @@ ApplicationWindow {
     }
 
     function openNameToStructure() {
-        messageDialogsGroup.workerErrorDialog.errorText = "Name \u2192 Structure will be wired in Phase 4."
-        messageDialogsGroup.workerErrorDialog.severe = false
-        messageDialogsGroup.workerErrorDialog.open()
+        taskDialogsGroup.nameToStructureDialog.open()
     }
 
     function checkReactionBalance() {
@@ -858,6 +856,7 @@ ApplicationWindow {
     property alias similarityDialog: taskDialogsGroup.similarityDialog
     property alias ionizeDialog: taskDialogsGroup.ionizeDialog
     property alias inchiLoadDialog: taskDialogsGroup.inchiLoadDialog
+    property alias nameToStructureDialog: taskDialogsGroup.nameToStructureDialog
     property alias rgroupPerMoleculeResultsDialog: taskDialogsGroup.rgroupPerMoleculeResultsDialog
     // Same reasoning: dialogs/FileDialogs.qml's batch export handlers reach
     // these two backend services via win.indigoSvc/win.imagoSvc — both need
@@ -991,6 +990,7 @@ ApplicationWindow {
         property real floatingPanelY: -1
         property string pageSize: "A4"          // for new documents; each document keeps its own size
         property string copyToCanvasProps: "[\"formula\",\"mw\"]"
+        property bool allowPubChemNameLookup: false
     }
     Component.onCompleted: {
         if (uiSettings.recentFilesJoined !== "") {
@@ -1216,6 +1216,18 @@ ApplicationWindow {
                     }
                 }
                 if (isLoadInput) window._asyncTags["load_input"] = null
+            }
+            function onNameToStructureFinished(newMol, source, error) {
+                window.isProcessing = false
+                if (newMol) {
+                    window.applyJobResult("load_input", "Name \u2192 Structure", newMol)
+                } else {
+                    window._asyncTags["load_input"] = null
+                    messageDialogsGroup.workerErrorDialog.errorText =
+                        "Name \u2192 Structure: " + (error || "Could not resolve chemical name.")
+                    messageDialogsGroup.workerErrorDialog.severe = false
+                    messageDialogsGroup.workerErrorDialog.open()
+                }
             }
             function onCommonScaffoldFinished(result, error) {
                 window.isProcessing = false

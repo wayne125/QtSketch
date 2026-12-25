@@ -39,6 +39,7 @@ AppMenuBar {
         Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: Theme.outline; opacity: 0.6 }
         MenuItemRow { text: "Load from SMILES…"; iconSource: "smiles_in.svg"; onTriggered: root.win.smilesDialog.open() }
         MenuItemRow { text: "Load from InChI…"; iconSource: "smiles_in.svg"; onTriggered: root.win.inchiLoadDialog.open() }
+        MenuItemRow { text: "Name \u2192 Structure\u2026"; iconSource: "name-to-structure.svg"; onTriggered: root.win.openNameToStructure() }
         MenuItemRow { text: "Biopolymer…"; iconSource: "biopolymer.svg"; onTriggered: root.win.biopolymerDialog.open() }
         Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: Theme.outline; opacity: 0.6 }
         MenuItemRow { text: "Export as PDF…"; iconSource: "file-thumbnail.svg"; onTriggered: root.win.printToPdf() }
