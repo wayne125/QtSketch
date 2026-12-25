@@ -337,10 +337,14 @@ ApplicationWindow {
             window.startAnnotationBatch("name")
             return
         }
-        if (op === "enumerate_tautomers" || op === "canonical_tautomer" || op === "invert_stereo") {
-            messageDialogsGroup.workerErrorDialog.errorText = "This operation will be wired in Phase 2."
-            messageDialogsGroup.workerErrorDialog.severe = false
-            messageDialogsGroup.workerErrorDialog.open()
+        if (op === "invert_stereo") {
+            activeSketch.invertStereo()
+            return
+        }
+        if (op === "enumerate_tautomers") {
+            if (!window.beginJob()) return
+            window.tagAsync("tautomers")
+            activeSketch.requestScopedSerialize("enumerate_tautomers")
             return
         }
         if (op === "enumerate_stereoisomers") {
@@ -358,7 +362,7 @@ ApplicationWindow {
 
     function applyStereoGroup(type, groupNum) {
         if (!activeSketch) return
-        activeSketch.setStereoFlags(type, groupNum)
+        activeSketch.assignStereoGroup(type, groupNum)
     }
 
     function openNameToStructure() {
@@ -651,7 +655,7 @@ ApplicationWindow {
                 const preserveExt = (kind === "layout" || kind === "clean2d" || kind === "aromatize" ||
                                      kind === "dearomatize" || kind === "unfoldH" || kind === "foldH" ||
                                      kind === "normalize" || kind === "standardize" || kind === "ionize" ||
-                                     kind === "mapping")
+                                     kind === "canonical_tautomer" || kind === "mapping")
                 if (target && !target.loadMolfile(molfile, centerOnPage, preserveExt)) {
                     problem = label + ": the result could not be loaded into the document."
                 } else if (target) {
@@ -1373,6 +1377,32 @@ ApplicationWindow {
                     messageDialogsGroup.workerErrorDialog.open()
                 }
             }
+            function onCanonicalTautomerFinished(result, error) {
+                window.isProcessing = false
+                if (result) {
+                    window.applyJobResult("canonical_tautomer", "Canonical Tautomer", result)
+                } else {
+                    window.clearTaggedPendingJob("canonical_tautomer")
+                    messageDialogsGroup.workerErrorDialog.errorText = "Canonical Tautomer: " + (error || "failed")
+                    messageDialogsGroup.workerErrorDialog.severe = false
+                    messageDialogsGroup.workerErrorDialog.open()
+                }
+            }
+            function onTautomersReady(count, note, error) {
+                window.isProcessing = false
+                const target = window.asyncTarget("tautomers", "Enumerate Tautomers")
+                if (!target || target !== activeCanvas) return
+                if (count > 0 && activeSketch) {
+                    window.pendingSdfBatchUrl = ""
+                    window._forceOpenBatchPicker = true
+                    activeSketch.takeBatch(indigoSvc)
+                    window.showNote("Enumerate Tautomers", note)
+                } else {
+                    messageDialogsGroup.workerErrorDialog.errorText = "Enumerate Tautomers: " + (error || "no tautomers found.")
+                    messageDialogsGroup.workerErrorDialog.severe = false
+                    messageDialogsGroup.workerErrorDialog.open()
+                }
+            }
             function onPropertiesReady(requestId, mw, mono, mf, atoms, bonds, tpsa, logp, hba, hbd, rotBonds, molarRefractivity, pka, heavyAtoms, isChiral, mostAbundantMass, fragmentCount, ringCount) {
                 if (window._annotationBatch && Object.prototype.hasOwnProperty.call(window._annotationBatch.pending, requestId)) {
                     const fmt = propPanel.formatTickedProperties(window._annotationBatch.propKeys, {
@@ -1590,6 +1620,22 @@ ApplicationWindow {
                 foldH: (data) => { window.isProcessing = true; window.tagAsync("foldH"); indigoSvc.foldHydrogens(data); },
                 normalize: (data) => { window.isProcessing = true; window.tagAsync("normalize"); indigoSvc.normalize(data); },
                 standardize: (data) => { window.isProcessing = true; window.tagAsync("standardize"); indigoSvc.standardize(data); },
+                canonical_tautomer: (data) => {
+                    if (!data) { window.clearTaggedPendingJob("canonical_tautomer"); return; }
+                    window.isProcessing = true;
+                    window.tagAsync("canonical_tautomer");
+                    indigoSvc.canonicalTautomer(data);
+                },
+                enumerate_tautomers: (data) => {
+                    if (!data) {
+                        window.isProcessing = false;
+                        messageDialogsGroup.workerErrorDialog.errorText = "Enumerate Tautomers: draw or select a molecule first.";
+                        messageDialogsGroup.workerErrorDialog.severe = false;
+                        messageDialogsGroup.workerErrorDialog.open();
+                        return;
+                    }
+                    indigoSvc.enumerateTautomers(data);
+                },
                 check: (data) => {
                     const reqId = window.newCalcRequest(false);
                     window._explicitCheckReqId = reqId;
@@ -1635,6 +1681,8 @@ ApplicationWindow {
                 },
                 sdf_batch_list: (data) => {
                     window.isProcessing = false;
+                    const forceOpen = window._forceOpenBatchPicker;
+                    window._forceOpenBatchPicker = false;
                     const parsed = JSON.parse(data);
                     window.pendingSdfBatchCount = parsed.count || 0;
                     if (!parsed.count || parsed.count <= 0) {
@@ -1642,7 +1690,7 @@ ApplicationWindow {
                             "Open failed: no valid chemical records were found in " + pendingSdfBatchUrl + ".";
                         messageDialogsGroup.workerErrorDialog.severe = false;
                         messageDialogsGroup.workerErrorDialog.open();
-                    } else if (parsed.count === 1) {
+                    } else if (parsed.count === 1 && !forceOpen) {
                         window.loadBatchRecord(0);
                     } else {
                         sdfRecordPicker.recordCount = parsed.count;
@@ -2946,6 +2994,7 @@ ApplicationWindow {
     property real msPanelHeight: 270
     property bool stoichiometryPanelVisible: false
     property real stoichiometryPanelHeight: 230
+    property bool _forceOpenBatchPicker: false
     property string _pendingBatchAction: "scaffold"
     property var _pendingBatchLabels: []
     property var _pendingBatchGridMolfiles: []

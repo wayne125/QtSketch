@@ -6,6 +6,7 @@
 #include "app/molecule/SelectionState.h"
 #include "app/molecule/EditCommand.h"
 #include "app/molecule/DocumentState.h"
+#include "app/molecule/RenderPrimitives.h"
 #include "app/molecule/ProjectFile.h"
 #include "app/molecule/TemplateLibrary.h"
 #include "indigo.h"
@@ -6578,6 +6579,120 @@ static void test_coordinateJobSkippedForReactions() {
           "coordinateJobSkippedForReactions: clean2d falls back");
 }
 
+static void test_phase2StereoInversionAndGroups() {
+    std::printf("--- Test: phase2 stereo inversion and per-center V3000 stereo groups ---\n");
+    std::fflush(stdout);
+    auto layoutSmiles = [](const char* smiles) {
+        const unsigned long long sid = indigoAllocSessionId();
+        indigoSetSessionId(sid);
+        QString molfile;
+        const int tmp = indigoLoadMoleculeFromString(smiles);
+        if (tmp >= 0) {
+            indigoLayout(tmp);
+            if (const char* mf = indigoMolfile(tmp)) molfile = QString::fromUtf8(mf);
+            indigoFree(tmp);
+        }
+        indigoReleaseSessionId(sid);
+        return molfile;
+    };
+    // 1. Single chiral center (L-alanine)
+    {
+        const QString molfile = layoutSmiles("C[C@H](N)C(=O)O");
+        DocumentState doc;
+        doc.deserializeMol(molfile);
+        std::printf("  alanine loaded: %d atoms\n", doc.molecule().atomCount()); std::fflush(stdout);
+        AtomId center = -1;
+        for (AtomId id : doc.molecule().atomIds()) {
+            if (doc.molecule().stereocenterType(id) > 0) { center = id; break; }
+        }
+        CHECK(center >= 0, "phase2: setup alanine stereocenter found");
+        const int cipBefore = doc.molecule().atomCipDescriptor(center);
+        CHECK(cipBefore == 4 || cipBefore == 5, "phase2: initial CIP is R or S");
+
+        QHash<AtomId, QPointF> posBefore;
+        for (AtomId id : doc.molecule().atomIds()) {
+            double x = 0, y = 0;
+            doc.molecule().atomPos(id, x, y);
+            posBefore.insert(id, QPointF(x, y));
+        }
+
+        CHECK(doc.invertStereo(), "phase2: invertStereo succeeds on alanine");
+        const int cipAfter = doc.molecule().atomCipDescriptor(center);
+        CHECK((cipBefore == 4 && cipAfter == 5) || (cipBefore == 5 && cipAfter == 4),
+              "phase2: invertStereo flips CIP R <-> S");
+        bool coordsSame = true;
+        for (AtomId id : doc.molecule().atomIds()) {
+            double x = 0, y = 0;
+            doc.molecule().atomPos(id, x, y);
+            const QPointF p = posBefore.value(id);
+            if (std::abs(x - p.x()) > 1e-6 || std::abs(y - p.y()) > 1e-6) coordsSame = false;
+        }
+        CHECK(coordsSame, "phase2: invertStereo keeps all atom 2D coordinates unchanged");
+
+        doc.undo();
+        CHECK(doc.molecule().atomCipDescriptor(center) == cipBefore, "phase2: undo restores original CIP");
+        doc.redo();
+        CHECK(doc.molecule().atomCipDescriptor(center) == cipAfter, "phase2: redo re-inverts CIP");
+    }
+
+    // 2. Achiral benzene -> no-op, no undo entry
+    {
+        DocumentState doc;
+        doc.deserializeMol(QStringLiteral("c1ccccc1"));
+        const bool canUndoBefore = doc.canUndo();
+        CHECK(!doc.invertStereo(), "phase2: invertStereo returns false on achiral benzene");
+        CHECK(doc.canUndo() == canUndoBefore, "phase2: achiral invertStereo pushes no undo entry");
+    }
+
+    // 3. Two chiral centers: selective invert + per-center V3000 AND/OR groups
+    {
+        const QString molfile = layoutSmiles("C[C@H](O)[C@H](N)C(=O)O");
+        DocumentState doc;
+        doc.deserializeMol(molfile);
+        QList<AtomId> centers;
+        for (AtomId id : doc.molecule().atomIds()) {
+            if (doc.molecule().stereocenterType(id) > 0) centers.append(id);
+        }
+        std::sort(centers.begin(), centers.end());
+        CHECK(centers.size() == 2, "phase2: setup threonine has 2 stereocenters");
+        const AtomId c1 = centers[0], c2 = centers[1];
+        const int cip1Before = doc.molecule().atomCipDescriptor(c1);
+        const int cip2Before = doc.molecule().atomCipDescriptor(c2);
+
+        doc.selectAtom(c1);
+        CHECK(doc.invertStereo(), "phase2: selective invertStereo succeeds");
+        CHECK(doc.molecule().atomCipDescriptor(c1) != cip1Before &&
+              doc.molecule().atomCipDescriptor(c1) >= 4, "phase2: selected center c1 flipped");
+        CHECK(doc.molecule().atomCipDescriptor(c2) == cip2Before, "phase2: unselected center c2 untouched");
+
+        CHECK(doc.assignStereoGroup(QStringLiteral("and"), 1), "phase2: assign AND &1 to c1");
+        CHECK(doc.molecule().stereocenterType(c1) == 3 && doc.molecule().stereocenterGroup(c1) == 1,
+              "phase2: c1 is INDIGO_AND group 1");
+        const auto prims1 = RenderPrimitiveBuilder::build(doc.molecule(), false);
+        QString c1Label;
+        for (const auto& ap : prims1.atoms) { if (ap.id == c1) c1Label = ap.stereoLabel; }
+        CHECK(c1Label == QStringLiteral("&1"), "phase2: RenderPrimitives shows &1 for c1");
+
+        doc.selectAtom(c2);
+        CHECK(doc.assignStereoGroup(QStringLiteral("or"), 2), "phase2: assign OR or2 to c2");
+        const auto prims2 = RenderPrimitiveBuilder::build(doc.molecule(), false);
+        QString c2Label;
+        for (const auto& ap : prims2.atoms) { if (ap.id == c2) c2Label = ap.stereoLabel; }
+        CHECK(c2Label == QStringLiteral("or2"), "phase2: RenderPrimitives shows or2 for c2");
+
+        const StringResult mf = doc.molecule().toMolfile();
+        CHECK(mf.success && mf.value.contains(QStringLiteral("V3000")) &&
+              mf.value.contains(QStringLiteral("STERAC1")) &&
+              mf.value.contains(QStringLiteral("STEREL2")),
+              "phase2: V3000 molfile persists STERAC1 and STEREL2");
+
+        doc.undo();
+        doc.undo();
+        CHECK(doc.molecule().stereocenterType(c1) == 1 && doc.molecule().stereocenterType(c2) == 1,
+              "phase2: undo twice restores both centers to INDIGO_ABS");
+    }
+}
+
 int main() {
     test_sweep7Regressions();
     test_biopolymerImportReachesDocumentAtoms();
@@ -6728,6 +6843,7 @@ int main() {
     test_coordinateJobMismatchFallsBack();
     test_coordinateJobOneUndoStep();
     test_coordinateJobSkippedForReactions();
+    test_phase2StereoInversionAndGroups();
     std::printf("Summary: %d passed, %d failed.\n", g_pass, g_fail);
     return g_fail == 0 ? 0 : 1;
 }

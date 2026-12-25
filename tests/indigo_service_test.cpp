@@ -312,6 +312,76 @@ static void test_clean2dSubsetKeepsOtherAtoms() {
     CHECK(chainMoved, "clean2dSubsetKeepsOtherAtoms: distorted chain atoms moved");
 }
 
+static void test_tautomers() {
+    IndigoService& service = *g_service;
+    auto makeMolAtBL = [](const char* smiles, double bl) {
+        const int m = indigoLoadMoleculeFromString(smiles);
+        indigoLayout(m);
+        if (std::abs(bl - 1.0) > 1e-3) {
+            int it = indigoIterateAtoms(m), a;
+            while ((a = indigoNext(it)) > 0) {
+                float* p = indigoXYZ(a);
+                if (p) indigoSetXYZ(a, static_cast<float>(p[0] * bl), static_cast<float>(p[1] * bl), p[2]);
+                indigoFree(a);
+            }
+            indigoFree(it);
+        }
+        const QString mf = QString::fromUtf8(indigoMolfile(m));
+        indigoFree(m);
+        return mf;
+    };
+
+    // 1. 2-hydroxypyridine: exact 2 distinct tautomers (no Kekule duplicates)
+    {
+        const QString mf = makeMolAtBL("Oc1ccccn1", 1.5);
+        int gotCount = -1;
+        QString gotErr;
+        QEventLoop loop;
+        const auto c = QObject::connect(&service, &IndigoService::tautomersReady, &loop,
+            [&](int count, const QString&, const QString& err) { gotCount = count; gotErr = err; loop.quit(); });
+        QTimer::singleShot(15000, &loop, &QEventLoop::quit);
+        QTimer::singleShot(0, &loop, [&]() { service.enumerateTautomers(mf); });
+        loop.exec();
+        QObject::disconnect(c);
+        const SdfBatch::Records recs = service.takeParsedBatch();
+        std::printf("  2-hydroxypyridine tautomers: %d (err: %s)\n", gotCount, gotErr.toUtf8().constData());
+        CHECK(gotCount == 2 && recs.size() == 2 && gotErr.isEmpty(),
+              "2-hydroxypyridine enumerates exactly 2 distinct tautomers");
+    }
+
+    // 2. Keto preference + tautomer invariance + bond-length preservation
+    auto runCanon = [&](const QString& mf) {
+        QString out, err;
+        QEventLoop loop;
+        const auto c = QObject::connect(&service, &IndigoService::canonicalTautomerFinished, &loop,
+            [&](const QString& res, const QString& e) { out = res; err = e; loop.quit(); });
+        QTimer::singleShot(15000, &loop, &QEventLoop::quit);
+        QTimer::singleShot(0, &loop, [&]() { service.canonicalTautomer(mf); });
+        loop.exec();
+        QObject::disconnect(c);
+        return qMakePair(out, err);
+    };
+    auto canonSmilesOf = [](const QString& mf) {
+        const int m = indigoLoadMoleculeFromString(mf.toUtf8().constData());
+        if (m < 0) return QString();
+        indigoAromatize(m);
+        const QString s = QString::fromUtf8(indigoCanonicalSmiles(m));
+        indigoFree(m);
+        return s;
+    };
+
+    const QPair<QString, QString> rEnol = runCanon(makeMolAtBL("CC(O)=C", 1.5));
+    const QPair<QString, QString> rKeto = runCanon(makeMolAtBL("CC(=O)C", 1.5));
+    const QString sEnol = canonSmilesOf(rEnol.first);
+    const QString sKeto = canonSmilesOf(rKeto.first);
+    const double blEnol = bondLengthAndAngle(rEnol.first).first;
+    std::printf("  enol->%s (bl=%.2f), keto->%s\n", sEnol.toUtf8().constData(), blEnol, sKeto.toUtf8().constData());
+    CHECK(!rEnol.first.isEmpty() && rEnol.second.isEmpty() && sEnol == sKeto,
+          "canonical tautomer is invariant between enol and keto inputs");
+    CHECK(sEnol.contains(QLatin1String("=O")), "canonical tautomer prefers keto form over enol");
+    CHECK(std::abs(blEnol - 1.5) < 0.05, "canonical tautomer preserves document bond length");
+}
+
 int main(int argc, char** argv) {
     qputenv("QT_QPA_PLATFORM", "offscreen");
     QGuiApplication app(argc, argv);
@@ -366,6 +436,7 @@ int main(int argc, char** argv) {
     testBatchFiles();
     testRequestNumbers();
     test_clean2dSubsetKeepsOtherAtoms();
+    test_tautomers();
 
     std::printf("\nSummary: %d passed, %d failed.\n", g_pass, g_fail);
     return g_fail == 0 ? 0 : 1;

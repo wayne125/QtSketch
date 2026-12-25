@@ -3,7 +3,9 @@
 #include <QDebug>
 #include <QGuiApplication>
 #include <QtConcurrent>
+#include <QSet>
 #include <algorithm>
+#include <cmath>
 #include <vector>
 #include "indigo-inchi.h"
 
@@ -722,6 +724,297 @@ void IndigoService::ionizeAtPh(const QString &molfile, double pH) {
         }
         indigoReleaseSessionId(sid);
         emitOnGuiThread(self, [result, error](IndigoService *s) { emit s->ionizeFinished(result, error); });
+    });
+}
+
+namespace {
+
+struct TautomerEntry {
+    QString molfile;
+    QString canonSmiles;
+    int absChargeSum = 0;
+    int stabilityScore = 0;
+};
+
+struct TautomerEnumResult {
+    QList<TautomerEntry> entries;
+    QString note;
+    QString error;
+};
+
+double tautomerMedianBondLength(int mol) {
+    std::vector<double> lengths;
+    int bIter = indigoIterateBonds(mol);
+    if (bIter < 0) return 1.5;
+    int b;
+    while ((b = indigoNext(bIter)) > 0) {
+        int s = indigoSource(b);
+        int d = indigoDestination(b);
+        if (s >= 0 && d >= 0) {
+            // indigoXYZ returns a single shared static float[3] buffer: copy s before reading d.
+            if (float* ps = indigoXYZ(s)) {
+                const double x1 = ps[0], y1 = ps[1];
+                if (float* pd = indigoXYZ(d)) {
+                    const double len = std::hypot(double(pd[0]) - x1, double(pd[1]) - y1);
+                    if (len > 1e-4 && std::isfinite(len)) lengths.push_back(len);
+                }
+            }
+        }
+        if (s >= 0) indigoFree(s);
+        if (d >= 0) indigoFree(d);
+        indigoFree(b);
+    }
+    indigoFree(bIter);
+    if (lengths.empty()) return 1.5;
+    std::sort(lengths.begin(), lengths.end());
+    const size_t n = lengths.size();
+    return (n % 2 == 1) ? lengths[n / 2] : 0.5 * (lengths[n / 2 - 1] + lengths[n / 2]);
+}
+
+void rescaleMoleculeAroundOrigin(int mol, double scaleFactor) {
+    if (scaleFactor <= 1e-4 || !std::isfinite(scaleFactor) || std::abs(scaleFactor - 1.0) < 1e-3) return;
+    int aIter = indigoIterateAtoms(mol);
+    if (aIter < 0) return;
+    int a;
+    while ((a = indigoNext(aIter)) > 0) {
+        float* xyz = indigoXYZ(a);
+        if (xyz) {
+            indigoSetXYZ(a, static_cast<float>(xyz[0] * scaleFactor),
+                            static_cast<float>(xyz[1] * scaleFactor),
+                            xyz[2]);
+        }
+        indigoFree(a);
+    }
+    indigoFree(aIter);
+}
+
+TautomerEnumResult runTautomerEnumeration(const QString& molfile) {
+    TautomerEnumResult out;
+    if (molfile.trimmed().isEmpty()) {
+        out.error = QStringLiteral("No structure to analyze.");
+        return out;
+    }
+    if (isReactionFormat(molfile)) {
+        out.error = QStringLiteral("Tautomer operations require a molecule structure (select one structure if working on a reaction canvas).");
+        return out;
+    }
+    unsigned long long sid = indigoAllocSessionId();
+    indigoSetSessionId(sid);
+    try {
+        int src = loadMoleculeTolerant(molfile.toUtf8().constData());
+        if (src < 0) {
+            out.error = QStringLiteral("Failed to load structure: %1").arg(QString::fromUtf8(indigoGetLastError()));
+            indigoReleaseSessionId(sid);
+            return out;
+        }
+        if (indigoCountAtoms(src) <= 0) {
+            indigoFree(src);
+            out.error = QStringLiteral("No atoms in structure.");
+            indigoReleaseSessionId(sid);
+            return out;
+        }
+        const QPointF oldCenter = indigoCentroid(src, false);
+        const double targetBL = tautomerMedianBondLength(src);
+
+        int work = indigoClone(src);
+        indigoFree(src);
+        if (work < 0) {
+            out.error = QString::fromUtf8(indigoGetLastError());
+            indigoReleaseSessionId(sid);
+            return out;
+        }
+        // indigoIterateTautomers fails on aromatic heterocycles unless dearomatized first.
+        indigoDearomatize(work);
+
+        QList<int> candidates;
+        candidates.append(indigoClone(work));
+
+        // RSMARTS covers keto-enol and heterocyclic prototropic shifts; INCHI omits simple keto-enol.
+        int iter = indigoIterateTautomers(work, "RSMARTS");
+        if (iter < 0) iter = indigoIterateTautomers(work, "INCHI");
+        if (iter >= 0) {
+            int rawCount = 0;
+            int item;
+            while ((item = indigoNext(iter)) > 0) {
+                if (rawCount < 512) {
+                    const int copy = indigoClone(item);
+                    if (copy >= 0) candidates.append(copy);
+                }
+                indigoFree(item);
+                ++rawCount;
+                if (rawCount >= 512) break;
+            }
+            indigoFree(iter);
+        }
+        indigoFree(work);
+
+        QSet<QString> seenSmiles;
+        bool truncated = false;
+        for (int cand : candidates) {
+            if (cand < 0) continue;
+            if (out.entries.size() >= IndigoService::kMaxEnumeratedTautomers) {
+                truncated = true;
+                indigoFree(cand);
+                continue;
+            }
+            const char* badVal = indigoCheckBadValence(cand);
+            if (badVal && badVal[0] != '\0') {
+                indigoFree(cand);
+                continue;
+            }
+            int arom = indigoClone(cand);
+            if (arom < 0) {
+                indigoFree(cand);
+                continue;
+            }
+            indigoAromatize(arom);
+            const char* cs = indigoCanonicalSmiles(arom);
+            const QString canon = cs ? QString::fromUtf8(cs) : QString();
+            if (canon.isEmpty() || seenSmiles.contains(canon)) {
+                indigoFree(arom);
+                indigoFree(cand);
+                continue;
+            }
+            seenSmiles.insert(canon);
+
+            int absChargeSum = 0;
+            {
+                int aIter = indigoIterateAtoms(cand);
+                if (aIter >= 0) {
+                    int a;
+                    while ((a = indigoNext(aIter)) > 0) {
+                        int ch = 0;
+                        if (indigoGetCharge(a, &ch) == 1) absChargeSum += std::abs(ch);
+                        indigoFree(a);
+                    }
+                    indigoFree(aIter);
+                }
+            }
+            int aromBonds = 0;
+            {
+                int bIter = indigoIterateBonds(arom);
+                if (bIter >= 0) {
+                    int b;
+                    while ((b = indigoNext(bIter)) > 0) {
+                        if (indigoBondOrder(b) == 4) ++aromBonds;
+                        indigoFree(b);
+                    }
+                    indigoFree(bIter);
+                }
+            }
+            int oxoBonds = 0;
+            {
+                int bIter = indigoIterateBonds(cand);
+                if (bIter >= 0) {
+                    int b;
+                    while ((b = indigoNext(bIter)) > 0) {
+                        if (indigoBondOrder(b) == 2) {
+                            int s = indigoSource(b);
+                            int d = indigoDestination(b);
+                            const int zs = (s >= 0) ? indigoAtomicNumber(s) : 0;
+                            const int zd = (d >= 0) ? indigoAtomicNumber(d) : 0;
+                            if ((zs == 6 && zd == 8) || (zs == 8 && zd == 6)) ++oxoBonds;
+                            if (s >= 0) indigoFree(s);
+                            if (d >= 0) indigoFree(d);
+                        }
+                        indigoFree(b);
+                    }
+                    indigoFree(bIter);
+                }
+            }
+            indigoFree(arom);
+
+            if (indigoLayout(cand) >= 0) {
+                const double laidBL = tautomerMedianBondLength(cand);
+                if (laidBL > 1e-3 && targetBL > 1e-3) {
+                    rescaleMoleculeAroundOrigin(cand, targetBL / laidBL);
+                }
+                const QPointF newCenter = indigoCentroid(cand, false);
+                indigoShiftAll(cand, false, oldCenter.x() - newCenter.x(), oldCenter.y() - newCenter.y());
+            }
+            const char* mf = indigoMolfile(cand);
+            if (mf && mf[0] != '\0') {
+                TautomerEntry entry;
+                entry.molfile = QString::fromUtf8(mf);
+                entry.canonSmiles = canon;
+                entry.absChargeSum = absChargeSum;
+                entry.stabilityScore = 2 * aromBonds + 3 * oxoBonds;
+                out.entries.append(entry);
+            }
+            indigoFree(cand);
+        }
+
+        if (out.entries.isEmpty()) {
+            out.error = QStringLiteral("No valid tautomers could be generated.");
+        } else {
+            std::sort(out.entries.begin(), out.entries.end(), [](const TautomerEntry& a, const TautomerEntry& b) {
+                if (a.absChargeSum != b.absChargeSum) return a.absChargeSum < b.absChargeSum;
+                if (a.stabilityScore != b.stabilityScore) return a.stabilityScore > b.stabilityScore;
+                return a.canonSmiles < b.canonSmiles;
+            });
+            if (truncated) {
+                out.note = QStringLiteral("Showing first %1 distinct tautomers.").arg(IndigoService::kMaxEnumeratedTautomers);
+            }
+        }
+    } catch (const std::exception& e) {
+        out.error = QString::fromUtf8(e.what());
+    } catch (...) {
+        out.error = QStringLiteral("Unknown exception during tautomer enumeration.");
+    }
+    indigoReleaseSessionId(sid);
+    return out;
+}
+
+} // namespace
+
+void IndigoService::enumerateTautomers(const QString &molfile) {
+    if (molfile.trimmed().isEmpty()) {
+        emit tautomersReady(0, QString(), QStringLiteral("No structure to analyze."));
+        return;
+    }
+    if (isReactionFormat(molfile)) {
+        emit tautomersReady(0, QString(), QStringLiteral("Tautomer operations require a molecule structure (select one structure if working on a reaction canvas)."));
+        return;
+    }
+    QPointer<IndigoService> self = this;
+    (void)QtConcurrent::run([self, molfile]() {
+        const TautomerEnumResult res = runTautomerEnumeration(molfile);
+        SdfBatch::Records records;
+        for (int i = 0; i < res.entries.size(); ++i) {
+            SdfBatch::BatchRecord rec;
+            rec.molfileText = res.entries[i].molfile;
+            rec.label = (i == 0)
+                ? QStringLiteral("Tautomer 1 (canonical)")
+                : QStringLiteral("Tautomer %1").arg(i + 1);
+            rec.props.append({QStringLiteral("SMILES"), res.entries[i].canonSmiles});
+            records.append(rec);
+        }
+        const QString note = res.note;
+        const QString err = res.error;
+        emitOnGuiThread(self, [records, note, err](IndigoService* s) {
+            s->m_parsedBatch = records;
+            emit s->tautomersReady(records.size(), note, err);
+        });
+    });
+}
+
+void IndigoService::canonicalTautomer(const QString &molfile) {
+    if (molfile.trimmed().isEmpty()) {
+        emit canonicalTautomerFinished(QString(), QStringLiteral("No structure to analyze."));
+        return;
+    }
+    if (isReactionFormat(molfile)) {
+        emit canonicalTautomerFinished(QString(), QStringLiteral("Tautomer operations require a molecule structure (select one structure if working on a reaction canvas)."));
+        return;
+    }
+    QPointer<IndigoService> self = this;
+    (void)QtConcurrent::run([self, molfile]() {
+        const TautomerEnumResult res = runTautomerEnumeration(molfile);
+        const QString best = res.entries.isEmpty() ? QString() : res.entries.first().molfile;
+        const QString err = res.entries.isEmpty() ? res.error : QString();
+        emitOnGuiThread(self, [best, err](IndigoService* s) {
+            emit s->canonicalTautomerFinished(best, err);
+        });
     });
 }
 

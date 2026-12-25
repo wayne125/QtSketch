@@ -1670,6 +1670,99 @@ void DocumentState::setStereoFlags(const QString& type, int groupId) {
     executeCommand(std::move(cmd));
 }
 
+bool DocumentState::invertStereo() {
+    EditableMolecule& mol = m_molecule;
+    const bool hasSel = !m_selection.atoms.isEmpty() || !m_selection.bonds.isEmpty();
+    const QSet<AtomId> selAtoms = selectedAtomsWithGroupMembers();
+
+    QList<QPair<BondId, EditableMolecule::Direction>> changes;
+    const auto collect = [&](bool bondFallback) {
+        for (BondId bid : mol.bondIds()) {
+            if (mol.bondOrder(bid) != 1) continue;
+            const EditableMolecule::Direction dir = mol.bondStereoDirectionEnum(bid);
+            if (dir != EditableMolecule::Direction::Up && dir != EditableMolecule::Direction::Down) continue;
+            AtomId a = -1, b = -1;
+            if (!mol.bondEndpoints(bid, a, b)) continue;
+            bool include = false;
+            if (!hasSel) include = true;
+            else if (bondFallback) include = m_selection.bonds.contains(bid);
+            else if (selAtoms.contains(a)) include = true;
+            else if (selAtoms.isEmpty() && m_selection.bonds.contains(bid)) include = true;
+            if (!include) continue;
+            const auto flipped = (dir == EditableMolecule::Direction::Up)
+                ? EditableMolecule::Direction::Down
+                : EditableMolecule::Direction::Up;
+            changes.append({bid, flipped});
+        }
+    };
+
+    collect(false);
+    if (hasSel && changes.isEmpty() && !m_selection.bonds.isEmpty()) {
+        collect(true);
+    }
+    if (changes.isEmpty()) return false;
+
+    auto before = std::make_shared<MoleculeSnapshot>(mol.snapshot());
+    EditCommand cmd;
+    cmd.execute = [&mol, changes]() { mol.setBondStereos(changes); };
+    cmd.invert = [&mol, before]() { mol.restore(*before); };
+    executeCommand(std::move(cmd));
+    return true;
+}
+
+bool DocumentState::assignStereoGroup(const QString& groupKind, int groupNumber) {
+    EditableMolecule& mol = m_molecule;
+    const QString kind = groupKind.trimmed().toLower();
+    int newType = 0;
+    if (kind == QLatin1String("abs")) newType = 1;       // INDIGO_ABS
+    else if (kind == QLatin1String("or")) newType = 2;   // INDIGO_OR
+    else if (kind == QLatin1String("and")) newType = 3;  // INDIGO_AND
+    else return false;
+
+    const int grp = (newType == 1) ? 0 : std::max(1, groupNumber);
+    const bool hasSel = !m_selection.atoms.isEmpty() || !m_selection.bonds.isEmpty();
+    QList<AtomId> candidates;
+    if (hasSel) {
+        const QSet<AtomId> selSet = StructureScope::selectionAtoms(mol, m_selection);
+        candidates = selSet.values();
+        std::sort(candidates.begin(), candidates.end());
+    } else {
+        candidates = mol.atomIds();
+        std::sort(candidates.begin(), candidates.end());
+    }
+
+    struct SavedStereoGroup {
+        AtomId id;
+        int oldType;
+        int oldGroup;
+    };
+    QList<SavedStereoGroup> targets;
+    bool anyChanged = false;
+    for (AtomId id : candidates) {
+        const int curT = mol.stereocenterType(id);
+        if (curT != 1 && curT != 2 && curT != 3) continue;
+        const int curG = mol.stereocenterGroup(id);
+        targets.append({id, curT, curG});
+        if (curT != newType || (newType != 1 && curG != grp)) anyChanged = true;
+    }
+    if (targets.isEmpty()) return false;
+    if (!anyChanged) return true;
+
+    EditCommand cmd;
+    cmd.execute = [&mol, targets, newType, grp]() {
+        for (const SavedStereoGroup& t : targets) {
+            mol.setStereocenterGroup(t.id, newType, grp);
+        }
+    };
+    cmd.invert = [&mol, targets]() {
+        for (const SavedStereoGroup& t : targets) {
+            mol.setStereocenterGroup(t.id, t.oldType, t.oldGroup);
+        }
+    };
+    executeCommand(std::move(cmd));
+    return true;
+}
+
 bool DocumentState::addRGroup(int rgroupNumber) {
     EditableMolecule& mol = m_molecule;
     if (mol.rgroupNumbers().contains(rgroupNumber)) return false;

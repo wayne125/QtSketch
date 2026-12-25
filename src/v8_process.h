@@ -152,6 +152,8 @@ public:
     Q_INVOKABLE void deleteImage(int id);
 
     Q_INVOKABLE void setStereoDescriptors(const QString& jsonMap);
+    Q_INVOKABLE bool invertStereo();
+    Q_INVOKABLE bool assignStereoGroup(const QString& type, int groupId);
 
     Q_INVOKABLE void setCheckIssues(const QString& jsonMap);
 

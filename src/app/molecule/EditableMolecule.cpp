@@ -2437,6 +2437,31 @@ int EditableMolecule::stereocenterGroup(AtomId id) const {
     return g;
 }
 
+bool EditableMolecule::setStereocenterGroup(AtomId id, int indigoType, int group) {
+    if (m_mol < 0 || !m_atomIdx.contains(id)) return false;
+    if (indigoType != INDIGO_ABS && indigoType != INDIGO_OR && indigoType != INDIGO_AND) return false;
+    activateSession();
+    int a = indigoGetAtom(m_mol, m_atomIdx.value(id));
+    if (a < 0) return false;
+    const int cur = indigoStereocenterType(a);
+    if (cur <= 0 || cur == INDIGO_EITHER) {
+        indigoFree(a);
+        return false;
+    }
+    if (indigoChangeStereocenterType(a, indigoType) < 0) {
+        indigoFree(a);
+        return false;
+    }
+    if (indigoType == INDIGO_OR || indigoType == INDIGO_AND) {
+        if (indigoSetStereocenterGroup(a, std::max(1, group)) < 0) {
+            indigoFree(a);
+            return false;
+        }
+    }
+    indigoFree(a);
+    return true;
+}
+
 int EditableMolecule::bondStereoDirection(BondId id) const {
     if (m_mol < 0 || !m_bondIdx.contains(id)) return 0;
     activateSession();

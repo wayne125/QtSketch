@@ -59,7 +59,9 @@ Item {
                 if (a.isSgroup) return true
                 if (a.element !== "C") return true
                 if (a.charge !== 0) return true
-                if (a.cipLabel && a.cipLabel !== "") return true
+                const enhGroup = (a.stereoType === 2 || a.stereoType === 3) ? (a.stereoLabel || "") : ""
+                const cipDisplay = (a.cipLabel && enhGroup) ? (a.cipLabel + " " + enhGroup) : (a.cipLabel || enhGroup)
+                if (cipDisplay !== "") return true
                 if (canvas.showExplicitH) return true
                 if (a.isotope && a.isotope > 0) return true
                 if (a.radical && a.radical > 0) return true
@@ -78,10 +80,12 @@ Item {
                 // Chiral centers on a plain carbon don't draw the "C" element symbol
                 // (LabelLayer.qml's isChiralCarbon) -- match that here so retraction
                 // isn't sized for text that never gets painted.
+                const enhGroup = (a.stereoType === 2 || a.stereoType === 3) ? (a.stereoLabel || "") : ""
+                const cipDisplay = (a.cipLabel && enhGroup) ? (a.cipLabel + " " + enhGroup) : (a.cipLabel || enhGroup)
                 const isChiralCarbon = a.element === "C" && (a.charge || 0) === 0 &&
                         !(a.isotope > 0) && !(a.radical > 0) &&
                         !(a.explicitValence !== undefined && a.explicitValence >= 0) &&
-                        !(a.attachmentPoints > 0) && a.cipLabel
+                        !(a.attachmentPoints > 0) && cipDisplay
                 if (isChiralCarbon && (a.implicitHCount || 0) === 0 && !canvas.showExplicitH &&
                         chiralBesideBondAtoms[a.id]) {
                     return 0
@@ -92,10 +96,10 @@ Item {
                     if (a.isotope && a.isotope > 0) textStr = a.isotope.toString() + textStr
                     retract += root.measureCached(ctx, textStr) / 2
                 }
-                // Account for CIP label (subscript-sized)
+                // Account for CIP / enhanced stereo label (subscript-sized)
                 const subSize = Math.max(7, 10 * root.scale)
                 ctx.font = "bold " + subSize + "px " + Theme.fontFamilyCss
-                if (a.cipLabel) retract += root.measureCached(ctx, isChiralCarbon ? a.cipLabel : " " + a.cipLabel) / 2
+                if (cipDisplay) retract += root.measureCached(ctx, isChiralCarbon ? cipDisplay : " " + cipDisplay) / 2
                 return retract
             }
 

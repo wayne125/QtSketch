@@ -112,8 +112,9 @@ Item {
             for (let ai = 0; ai < canvas.sketch.primitives.atoms.length; ai++) {
                 const aa = canvas.sketch.primitives.atoms[ai]
                 if (aa.isSgroup) { atomOccupancy.push(null); continue }
+                const aaEnh = (aa.stereoType === 2 || aa.stereoType === 3) ? (aa.stereoLabel || "") : ""
                 const hasVisibleLabel = aa.isSgroup || aa.element !== "C" || aa.charge !== 0 ||
-                        (aa.cipLabel && aa.cipLabel !== "") || canvas.showExplicitH ||
+                        (aa.cipLabel && aa.cipLabel !== "") || aaEnh !== "" || canvas.showExplicitH ||
                         (aa.isotope && aa.isotope > 0) || (aa.radical && aa.radical > 0) ||
                         (aa.explicitValence !== undefined && aa.explicitValence >= 0) ||
                         (aa.attachmentPoints && aa.attachmentPoints > 0) ||
@@ -209,8 +210,11 @@ Item {
                 const hasH        = (a.implicitHCount || 0) > 0
                 const hasAttachment = a.attachmentPoints && a.attachmentPoints > 0
 
+                const enhGroup     = (a.stereoType === 2 || a.stereoType === 3) ? (a.stereoLabel || "") : ""
+                const cipDisplay   = (a.cipLabel && enhGroup) ? (a.cipLabel + " " + enhGroup) : (a.cipLabel || enhGroup)
+
                 // Skip unlabelled carbons
-                if (a.element === "C" && a.charge === 0 && !a.cipLabel &&
+                if (a.element === "C" && a.charge === 0 && !cipDisplay &&
                         !canvas.showExplicitH && !hasIsotope && !hasRadical && !hasValence && !hasAttachment) {
                     // Terminal carbons with showExplicitH off still show no label if renderLabel === "C"
                     if (!hasH || a.label === "C") {
@@ -229,7 +233,7 @@ Item {
                 const baseElement  = a.element
                 const implicitH    = a.implicitHCount || 0
                 const charge       = a.charge || 0
-                const cipLabel     = a.cipLabel || ""
+                const cipLabel     = cipDisplay
                 const aam          = a.aam || 0
                 const checkWarning = a.checkWarning || ""
                 const hOnLeft      = a.hOnLeft || false

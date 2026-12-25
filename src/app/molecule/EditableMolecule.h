@@ -407,6 +407,7 @@ public:
     // Indigo's own "0 if not a stereocenter" convention for these two calls.
     int stereocenterType(AtomId id) const;      // 0, or INDIGO_ABS/OR/AND/EITHER (indigo.h)
     int stereocenterGroup(AtomId id) const;     // AND/OR group number
+    bool setStereocenterGroup(AtomId id, int indigoType, int group = 0);
     int bondStereoDirection(BondId id) const;   // 0, or INDIGO_UP/DOWN/EITHER/CIS/TRANS
 
     // Semantic wedge/hash/either direction, independent of BOTH numeric encodings this feature

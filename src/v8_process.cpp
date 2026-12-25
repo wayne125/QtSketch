@@ -566,7 +566,8 @@ static bool isManagedStructureJob(const QString& kind) {
            kind == QStringLiteral("foldH") ||
            kind == QStringLiteral("normalize") ||
            kind == QStringLiteral("standardize") ||
-           kind == QStringLiteral("ionize");
+           kind == QStringLiteral("ionize") ||
+           kind == QStringLiteral("canonical_tautomer");
 }
 void V8Process::cancelPendingJobs() {
     for (auto it = m_pendingScope.begin(); it != m_pendingScope.end(); ++it) {
@@ -621,7 +622,8 @@ void V8Process::requestSerialize(const QString& reqId) {
         reqId == QStringLiteral("foldH") ||
         reqId == QStringLiteral("normalize") ||
         reqId == QStringLiteral("standardize") ||
-        reqId == QStringLiteral("ionize");
+        reqId == QStringLiteral("ionize") ||
+        reqId == QStringLiteral("canonical_tautomer");
     const bool isCheck = (reqId == QStringLiteral("check"));
     const bool isCopyScoped =
         reqId == QStringLiteral("smiles") ||
@@ -1037,6 +1039,18 @@ void V8Process::setRxnArrowConditions(int id, const QString& above, const QStrin
 }
 void V8Process::setStereoFlags(const QString& type, int groupId) {
     m_docState->setStereoFlags(type, groupId); applyLocalState(); return;
+}
+bool V8Process::invertStereo() {
+    const bool ok = m_docState->invertStereo();
+    if (ok) applyLocalState();
+    else emit statusMessage(QStringLiteral("Invert Stereo: no defined wedge or hash stereocenters found."));
+    return ok;
+}
+bool V8Process::assignStereoGroup(const QString& type, int groupId) {
+    const bool ok = m_docState->assignStereoGroup(type, groupId);
+    if (ok) applyLocalState();
+    else emit statusMessage(QStringLiteral("Stereo Group: select one or more defined wedge/hash stereocenters first."));
+    return ok;
 }
 void V8Process::transformSelection(const QString& mode) {
     // Mode strings confirmed against 20-edit.js:982-990.
