@@ -146,6 +146,15 @@ static void test_stoichiometryMath() {
           "reload migration skips deleted inactive entry and keeps survivor's 2.0 M spec");
     CHECK(run(js, "cUndo.rows[0].spec === '1.0 M' && cUndo.rows[1].spec === '2.0 M'") == QLatin1String("true"),
           "undo restores deleted component's 1.0 M spec by AtomId match");
+
+    // Regression: deactivateEntries on invalid/empty reaction prevents Pass 3 inheritance
+    run(js,
+        "var clearedSt = deactivateEntries(rSt);"
+        "var freshComp = [{ index: 0, role: 'Reactant', name: 'NewR', formula: 'C4H8O', mw: 72.107, atomIds: [50, 51, 52] }];"
+        "var cFresh = recalculate(freshComp, clearedSt);"
+        "var cRestored = recalculate(rComps, clearedSt);");
+    CHECK(run(js, "cFresh.rows[0].spec === '' && cRestored.rows[0].spec === '1.0 M'") == QLatin1String("true"),
+          "deactivateEntries blocks Pass 3 inheritance for fresh molecules while keeping Undo");
 }
 
 int main(int argc, char** argv) {

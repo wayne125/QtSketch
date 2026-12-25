@@ -134,6 +134,13 @@ Rectangle {
             parsed = null
         }
         if (!parsed) {
+            const deactivated = Stoichiometry.deactivateEntries(root.userState)
+            root.userState = deactivated
+            if (root._activeDocId >= 0) {
+                const mapCopy = Object.assign({}, root._statesByDocId)
+                mapCopy[root._activeDocId] = deactivated
+                root._statesByDocId = mapCopy
+            }
             root.analysis = { valid: false, error: "Could not analyze reaction.", balanced: false, summary: "", detail: "", components: [], bbox: null }
             root.calcResult = { limitingKey: "", baseMmol: 10.0, rows: [] }
             root._analysisDocId = -1
@@ -152,6 +159,13 @@ Rectangle {
             root.calcResult = Stoichiometry.recalculate(parsed.components, reconciled)
             root.syncRowsModel(root.calcResult.rows)
         } else {
+            const deactivated = Stoichiometry.deactivateEntries(root.userState)
+            root.userState = deactivated
+            if (root._activeDocId >= 0) {
+                const mapCopy = Object.assign({}, root._statesByDocId)
+                mapCopy[root._activeDocId] = deactivated
+                root._statesByDocId = mapCopy
+            }
             root.calcResult = { limitingKey: "", baseMmol: 10.0, rows: [] }
             root.syncRowsModel([])
         }

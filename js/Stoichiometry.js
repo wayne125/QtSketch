@@ -292,6 +292,28 @@ function reconcileState(components, state) {
     return st
 }
 
+function deactivateEntries(state) {
+    const st = _cloneState(state)
+    const keys = Object.keys(st.entries)
+    const kept = []
+    for (let i = 0; i < keys.length; ++i) {
+        const k = keys[i]
+        if (!_hasUserValues(st.entries[k])) {
+            delete st.entries[k]
+        } else {
+            st.entries[k].active = false
+            kept.push(k)
+        }
+    }
+    const maxUnclaimed = 64
+    if (kept.length > maxUnclaimed) {
+        for (let i = 0; i < kept.length - maxUnclaimed; ++i) {
+            delete st.entries[kept[i]]
+        }
+    }
+    return st
+}
+
 function recalculate(components, state) {
     const list = components || []
     const st = reconcileState(list, state)

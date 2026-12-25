@@ -900,13 +900,28 @@ int main(int argc, char** argv) {
         };
         const QString emptyJson = runCheck(QString());
         const QString badJson = runCheck(QStringLiteral("NOT A VALID MOLFILE"));
-        const QString okJson = runCheck(QStringLiteral("c1ccccc1"));
+        QString laidBenzene;
+        {
+            const unsigned long long sid = indigoAllocSessionId();
+            indigoSetSessionId(sid);
+            const int bm = indigoLoadMoleculeFromString("c1ccccc1");
+            if (bm >= 0) {
+                indigoLayout(bm);
+                if (const char* mf = indigoMolfile(bm)) laidBenzene = QString::fromUtf8(mf);
+                indigoFree(bm);
+            }
+            indigoReleaseSessionId(sid);
+            if (g_testSession != 0) indigoSetSessionId(g_testSession);
+        }
+        const QString okJson = runCheck(laidBenzene);
         CHECK(emptyJson.contains(QStringLiteral("\"failed\":true")),
               "checkStructure marks empty molfile as failed");
         CHECK(badJson.contains(QStringLiteral("\"failed\":true")),
               "checkStructure marks malformed molfile as failed");
         CHECK(!okJson.contains(QStringLiteral("\"failed\":true")) && okJson.contains(QStringLiteral("\"issues\":")),
               "checkStructure returns clean issues payload without failed flag for valid benzene");
+        CHECK(okJson.contains(QStringLiteral("\"valid\":true")),
+              "checkStructure sets valid:true for clean laid-out benzene");
     }
 
     std::printf("\nSummary: %d passed, %d failed.\n", g_pass, g_fail);

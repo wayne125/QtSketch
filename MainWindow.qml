@@ -460,6 +460,7 @@ ApplicationWindow {
     property int _propsRequest: 0
     property int _checkedDocId: -1
     property int _checkedRev: -1
+    property bool _checkedValid: false
     property int _activeEditRev: -1
     property var _propsScopeByReq: ({})
     property var _calcTags: ({})
@@ -1514,11 +1515,14 @@ ApplicationWindow {
             }
             function onCheckIssuesReady(requestId, structuredJson) {
                 let checkFailed = false
+                let checkValid = true
                 try {
                     const parsedCheck = JSON.parse(structuredJson)
                     checkFailed = !!(parsedCheck && parsedCheck.failed)
+                    if (parsedCheck && parsedCheck.valid === false) checkValid = false
                 } catch (e) {
                     checkFailed = true
+                    checkValid = false
                 }
                 if (requestId > 0 && requestId === window._explicitCheckReqId) {
                     window._explicitCheckReqId = 0
@@ -1533,6 +1537,7 @@ ApplicationWindow {
                         activeSketch.setCheckIssues(structuredJson)
                         window._checkedDocId = DocumentManager.activeDocId
                         window._checkedRev = activeSketch.editRevision()
+                        window._checkedValid = checkValid
                         window._activeEditRev = window._checkedRev
                     }
                     return
@@ -1546,6 +1551,7 @@ ApplicationWindow {
                     activeSketch.setCheckIssues(structuredJson)
                     window._checkedDocId = DocumentManager.activeDocId
                     window._checkedRev = activeSketch.editRevision()
+                    window._checkedValid = checkValid
                     window._activeEditRev = window._checkedRev
                 }
             }
@@ -2924,7 +2930,7 @@ ApplicationWindow {
                 }
 
                 Rectangle {
-                    visible: !!(activeSketch && activeSketch.primitives && activeSketch.primitives.atoms && activeSketch.primitives.atoms.length > 0 && statusIssueBadge.issueCount === 0 && !propUpdateTimer.running && window._checkedDocId === DocumentManager.activeDocId && window._checkedRev === window._activeEditRev)
+                    visible: !!(activeSketch && activeSketch.primitives && activeSketch.primitives.atoms && activeSketch.primitives.atoms.length > 0 && statusIssueBadge.issueCount === 0 && !propUpdateTimer.running && window._checkedDocId === DocumentManager.activeDocId && window._checkedRev === window._activeEditRev && window._checkedValid)
                     Layout.preferredWidth: validRow.implicitWidth + 8
                     Layout.preferredHeight: 20
                     Layout.alignment: Qt.AlignVCenter

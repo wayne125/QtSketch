@@ -255,7 +255,9 @@ void IndigoService::checkStructure(const QString &molfile, int requestId) {
                     checkComponents(indigoIterateProducts(rx), "Product");
                     checkComponents(indigoIterateCatalysts(rx), "Catalyst");
                     report = lines.isEmpty() ? "No problems found." : lines.join("\n");
-                    structured = "{\"issues\":[]}";
+                    structured = lines.isEmpty()
+                        ? QStringLiteral("{\"valid\":true,\"issues\":[]}")
+                        : QStringLiteral("{\"valid\":false,\"issues\":[]}");
                     indigoFree(rx);
                 } else {
                     report = QString("Parse error: %1").arg(indigoGetLastError());
@@ -282,7 +284,9 @@ void IndigoService::checkStructure(const QString &molfile, int requestId) {
                     }
                     report = QString::fromUtf8(QJsonDocument(reportObj).toJson(QJsonDocument::Compact));
                     QJsonObject structuredObj;
-                    structuredObj["issues"] = parseCheckReport(report);
+                    const QJsonArray parsedIssues = parseCheckReport(report);
+                    structuredObj["issues"] = parsedIssues;
+                    structuredObj["valid"] = parsedIssues.isEmpty() && reportObj.isEmpty();
                     structured = QString::fromUtf8(
                         QJsonDocument(structuredObj).toJson(QJsonDocument::Compact));
                     indigoFree(mol);
