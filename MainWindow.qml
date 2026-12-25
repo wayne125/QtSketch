@@ -253,6 +253,7 @@ ApplicationWindow {
             }
             // Properties/stereo/check badges only refresh for the active document —
             // kick the debounce so a newly focused tab isn't stale until its next edit.
+            window._activeEditRev = activeCanvas.sketch ? activeCanvas.sketch.editRevision() : -1
             propUpdateTimer.restart()
             // A paste armed by a copy stays in the tab where the copy was made: after a tab
             // switch a click on the canvas must not paste. Paste and Ctrl+V still work.
@@ -457,6 +458,9 @@ ApplicationWindow {
     property int _calcSeq: 0
     property int _calcLatest: 0
     property int _propsRequest: 0
+    property int _checkedDocId: -1
+    property int _checkedRev: -1
+    property int _activeEditRev: -1
     property var _propsScopeByReq: ({})
     property var _calcTags: ({})
     // Latest substructure-search request; replies to older ones are dropped.
@@ -1516,6 +1520,9 @@ ApplicationWindow {
                     const checkOutcome = activeSketch.applyScopedCheckIssues(structuredJson)
                     if (checkOutcome === "no_scope" || checkOutcome === "whole_doc_fallback") {
                         activeSketch.setCheckIssues(structuredJson)
+                        window._checkedDocId = DocumentManager.activeDocId
+                        window._checkedRev = activeSketch.editRevision()
+                        window._activeEditRev = window._checkedRev
                     }
                     return
                 }
@@ -1523,7 +1530,12 @@ ApplicationWindow {
                 if (DocumentManager.activeDocId === window._lastExplicitCheckDocId &&
                     activeSketch && activeSketch.editRevision() === window._lastExplicitCheckRev &&
                     requestId < window._lastExplicitCheckReqId) return
-                if (activeSketch) activeSketch.setCheckIssues(structuredJson)
+                if (activeSketch) {
+                    activeSketch.setCheckIssues(structuredJson)
+                    window._checkedDocId = DocumentManager.activeDocId
+                    window._checkedRev = activeSketch.editRevision()
+                    window._activeEditRev = window._checkedRev
+                }
             }
             function onSubstructureSearchFinished(resultJson, requestId) {
                 if (requestId !== window._smartsRequest || !activeCanvas || window.calcTarget(requestId, false) !== activeCanvas) return
@@ -1864,6 +1876,7 @@ ApplicationWindow {
                 if (result === "selectionOnly") {
                     propScopeTimer.restart()
                 } else if (result !== "stereoUpdated" && result !== "checkUpdated") {
+                    window._activeEditRev = activeSketch ? activeSketch.editRevision() : -1
                     propScopeTimer.stop()
                     propUpdateTimer.restart()
                     // A generated name is only valid for the exact structure it was
@@ -2899,7 +2912,7 @@ ApplicationWindow {
                 }
 
                 Rectangle {
-                    visible: !!(activeSketch && activeSketch.primitives && activeSketch.primitives.atoms && activeSketch.primitives.atoms.length > 0 && statusIssueBadge.issueCount === 0 && !propUpdateTimer.running)
+                    visible: !!(activeSketch && activeSketch.primitives && activeSketch.primitives.atoms && activeSketch.primitives.atoms.length > 0 && statusIssueBadge.issueCount === 0 && !propUpdateTimer.running && window._checkedDocId === DocumentManager.activeDocId && window._checkedRev === window._activeEditRev)
                     Layout.preferredWidth: validRow.implicitWidth + 8
                     Layout.preferredHeight: 20
                     Layout.alignment: Qt.AlignVCenter

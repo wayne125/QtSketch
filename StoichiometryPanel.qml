@@ -28,10 +28,14 @@ Rectangle {
         id: rowsModel
     }
 
-    function commitActiveEditor() {
+    function commitActiveEditor(endEdit) {
         const ed = root._activeEditor
         if (ed && typeof ed.commit === "function") {
             ed.commit()
+        }
+        if (endEdit && ed) {
+            ed.focus = false
+            if (root._activeEditor === ed) root._activeEditor = null
         }
     }
 
@@ -58,11 +62,27 @@ Rectangle {
                 yieldPct: (r.yieldPct !== null && r.yieldPct !== undefined) ? Number(r.yieldPct) : 0
             }
         }
-        if (rowsModel.count === list.length) {
+        let keysMatch = (rowsModel.count === list.length)
+        if (keysMatch) {
+            for (let i = 0; i < list.length; ++i) {
+                if (rowsModel.get(i).key !== String(list[i].key || "")) {
+                    keysMatch = false
+                    break
+                }
+            }
+        }
+        if (keysMatch) {
             for (let i = 0; i < list.length; ++i) {
                 rowsModel.set(i, makeItem(list[i]))
             }
         } else {
+            // End any active edit before row keys change or delegates are rebuilt so
+            // a focused field never writes stale text into a different row or document.
+            if (root._activeEditor) {
+                const ed = root._activeEditor
+                root._activeEditor = null
+                ed.focus = false
+            }
             rowsModel.clear()
             for (let i = 0; i < list.length; ++i) {
                 rowsModel.append(makeItem(list[i]))
@@ -73,7 +93,7 @@ Rectangle {
     function _syncDocState() {
         const nextId = root.currentDocId
         if (nextId === root._activeDocId) return
-        root.commitActiveEditor()
+        root.commitActiveEditor(true)
         root._activeDocId = nextId
         root.userState = (nextId >= 0 && root._statesByDocId[nextId])
             ? root._statesByDocId[nextId]
@@ -134,7 +154,7 @@ Rectangle {
     }
 
     function placeTableOnCanvas() {
-        root.commitActiveEditor()
+        root.commitActiveEditor(false)
         if (!root.sketch || root.calcRows.length === 0) return
         const summary = root.analysis && root.analysis.summary ? root.analysis.summary : ""
         const text = Stoichiometry.toCanvasText(root.calcResult, summary)
@@ -161,7 +181,7 @@ Rectangle {
     }
 
     function exportCsv() {
-        root.commitActiveEditor()
+        root.commitActiveEditor(false)
         if (!root.win || !root.win.fileDialogsGroup || root.calcRows.length === 0) return
         const summary = root.analysis && root.analysis.summary ? root.analysis.summary : ""
         const csvText = Stoichiometry.toCsv(root.calcResult, summary)
@@ -284,7 +304,7 @@ Rectangle {
                     text: "Refresh"
                     implicitHeight: 26
                     font { family: Theme.fontFamily; pixelSize: Theme.fontSizeCaption }
-                    onClicked: { root.commitActiveEditor(); root.refreshAnalysis() }
+                    onClicked: { root.commitActiveEditor(false); root.refreshAnalysis() }
                 }
 
                 Button {
@@ -505,7 +525,7 @@ Rectangle {
                                                 restoreMode: Binding.RestoreNone
                                             }
                                             onClicked: {
-                                                root.commitActiveEditor()
+                                                root.commitActiveEditor(false)
                                                 root.applyUserState(Stoichiometry.setLimiting(root.analysis.components, root.userState, rowRect.key))
                                             }
                                             Accessible.name: "Set " + rowRect.name + " as limiting reagent"

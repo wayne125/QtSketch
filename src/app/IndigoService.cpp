@@ -1228,27 +1228,49 @@ void reflectNeighborsAcrossBond(int mol, int bondIdx) {
 
 // Verifies every (bondIdx, expectedStereo) requirement against a freshly reloaded molfile
 // so Indigo's perceived cis/trans state matches the requested coordinates. If a macrocyclic
-// layout collapsed a bond (e.g. trans -> cis), reflects its neighbors and immediately reloads
-// before checking subsequent bonds so multi-bond macrocycles never inspect stale state.
+// layout collapsed a bond (e.g. trans -> cis), reflects its neighbors and immediately reloads,
+// then rechecks all requirements up to a bounded number of passes so no repair silently breaks
+// an earlier bond. Returns -1 if any requirement still mismatches after maxPasses.
 int enforceCisTransAndReload(int mol, const QList<QPair<int, int>>& requiredBonds, QString& mfOut) {
     const char* mfRaw = indigoMolfile(mol);
     mfOut = mfRaw ? QString::fromUtf8(mfRaw) : QString();
     int rel = !mfOut.isEmpty() ? loadMoleculeTolerant(mfOut.toUtf8().constData()) : -1;
     if (rel < 0 || requiredBonds.isEmpty()) return rel;
 
+    const int maxPasses = std::max(1, static_cast<int>(requiredBonds.size()) * 2);
+    for (int pass = 0; pass < maxPasses; ++pass) {
+        bool anyFixed = false;
+        for (const auto& req : requiredBonds) {
+            int b = indigoGetBond(rel, req.first);
+            if (b < 0) continue;
+            const int gotSt = indigoBondStereo(b);
+            indigoFree(b);
+            if ((gotSt == INDIGO_CIS || gotSt == INDIGO_TRANS) && gotSt != req.second) {
+                reflectNeighborsAcrossBond(mol, req.first);
+                indigoMarkStereobonds(mol);
+                indigoFree(rel);
+                const char* mf2 = indigoMolfile(mol);
+                mfOut = mf2 ? QString::fromUtf8(mf2) : QString();
+                rel = !mfOut.isEmpty() ? loadMoleculeTolerant(mfOut.toUtf8().constData()) : -1;
+                if (rel < 0) return -1;
+                anyFixed = true;
+            }
+        }
+        if (!anyFixed) {
+            return rel;
+        }
+    }
+
+    // Final verification pass: ensure every requirement holds before accepting the molecule.
     for (const auto& req : requiredBonds) {
         int b = indigoGetBond(rel, req.first);
         if (b < 0) continue;
         const int gotSt = indigoBondStereo(b);
         indigoFree(b);
         if ((gotSt == INDIGO_CIS || gotSt == INDIGO_TRANS) && gotSt != req.second) {
-            reflectNeighborsAcrossBond(mol, req.first);
-            indigoMarkStereobonds(mol);
             indigoFree(rel);
-            const char* mf2 = indigoMolfile(mol);
-            mfOut = mf2 ? QString::fromUtf8(mf2) : QString();
-            rel = !mfOut.isEmpty() ? loadMoleculeTolerant(mfOut.toUtf8().constData()) : -1;
-            if (rel < 0) return -1;
+            mfOut.clear();
+            return -1;
         }
     }
     return rel;
