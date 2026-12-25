@@ -154,6 +154,7 @@ public:
     Q_INVOKABLE void setStereoDescriptors(const QString& jsonMap);
     Q_INVOKABLE bool invertStereo();
     Q_INVOKABLE bool assignStereoGroup(const QString& type, int groupId);
+    Q_INVOKABLE QString analyzeReactionJson() const;
 
     Q_INVOKABLE void setCheckIssues(const QString& jsonMap);
 

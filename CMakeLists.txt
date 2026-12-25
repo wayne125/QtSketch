@@ -361,6 +361,7 @@ qt_add_qml_module(sketch
         AtomPropertiesDialog.qml
         RGroupPanel.qml
         MSPanel.qml
+        StoichiometryPanel.qml
         SdfRecordPicker.qml
         SubstructureSearchPopup.qml
 
@@ -384,6 +385,7 @@ qt_add_qml_module(sketch
         js/PageSizes.js
         js/RecentFiles.js
         js/ThumbnailPainter.js
+        js/Stoichiometry.js
     RESOURCES
         fonts/materialdesignicons-webfont.ttf
         icons/app_icon.png
@@ -717,6 +719,8 @@ add_library(molecule_model STATIC
     src/app/molecule/EditableMolecule.cpp
     src/app/molecule/StructureScope.h
     src/app/molecule/StructureScope.cpp
+    src/app/molecule/ReactionAnalysis.h
+    src/app/molecule/ReactionAnalysis.cpp
     src/app/molecule/DocumentState.h
     src/app/molecule/DocumentState.cpp
     src/app/molecule/TemplateLibrary.h

@@ -1,5 +1,6 @@
 // src/app/molecule/DocumentState.cpp
 #include "DocumentState.h"
+#include "ReactionAnalysis.h"
 #include "../IndigoLoad.h"
 #include <memory>
 #include <algorithm>
@@ -5259,6 +5260,36 @@ QList<int> DocumentState::biopolymerResidueIdsInChain(int chainId) const {
 
 QList<AtomId> DocumentState::biopolymerAtomsInResidue(int residueId) const {
     return m_biopolymerState.atomsOwnedByResidue(residueId);
+}
+
+QString DocumentState::analyzeReactionJson() const {
+    const QList<StructureInfo> structs = StructureScope::structures(m_molecule, m_drawingStyle.bondLength);
+    QHash<int, QString> linkedNames;
+    if (!m_annotationLinks.isEmpty() && !structs.isEmpty()) {
+        for (int i = 0; i < structs.size(); ++i) {
+            double bestScore = 0.0;
+            QString bestName;
+            for (const AnnotationLink& link : m_annotationLinks) {
+                if (link.kind != AnnotationKind::Name) continue;
+                const double score = annotationJaccard(link.lastAtomIds, structs[i].atomIds);
+                if (score >= 0.5 && score > bestScore) {
+                    double tx = 0.0, ty = 0.0;
+                    QString content;
+                    bool bold = false, italic = false;
+                    if (m_molecule.textAnnotationContent(link.textId, tx, ty, content, bold, italic) &&
+                        !content.trimmed().isEmpty()) {
+                        bestScore = score;
+                        bestName = content;
+                    }
+                }
+            }
+            if (!bestName.isEmpty()) {
+                linkedNames.insert(i, bestName);
+            }
+        }
+    }
+    const ReactionAnalysisResult res = ReactionAnalysis::analyze(m_molecule, m_drawingStyle.bondLength, linkedNames);
+    return QString::fromUtf8(QJsonDocument(res.toJson()).toJson(QJsonDocument::Compact));
 }
 
 

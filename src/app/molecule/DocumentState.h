@@ -705,6 +705,10 @@ public:
     // no-op-on-invalid-id convention and setMoleculeName's own unchanged-value guard).
     void renameSGroup(SGroupId id, const QString& newLabel);
 
+    // Analyzes the canvas reaction (salt-merged components, Hill formula, MW, charge,
+    // elemental & charge conservation across primary reaction arrow) as compact JSON.
+    QString analyzeReactionJson() const;
+
 private:
     // Shared placement-computation core for insertFunctionalGroup (commits) and
     // getFunctionalGroupPreview (read-only preview) -- everything insertFunctionalGroup used to

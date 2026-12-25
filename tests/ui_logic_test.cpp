@@ -58,10 +58,51 @@ static void test_recentFiles() {
     CHECK(run(js, "displayName('file:///x/c%20d.mol')") == QLatin1String("c d.mol"), "the menu shows the file name");
 }
 
+static void test_stoichiometryMath() {
+    QJSEngine js;
+    CHECK(load(js, QStringLiteral("Stoichiometry.js")), "Stoichiometry.js loads");
+    run(js,
+        "var comps = ["
+        "  { index: 0, role: 'Reactant', name: 'Salicylic acid', formula: 'C7H6O3', mw: 138.121 },"
+        "  { index: 1, role: 'Reactant', name: 'Acetic anhydride', formula: 'C4H6O3', mw: 102.089 },"
+        "  { index: 2, role: 'Product',  name: 'Aspirin', formula: 'C9H8O4', mw: 180.157 },"
+        "  { index: 3, role: 'Product',  name: 'Acetic acid', formula: 'C2H4O2', mw: 60.052 }"
+        "];"
+        "var st = createDefaultState();"
+        "var c0 = recalculate(comps, st);"
+        "st = setEquiv(comps, st, c0.rows[1].key, 1.50);"
+        "st = setSpec(st, c0.rows[1].key, '1.08 g/mL');"
+        "st = setActualMg(st, c0.rows[2].key, '1530.0');"
+        "var c1 = recalculate(comps, st);");
+
+    CHECK(run(js, "c0.rows[0].isLimiting && Math.abs(c0.rows[0].massMg - 1381.21) < 0.05") == QLatin1String("true"),
+          "default 10 mmol limiting salicylic acid mass is ~1381.21 mg");
+    CHECK(run(js, "Math.abs(c1.rows[1].mmol - 15.0) < 1e-6 && Math.abs(c1.rows[1].massMg - 1531.335) < 0.05") == QLatin1String("true"),
+          "1.50 equiv acetic anhydride gives 15.0 mmol and ~1531.3 mg");
+    CHECK(run(js, "c1.rows[1].volMl !== null && c1.rows[1].volMl.toFixed(2) === '1.42'") == QLatin1String("true"),
+          "acetic anhydride density 1.08 g/mL gives 1.42 mL");
+    CHECK(run(js, "Math.abs(computeVolumeMl(15.0, 1531.335, '2.0 M') - 7.5) < 1e-6") == QLatin1String("true"),
+          "molarity 2.0 M at 15.0 mmol gives 7.50 mL");
+    CHECK(run(js, "c1.rows[2].yieldPct !== null && c1.rows[2].yieldPct.toFixed(1) === '84.9'") == QLatin1String("true"),
+          "1530.0 mg actual aspirin gives 84.9% yield");
+
+    CHECK(run(js,
+              "var st2 = setMassMg(comps, st, c1.rows[0].key, 138.121, 2762.42);"
+              "var c2 = recalculate(comps, st2);"
+              "Math.abs(c2.baseMmol - 20.0) < 0.01 && Math.abs(c2.rows[1].mmol - 30.0) < 0.01") == QLatin1String("true"),
+          "editing limiting mass scales all rows proportionally");
+    CHECK(run(js,
+              "var csv = toCsv(c1, 'Balanced (C11H12O6 · Charge 0)');"
+              "var txt = toCanvasText(c1, 'Balanced (C11H12O6 · Charge 0)');"
+              "csv.indexOf('C9H8O4') !== -1 && csv.indexOf('84.9') !== -1 && txt.indexOf('Aspirin') !== -1 && txt.indexOf('84.9%') !== -1") == QLatin1String("true"),
+          "toCsv and toCanvasText include formulas and yield");
+}
+
 int main(int argc, char** argv) {
     QCoreApplication app(argc, argv);
     test_pageSizes();
     test_recentFiles();
+    test_stoichiometryMath();
     std::printf("\nSummary: %d passed, %d failed.\n", g_pass, g_fail);
     return g_fail == 0 ? 0 : 1;
 }

@@ -58,6 +58,8 @@ Popup {
         { name: "Reaction: Auto-map Reaction", action: function() { if (window.activeSketch && window.beginJob()) window.activeSketch.requestSerialize("automap") } },
         { name: "Reaction: Clear Mapping", action: function() { if (window.activeSketch && window.beginJob()) window.activeSketch.requestSerialize("clear_mapping") } },
         { name: "Reaction: Correct Reacting Centers", action: function() { if (window.activeSketch && window.beginJob()) window.activeSketch.requestSerialize("correct_reacting_centers") } },
+        { name: "Reaction: Check Balance", action: function() { window.checkReactionBalance() } },
+        { name: "Reaction: Stoichiometry Table", action: function() { window.stoichiometryPanelVisible = !window.stoichiometryPanelVisible } },
         
         { name: "Edit: Copy SMILES", scopeable: true, action: function() { if (window.activeSketch) window.activeSketch.requestSerialize("smiles") } },
         { name: "Edit: Copy Canonical SMILES", scopeable: true, action: function() { if (window.activeSketch) window.activeSketch.requestSerialize("canonical_smiles") } },

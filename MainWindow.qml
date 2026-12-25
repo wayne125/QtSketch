@@ -372,9 +372,23 @@ ApplicationWindow {
     }
 
     function checkReactionBalance() {
-        messageDialogsGroup.workerErrorDialog.errorText = "Check Balance will be wired in Phase 3."
-        messageDialogsGroup.workerErrorDialog.severe = false
-        messageDialogsGroup.workerErrorDialog.open()
+        const raw = activeSketch ? activeSketch.analyzeReactionJson() : ""
+        let res = null
+        try {
+            res = raw ? JSON.parse(raw) : null
+        } catch (e) {
+            res = null
+        }
+        if (!res || !res.valid) {
+            messageDialogsGroup.workerErrorDialog.errorText =
+                "Check Balance: " + (res && res.error ? res.error : "Could not analyze reaction.")
+            messageDialogsGroup.workerErrorDialog.severe = false
+            messageDialogsGroup.workerErrorDialog.open()
+            return
+        }
+        messageDialogsGroup.noticeDialog.title = "Reaction Balance"
+        messageDialogsGroup.noticeDialog.text = (res.balanced ? "\u2713 " : "\u26A0 ") + res.summary + "\n\n" + res.detail
+        messageDialogsGroup.noticeDialog.open()
     }
 
     // What to do once a save started from the unsaved-changes prompt lands:
@@ -695,6 +709,7 @@ ApplicationWindow {
     // and a batch tool may use only some of its records; this says what was left out.
     function showNote(what, note) {
         if (!note) return
+        messageDialogsGroup.noticeDialog.title = "Note"
         messageDialogsGroup.noticeDialog.text = what + ": " + note
         messageDialogsGroup.noticeDialog.open()
     }
@@ -2658,6 +2673,43 @@ ApplicationWindow {
                     onClicked: uiSettings.panelState = "docked"
                 }
             }
+        }
+
+        // Resizable splitter + bottom-docked editable Reaction Stoichiometry panel
+        Rectangle {
+            visible: window.stoichiometryPanelVisible
+            Layout.fillWidth: true
+            Layout.preferredHeight: 5
+            color: stoichSplitterMouse.containsMouse || stoichSplitterMouse.pressed ? Theme.accent : Theme.outline
+
+            MouseArea {
+                id: stoichSplitterMouse
+                anchors.fill: parent
+                hoverEnabled: true
+                cursorShape: Qt.SizeVerCursor
+                property real startGlobalY: 0
+                property real startHeight: 230
+                onPressed: function(mouse) {
+                    startGlobalY = mapToItem(null, 0, mouse.y).y
+                    startHeight = window.stoichiometryPanelHeight
+                }
+                onPositionChanged: function(mouse) {
+                    if (!pressed) return
+                    const curY = mapToItem(null, 0, mouse.y).y
+                    const delta = startGlobalY - curY
+                    window.stoichiometryPanelHeight = Math.max(160, Math.min(window.height * 0.55, startHeight + delta))
+                }
+            }
+        }
+
+        StoichiometryPanel {
+            id: stoichiometryPanel
+            visible: window.stoichiometryPanelVisible
+            Layout.fillWidth: true
+            Layout.preferredHeight: window.stoichiometryPanelVisible ? window.stoichiometryPanelHeight : 0
+            sketch: window.activeSketch
+            win: window
+            onCloseRequested: window.stoichiometryPanelVisible = false
         }
 
         // Resizable splitter + per-document Mass Spectrometry docked viewer

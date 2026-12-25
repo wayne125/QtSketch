@@ -1643,3 +1643,7 @@ void V8Process::syncPageSettingsDirect(const QJsonObject& settings) {
     m_docState->setPageSettingsDirect(ps);
 }
 
+QString V8Process::analyzeReactionJson() const {
+    return m_docState ? m_docState->analyzeReactionJson() : QStringLiteral("{\"valid\":false,\"error\":\"No active document.\"}");
+}
+

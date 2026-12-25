@@ -29,6 +29,7 @@ Item {
     property alias imageFileDialog: imageFileDialog
     property alias msOpenDialog: msOpenDialog
     property alias msExportDialog: msExportDialog
+    property alias stoichiometryCsvSaveDialog: stoichiometryCsvSaveDialog
 
     FileDialog {
         id: openDialog
@@ -245,6 +246,28 @@ Item {
             win.msPanelVisible = true
             if (win.activeSketch && win.activeSketch.ms) {
                 win.activeSketch.ms.exportMzmlToUrl(selectedFile, true, true, true)
+            }
+        }
+    }
+
+    FileDialog {
+        id: stoichiometryCsvSaveDialog
+        title: "Export Reaction Stoichiometry (CSV)"
+        fileMode: FileDialog.SaveFile
+        defaultSuffix: "csv"
+        nameFilters: ["CSV (*.csv)", "All files (*)"]
+        property string pendingCsvText: ""
+        onAccepted: {
+            let targetUrl = stoichiometryCsvSaveDialog.selectedFile
+            const typed = targetUrl.toString()
+            if (!/\.csv$/i.test(typed)) {
+                targetUrl = Qt.url(typed + ".csv")
+            }
+            if (!win.fileIO.write(targetUrl, pendingCsvText)) {
+                win.messageDialogsGroup.workerErrorDialog.errorText =
+                    "Export CSV failed: could not write " + targetUrl + "."
+                win.messageDialogsGroup.workerErrorDialog.severe = false
+                win.messageDialogsGroup.workerErrorDialog.open()
             }
         }
     }

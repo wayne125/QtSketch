@@ -8,10 +8,13 @@
 #include "app/molecule/DocumentState.h"
 #include "app/molecule/RenderPrimitives.h"
 #include "app/molecule/ProjectFile.h"
+#include "app/molecule/ReactionAnalysis.h"
 #include "app/molecule/TemplateLibrary.h"
 #include "indigo.h"
 #include <QFile>
 #include <QDir>
+#include <QJsonDocument>
+#include <QJsonArray>
 #include <QJsonObject>
 
 static int g_pass = 0, g_fail = 0;
@@ -6693,6 +6696,122 @@ static void test_phase2StereoInversionAndGroups() {
     }
 }
 
+static void addLaidOutAt(EditableMolecule& mol, const char* smiles, double cx, double cy) {
+    unsigned long long sid = indigoAllocSessionId();
+    indigoSetSessionId(sid);
+    int m = indigoLoadMoleculeFromString(smiles);
+    QString mf;
+    if (m >= 0) {
+        indigoLayout(m);
+        const char* s = indigoMolfile(m);
+        if (s) mf = QString::fromUtf8(s);
+        indigoFree(m);
+    }
+    indigoReleaseSessionId(sid);
+    mol.insertStructure(mf, [cx, cy](double x, double y) {
+        return QPointF(x + cx, y + cy);
+    });
+}
+
+static void test_phase3ReactionBalance() {
+    std::printf("--- Test: Phase 3 Reaction Balance & Stoichiometry Analysis ---\n");
+
+    // 1. Balanced Aspirin synthesis: Salicylic acid + Acetic anhydride -> Aspirin + Acetic acid
+    {
+        DocumentState doc;
+        addLaidOutAt(doc.molecule(), "OC(=O)c1ccccc1O", -10.0, 0.0);
+        addLaidOutAt(doc.molecule(), "CC(=O)OC(=O)C", -4.5, 0.0);
+        doc.molecule().addRxnArrow(-1.0, 0.0, 2.0, 0.0);
+        addLaidOutAt(doc.molecule(), "CC(=O)Oc1ccccc1C(=O)O", 6.0, 0.0);
+        addLaidOutAt(doc.molecule(), "CC(=O)O", 11.5, 0.0);
+
+        const QJsonObject obj = QJsonDocument::fromJson(doc.analyzeReactionJson().toUtf8()).object();
+        CHECK(obj.value("valid").toBool(), "phase3: balanced aspirin reaction is valid");
+        CHECK(obj.value("balanced").toBool(), "phase3: balanced aspirin reaction reports balanced");
+        CHECK(obj.value("reactantCount").toInt() == 2, "phase3: 2 reactants");
+        CHECK(obj.value("productCount").toInt() == 2, "phase3: 2 products");
+        CHECK(obj.value("reactantFormula").toString() == QStringLiteral("C11H12O6"),
+              "phase3: reactant formula is C11H12O6");
+        CHECK(obj.value("productFormula").toString() == QStringLiteral("C11H12O6"),
+              "phase3: product formula is C11H12O6");
+        CHECK(obj.value("chargeDelta").toInt() == 0, "phase3: chargeDelta is 0");
+        CHECK(obj.value("summary").toString().contains(QStringLiteral("Balanced (C11H12O6")),
+              "phase3: summary mentions Balanced (C11H12O6");
+    }
+
+    // 2. Unbalanced esterification missing H2O
+    {
+        DocumentState doc;
+        addLaidOutAt(doc.molecule(), "OC(=O)c1ccccc1O", -10.0, 0.0);
+        addLaidOutAt(doc.molecule(), "CC(=O)O", -4.5, 0.0);
+        doc.molecule().addRxnArrow(-1.0, 0.0, 2.0, 0.0);
+        addLaidOutAt(doc.molecule(), "CC(=O)Oc1ccccc1C(=O)O", 6.0, 0.0);
+
+        const ReactionAnalysisResult r = ReactionAnalysis::analyze(doc.molecule(), 1.5);
+        CHECK(r.valid && !r.balanced, "phase3: missing H2O reaction is valid and unbalanced");
+        CHECK(r.missingOnProductSide == QStringLiteral("H2O"),
+              "phase3: missingOnProductSide is H2O");
+        CHECK(r.summary.contains(QStringLiteral("H2O")),
+              "phase3: summary reports missing H2O");
+    }
+
+    // 3. Charge mismatch ([NH4+] -> NH3)
+    {
+        DocumentState doc;
+        addLaidOutAt(doc.molecule(), "[NH4+]", -4.0, 0.0);
+        doc.molecule().addRxnArrow(-1.0, 0.0, 2.0, 0.0);
+        addLaidOutAt(doc.molecule(), "N", 5.0, 0.0);
+
+        const ReactionAnalysisResult r = ReactionAnalysis::analyze(doc.molecule(), 1.5);
+        CHECK(r.valid && !r.balanced, "phase3: charge mismatch is valid and unbalanced");
+        CHECK(r.reactantCharge == 1 && r.productCharge == 0 && r.chargeDelta == -1,
+              "phase3: charge delta is -1");
+        CHECK(r.missingOnProductSide == QStringLiteral("H"),
+              "phase3: missing proton H on product side");
+    }
+
+    // 4. Salt-merged reactant ([Na+] and [Cl-] close together merge into ClNa)
+    {
+        DocumentState doc;
+        const AtomId na = doc.molecule().addAtom(QStringLiteral("Na"), -5.0, 0.0);
+        doc.molecule().setAtomCharge(na, 1);
+        const AtomId cl = doc.molecule().addAtom(QStringLiteral("Cl"), -3.5, 0.0);
+        doc.molecule().setAtomCharge(cl, -1);
+        doc.molecule().addRxnArrow(-1.0, 0.0, 2.0, 0.0);
+        addLaidOutAt(doc.molecule(), "[Na+].[Cl-]", 5.5, 0.0);
+
+        const ReactionAnalysisResult r = ReactionAnalysis::analyze(doc.molecule(), 1.5);
+        CHECK(r.valid, "phase3: salt reaction is valid");
+        CHECK(r.reactantCount == 1, "phase3: Na+ and Cl- merge into 1 reactant");
+        CHECK(r.reactantCount == 1 && r.components.first().formula == QStringLiteral("ClNa")
+              && r.components.first().netCharge == 0,
+              "phase3: merged salt reactant is ClNa with netCharge 0");
+    }
+
+    // 5. Catalyst above arrow excluded from mass/charge balance
+    {
+        DocumentState doc;
+        addLaidOutAt(doc.molecule(), "OC(=O)c1ccccc1O", -10.0, 0.0);
+        addLaidOutAt(doc.molecule(), "CC(=O)OC(=O)C", -4.5, 0.0);
+        doc.molecule().addRxnArrow(-1.0, 0.0, 2.0, 0.0);
+        addLaidOutAt(doc.molecule(), "OS(=O)(=O)O", 0.5, 3.0);
+        addLaidOutAt(doc.molecule(), "CC(=O)Oc1ccccc1C(=O)O", 6.0, 0.0);
+        addLaidOutAt(doc.molecule(), "CC(=O)O", 11.5, 0.0);
+
+        const ReactionAnalysisResult r = ReactionAnalysis::analyze(doc.molecule(), 1.5);
+        CHECK(r.valid && r.catalystCount == 1, "phase3: H2SO4 above arrow classified as catalyst");
+        CHECK(r.balanced, "phase3: catalyst excluded from balance so reaction stays balanced");
+    }
+
+    // 6. No reaction arrow
+    {
+        DocumentState doc;
+        addLaidOutAt(doc.molecule(), "c1ccccc1", 0.0, 0.0);
+        const ReactionAnalysisResult r = ReactionAnalysis::analyze(doc.molecule(), 1.5);
+        CHECK(!r.valid && !r.error.isEmpty(), "phase3: single molecule without arrow rejected");
+    }
+}
+
 int main() {
     test_sweep7Regressions();
     test_biopolymerImportReachesDocumentAtoms();
@@ -6844,6 +6963,7 @@ int main() {
     test_coordinateJobOneUndoStep();
     test_coordinateJobSkippedForReactions();
     test_phase2StereoInversionAndGroups();
+    test_phase3ReactionBalance();
     std::printf("Summary: %d passed, %d failed.\n", g_pass, g_fail);
     return g_fail == 0 ? 0 : 1;
 }
