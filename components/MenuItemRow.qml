@@ -16,9 +16,11 @@ T.AbstractButton {
     implicitHeight: 28
     opacity: control.enabled ? 1.0 : Theme.disabledOpacity
 
+    focusPolicy: Qt.TabFocus
     Accessible.role: Accessible.MenuItem
-    Keys.onReturnPressed: clicked()
-    Keys.onSpacePressed: clicked()
+    Keys.onReturnPressed: if (control.enabled) clicked()
+    Keys.onEnterPressed: if (control.enabled) clicked()
+    Keys.onSpacePressed: if (control.enabled) clicked()
 
     onClicked: {
         triggered()

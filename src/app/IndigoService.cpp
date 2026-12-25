@@ -1102,42 +1102,156 @@ void reflectNeighborsAcrossBond(int mol, int bondIdx) {
         if (v >= 0) indigoFree(v);
         return;
     }
+    const int uIdx = indigoIndex(u);
     const int vIdx = indigoIndex(v);
+    // indigoXYZ returns a pointer to a thread-local static buffer, so copy u's coords before calling indigoXYZ(v).
     float* pu = indigoXYZ(u);
-    const double ux = pu ? pu[0] : 0.0;
-    const double uy = pu ? pu[1] : 0.0;
-    float* pv = indigoXYZ(v);
-    const double vx = pv ? pv[0] : 0.0;
-    const double vy = pv ? pv[1] : 0.0;
-    indigoFree(v);
-    const double dx = vx - ux;
-    const double dy = vy - uy;
-    const double lenSq = dx * dx + dy * dy;
-    if (lenSq < 1e-8) {
+    if (!pu) {
+        indigoFree(v);
         indigoFree(u);
         return;
     }
-
-    int iter = indigoIterateNeighbors(u);
-    if (iter >= 0) {
-        int nei;
-        while ((nei = indigoNext(iter)) > 0) {
-            if (indigoIndex(nei) != vIdx) {
-                float* pn = indigoXYZ(nei);
-                if (pn) {
-                    const double nx = pn[0] - ux;
-                    const double ny = pn[1] - uy;
-                    const double proj = (nx * dx + ny * dy) / lenSq;
-                    const double rx = ux + 2.0 * proj * dx - nx;
-                    const double ry = uy + 2.0 * proj * dy - ny;
-                    indigoSetXYZ(nei, static_cast<float>(rx), static_cast<float>(ry), pn[2]);
-                }
-            }
-            indigoFree(nei);
-        }
-        indigoFree(iter);
+    const double ux = pu[0];
+    const double uy = pu[1];
+    float* pv = indigoXYZ(v);
+    if (!pv) {
+        indigoFree(v);
+        indigoFree(u);
+        return;
     }
+    const double vx = pv[0];
+    const double vy = pv[1];
+    indigoFree(v);
     indigoFree(u);
+
+    const double dx = vx - ux;
+    const double dy = vy - uy;
+    const double lenSq = dx * dx + dy * dy;
+    if (lenSq < 1e-8) return;
+
+    auto countOtherDoubleBonds = [&](int atomIdx) -> int {
+        int count = 0;
+        int atom = indigoGetAtom(mol, atomIdx);
+        if (atom < 0) return 0;
+        int iter = indigoIterateNeighbors(atom);
+        if (iter >= 0) {
+            int nei;
+            while ((nei = indigoNext(iter)) > 0) {
+                int nb = indigoBond(nei);
+                if (nb >= 0) {
+                    if (indigoIndex(nb) != bondIdx && indigoBondOrder(nb) == 2) ++count;
+                    indigoFree(nb);
+                }
+                indigoFree(nei);
+            }
+            indigoFree(iter);
+        }
+        indigoFree(atom);
+        return count;
+    };
+
+    const bool useV = countOtherDoubleBonds(vIdx) < countOtherDoubleBonds(uIdx);
+    const int pivotIdx = useV ? vIdx : uIdx;
+    const int otherIdx = useV ? uIdx : vIdx;
+
+    QList<int> pivotNeighbors;
+    {
+        int pivot = indigoGetAtom(mol, pivotIdx);
+        if (pivot < 0) return;
+        int iter = indigoIterateNeighbors(pivot);
+        if (iter >= 0) {
+            int nei;
+            while ((nei = indigoNext(iter)) > 0) {
+                const int ni = indigoIndex(nei);
+                if (ni != otherIdx) pivotNeighbors.append(ni);
+                indigoFree(nei);
+            }
+            indigoFree(iter);
+        }
+        indigoFree(pivot);
+    }
+
+    QSet<int> atomsToReflect;
+    for (int startIdx : pivotNeighbors) {
+        QSet<int> comp;
+        QQueue<int> queue;
+        bool reachedOther = false;
+        comp.insert(startIdx);
+        queue.enqueue(startIdx);
+        while (!queue.isEmpty()) {
+            const int cur = queue.dequeue();
+            if (cur == otherIdx) {
+                reachedOther = true;
+                break;
+            }
+            int atom = indigoGetAtom(mol, cur);
+            if (atom < 0) continue;
+            int iter = indigoIterateNeighbors(atom);
+            if (iter >= 0) {
+                int nei;
+                while ((nei = indigoNext(iter)) > 0) {
+                    const int ni = indigoIndex(nei);
+                    if (ni != pivotIdx && !comp.contains(ni)) {
+                        comp.insert(ni);
+                        queue.enqueue(ni);
+                    }
+                    indigoFree(nei);
+                }
+                indigoFree(iter);
+            }
+            indigoFree(atom);
+        }
+        if (reachedOther) {
+            // Ring neighbor: reflect only the immediate atom adjacent to the C=C pivot.
+            atomsToReflect.insert(startIdx);
+        } else {
+            // Exocyclic substituent tree: reflect the whole subtree to avoid stretching bonds.
+            atomsToReflect.unite(comp);
+        }
+    }
+
+    for (int ai : atomsToReflect) {
+        int atom = indigoGetAtom(mol, ai);
+        if (atom < 0) continue;
+        float* pn = indigoXYZ(atom);
+        if (pn) {
+            const double nx = pn[0] - ux;
+            const double ny = pn[1] - uy;
+            const double proj = (nx * dx + ny * dy) / lenSq;
+            const double rx = ux + 2.0 * proj * dx - nx;
+            const double ry = uy + 2.0 * proj * dy - ny;
+            indigoSetXYZ(atom, static_cast<float>(rx), static_cast<float>(ry), pn[2]);
+        }
+        indigoFree(atom);
+    }
+}
+
+// Verifies every (bondIdx, expectedStereo) requirement against a freshly reloaded molfile
+// so Indigo's perceived cis/trans state matches the requested coordinates. If a macrocyclic
+// layout collapsed a bond (e.g. trans -> cis), reflects its neighbors and immediately reloads
+// before checking subsequent bonds so multi-bond macrocycles never inspect stale state.
+int enforceCisTransAndReload(int mol, const QList<QPair<int, int>>& requiredBonds, QString& mfOut) {
+    const char* mfRaw = indigoMolfile(mol);
+    mfOut = mfRaw ? QString::fromUtf8(mfRaw) : QString();
+    int rel = !mfOut.isEmpty() ? loadMoleculeTolerant(mfOut.toUtf8().constData()) : -1;
+    if (rel < 0 || requiredBonds.isEmpty()) return rel;
+
+    for (const auto& req : requiredBonds) {
+        int b = indigoGetBond(rel, req.first);
+        if (b < 0) continue;
+        const int gotSt = indigoBondStereo(b);
+        indigoFree(b);
+        if ((gotSt == INDIGO_CIS || gotSt == INDIGO_TRANS) && gotSt != req.second) {
+            reflectNeighborsAcrossBond(mol, req.first);
+            indigoMarkStereobonds(mol);
+            indigoFree(rel);
+            const char* mf2 = indigoMolfile(mol);
+            mfOut = mf2 ? QString::fromUtf8(mf2) : QString();
+            rel = !mfOut.isEmpty() ? loadMoleculeTolerant(mfOut.toUtf8().constData()) : -1;
+            if (rel < 0) return -1;
+        }
+    }
+    return rel;
 }
 
 QString formatCipBadge(int mol) {
@@ -1264,6 +1378,7 @@ StereoisomerEnumResult runStereoisomerEnumeration(const QString& molfile) {
         }
 
         QHash<int, int> fixedBonds;
+        QList<QPair<int, int>> fixedBondList;
         const int numBonds = indigoCountBonds(src);
         for (int bi = 0; bi < numBonds; ++bi) {
             int b = indigoGetBond(src, bi);
@@ -1272,19 +1387,44 @@ StereoisomerEnumResult runStereoisomerEnumeration(const QString& molfile) {
                 const int st = indigoBondStereo(b);
                 if (st == INDIGO_CIS || st == INDIGO_TRANS) {
                     fixedBonds.insert(bi, st);
+                    fixedBondList.append({bi, st});
                 }
             }
             indigoFree(b);
         }
 
         // Build a laid-out seed with perceived cis/trans on double bonds, while preserving
-        // any pre-specified E/Z configuration from src.
+        // any pre-specified E/Z configuration from src and clearing wavy (INDIGO_EITHER) centers.
         int tmp = indigoClone(src);
         if (tmp < 0) {
             indigoFree(src);
             out.error = QString::fromUtf8(indigoGetLastError());
             indigoReleaseSessionId(sid);
             return out;
+        }
+        {
+            const int aIt = indigoIterateAtoms(tmp);
+            if (aIt >= 0) {
+                int a;
+                while ((a = indigoNext(aIt)) > 0) {
+                    if (indigoStereocenterType(a) == INDIGO_EITHER) {
+                        indigoResetStereo(a);
+                    }
+                    indigoFree(a);
+                }
+                indigoFree(aIt);
+            }
+            const int bIt = indigoIterateBonds(tmp);
+            if (bIt >= 0) {
+                int b;
+                while ((b = indigoNext(bIt)) > 0) {
+                    if (indigoBondOrder(b) == 1 && indigoBondStereo(b) == INDIGO_EITHER) {
+                        indigoResetStereo(b);
+                    }
+                    indigoFree(b);
+                }
+                indigoFree(bIt);
+            }
         }
         indigoClearCisTrans(tmp);
         indigoLayout(tmp);
@@ -1300,11 +1440,11 @@ StereoisomerEnumResult runStereoisomerEnumeration(const QString& molfile) {
         }
         indigoResetSymmetricCisTrans(seed);
         bool fixedFlipped = false;
-        for (auto it = fixedBonds.constBegin(); it != fixedBonds.constEnd(); ++it) {
-            int b = indigoGetBond(seed, it.key());
+        for (const auto& fb : fixedBondList) {
+            int b = indigoGetBond(seed, fb.first);
             if (b >= 0) {
                 const int curSt = indigoBondStereo(b);
-                if ((curSt == INDIGO_CIS || curSt == INDIGO_TRANS) && curSt != it.value()) {
+                if ((curSt == INDIGO_CIS || curSt == INDIGO_TRANS) && curSt != fb.second) {
                     indigoInvertStereo(b);
                     fixedFlipped = true;
                 }
@@ -1314,6 +1454,14 @@ StereoisomerEnumResult runStereoisomerEnumeration(const QString& molfile) {
         if (fixedFlipped) {
             indigoLayout(seed);
             indigoMarkStereobonds(seed);
+        }
+        if (!fixedBondList.isEmpty()) {
+            QString fixedSeedMf;
+            const int repairedSeed = enforceCisTransAndReload(seed, fixedBondList, fixedSeedMf);
+            if (repairedSeed >= 0) {
+                indigoFree(seed);
+                seed = repairedSeed;
+            }
         }
 
         // 2-pass symmetry filter on rawCandAtoms to drop constitutionally symmetric achiral centers
@@ -1373,22 +1521,33 @@ StereoisomerEnumResult runStereoisomerEnumeration(const QString& molfile) {
 
         if (totalSites == 0) {
             out.note = QStringLiteral("No unassigned stereogenic centers or E/Z double bonds found.");
-            int clean = indigoClone(src);
+            int clean = indigoClone(seed);
             if (clean >= 0) {
-                const char* mf = indigoMolfile(clean);
-                QString mfStr = mf ? QString::fromUtf8(mf) : QString();
-                int arom = indigoClone(clean);
-                QString canon;
-                if (arom >= 0) {
-                    indigoAromatize(arom);
-                    const char* cs = indigoCanonicalSmiles(arom);
-                    if (cs) canon = QString::fromUtf8(cs);
-                    indigoFree(arom);
+                indigoMarkStereobonds(clean);
+                const double laidBL = tautomerMedianBondLength(clean);
+                if (laidBL > 1e-3 && targetBL > 1e-3) {
+                    rescaleMoleculeAroundOrigin(clean, targetBL / laidBL);
                 }
-                const QString badge = formatCipBadge(clean);
+                const QPointF newCenter = indigoCentroid(clean, false);
+                indigoShiftAll(clean, false, oldCenter.x() - newCenter.x(), oldCenter.y() - newCenter.y());
+
+                QString mfStr;
+                int cr = enforceCisTransAndReload(clean, fixedBondList, mfStr);
                 indigoFree(clean);
-                if (!mfStr.isEmpty()) {
-                    out.entries.append({mfStr, canon, badge});
+                if (cr >= 0) {
+                    int arom = indigoClone(cr);
+                    QString canon;
+                    if (arom >= 0) {
+                        indigoAromatize(arom);
+                        const char* cs = indigoCanonicalSmiles(arom);
+                        if (cs) canon = QString::fromUtf8(cs);
+                        indigoFree(arom);
+                    }
+                    const QString badge = formatCipBadge(cr);
+                    indigoFree(cr);
+                    if (!mfStr.isEmpty()) {
+                        out.entries.append({mfStr, canon, badge});
+                    }
                 }
             }
         } else {
@@ -1420,7 +1579,7 @@ StereoisomerEnumResult runStereoisomerEnumeration(const QString& molfile) {
                     ++bit;
                 }
 
-                QList<QPair<int, int>> desiredMacroBonds;
+                QList<QPair<int, int>> requiredBonds = fixedBondList;
                 bool anyBondInverted = false;
                 for (const StereoBondSite& site : candBonds) {
                     if (bit >= effK) break;
@@ -1435,7 +1594,7 @@ StereoisomerEnumResult runStereoisomerEnumeration(const QString& molfile) {
                         anyBondInverted = true;
                     }
                     if (site.ringSize >= 8) {
-                        desiredMacroBonds.append({site.bondIdx, desiredSt});
+                        requiredBonds.append({site.bondIdx, desiredSt});
                     }
                     ++bit;
                 }
@@ -1451,33 +1610,11 @@ StereoisomerEnumResult runStereoisomerEnumeration(const QString& molfile) {
                 const QPointF newCenter = indigoCentroid(cand, false);
                 indigoShiftAll(cand, false, oldCenter.x() - newCenter.x(), oldCenter.y() - newCenter.y());
 
-                const char* mfRaw = indigoMolfile(cand);
-                QString mfStr = mfRaw ? QString::fromUtf8(mfRaw) : QString();
-                int cr = !mfStr.isEmpty() ? loadMoleculeTolerant(mfStr.toUtf8().constData()) : -1;
-
                 // indigoLayout draws macrocycles (size >= 8) as convex polygons, which can collapse
-                // a requested trans double bond back to cis. Reflect neighbors across the C=C axis if needed.
-                if (cr >= 0 && !desiredMacroBonds.isEmpty()) {
-                    bool reflected = false;
-                    for (const auto& mb : desiredMacroBonds) {
-                        int b = indigoGetBond(cr, mb.first);
-                        if (b >= 0) {
-                            const int gotSt = indigoBondStereo(b);
-                            indigoFree(b);
-                            if (gotSt != mb.second) {
-                                reflectNeighborsAcrossBond(cand, mb.first);
-                                reflected = true;
-                            }
-                        }
-                    }
-                    if (reflected) {
-                        indigoMarkStereobonds(cand);
-                        indigoFree(cr);
-                        const char* mf2 = indigoMolfile(cand);
-                        mfStr = mf2 ? QString::fromUtf8(mf2) : QString();
-                        cr = !mfStr.isEmpty() ? loadMoleculeTolerant(mfStr.toUtf8().constData()) : -1;
-                    }
-                }
+                // a requested or preassigned trans double bond back to cis. Reflect neighbors across
+                // the C=C axis and reload after each fix so both fixed and enumerated bonds survive.
+                QString mfStr;
+                int cr = enforceCisTransAndReload(cand, requiredBonds, mfStr);
                 indigoFree(cand);
                 if (cr < 0) continue;
 
@@ -1604,9 +1741,13 @@ QString layoutSmilesToMolfile(const QString &smiles, const QString &title, QStri
 } // namespace
 
 void IndigoService::resolveNameToStructure(const QString &name, bool allowOnlinePubChem) {
-    const QString trimmed = name.trimmed();
+    const QString trimmed = NameToStructure::cleanChemicalName(name);
     if (trimmed.isEmpty()) {
         emit nameToStructureFinished(QString(), QString(), QStringLiteral("Enter a chemical name to resolve."));
+        return;
+    }
+    if (trimmed.size() > 1024) {
+        emit nameToStructureFinished(QString(), QString(), QStringLiteral("Chemical name is too long (maximum 1024 characters)."));
         return;
     }
 
@@ -1676,8 +1817,21 @@ void IndigoService::resolveNameToStructure(const QString &name, bool allowOnline
             req.setTransferTimeout(6000);
             req.setHeader(QNetworkRequest::UserAgentHeader, QStringLiteral("QtSketch/1.0"));
             QNetworkReply *reply = s->m_nam->get(req);
+            static constexpr qint64 kMaxPubChemBytes = 1024 * 1024;
+            QTimer *wallTimer = new QTimer(reply);
+            wallTimer->setSingleShot(true);
+            QObject::connect(wallTimer, &QTimer::timeout, reply, [reply]() {
+                reply->abort();
+            });
+            wallTimer->start(8000);
+            QObject::connect(reply, &QNetworkReply::downloadProgress, reply, [reply](qint64 received, qint64 total) {
+                if (received > kMaxPubChemBytes || total > kMaxPubChemBytes) {
+                    reply->abort();
+                }
+            });
             QPointer<IndigoService> guard(s);
-            QObject::connect(reply, &QNetworkReply::finished, s, [guard, reply, trimmed]() {
+            QObject::connect(reply, &QNetworkReply::finished, s, [guard, reply, wallTimer, trimmed]() {
+                wallTimer->stop();
                 reply->deleteLater();
                 if (!guard) return;
                 const int httpStatus = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
@@ -1693,6 +1847,21 @@ void IndigoService::resolveNameToStructure(const QString &name, bool allowOnline
                                            "Check your internet connection or use Load from SMILES.")
                                 .arg(trimmed, reply->errorString()));
                     }
+                    return;
+                }
+                const QString replyHost = reply->url().host();
+                if (httpStatus != 200 || replyHost.compare(QLatin1String("pubchem.ncbi.nlm.nih.gov"), Qt::CaseInsensitive) != 0) {
+                    emit guard->nameToStructureFinished(
+                        QString(), QString(),
+                        QStringLiteral("Unexpected response from PubChem (HTTP %1) while resolving \"%2\".")
+                            .arg(httpStatus)
+                            .arg(trimmed));
+                    return;
+                }
+                if (reply->bytesAvailable() > kMaxPubChemBytes) {
+                    emit guard->nameToStructureFinished(
+                        QString(), QString(),
+                        QStringLiteral("PubChem response exceeded size limit while resolving \"%1\".").arg(trimmed));
                     return;
                 }
                 const QString pubSmiles = NameToStructure::extractSmilesFromPubChemJson(reply->readAll());

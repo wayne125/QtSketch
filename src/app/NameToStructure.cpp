@@ -335,7 +335,7 @@ const OfflineTables& tables() {
 
 } // namespace
 
-QString NameToStructure::normalizeKey(const QString& rawName) {
+QString NameToStructure::cleanChemicalName(const QString& rawName) {
     QString s = rawName.trimmed();
     if (s.size() >= 2 &&
         ((s.front() == QLatin1Char('"') && s.back() == QLatin1Char('"')) ||
@@ -350,7 +350,11 @@ QString NameToStructure::normalizeKey(const QString& rawName) {
     }
     static const QRegularExpression multiSpace(QStringLiteral("\\s+"));
     s.replace(multiSpace, QStringLiteral(" "));
-    return s.toLower();
+    return s;
+}
+
+QString NameToStructure::normalizeKey(const QString& rawName) {
+    return cleanChemicalName(rawName).toLower();
 }
 
 QString NameToStructure::lookupOfflineSmiles(const QString& rawName) {
@@ -377,11 +381,20 @@ QList<QPair<QString, QString>> NameToStructure::allDictionaryEntries() {
 }
 
 QUrl NameToStructure::buildPubChemUrl(const QString& rawName) {
-    const QString encoded = QString::fromLatin1(QUrl::toPercentEncoding(rawName.trimmed()));
+    const QString cleaned = cleanChemicalName(rawName);
+    const QString encoded = QString::fromLatin1(QUrl::toPercentEncoding(cleaned));
+    if (cleaned.contains(QLatin1Char('/')) || cleaned.contains(QLatin1Char('\\'))) {
+        return QUrl(QStringLiteral(
+                        "https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/name/property/"
+                        "IsomericSMILES,CanonicalSMILES,ConnectivitySMILES/JSON?name=%1")
+                        .arg(encoded),
+                    QUrl::StrictMode);
+    }
     return QUrl(QStringLiteral(
                     "https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/name/%1/property/"
                     "IsomericSMILES,CanonicalSMILES,ConnectivitySMILES/JSON")
-                    .arg(encoded));
+                    .arg(encoded),
+                QUrl::StrictMode);
 }
 
 QString NameToStructure::extractSmilesFromPubChemJson(const QByteArray& jsonBytes) {

@@ -9,6 +9,10 @@
 #include <QUrl>
 
 namespace NameToStructure {
+    // Trims whitespace, strips matching outer quotes, replaces Unicode dashes with ASCII '-',
+    // and collapses internal whitespace while preserving letter case.
+    QString cleanChemicalName(const QString& rawName);
+
     // Normalizes whitespace, case, quotes, and Unicode dashes for dictionary lookup.
     QString normalizeKey(const QString& rawName);
 

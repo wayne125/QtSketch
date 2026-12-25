@@ -18,13 +18,75 @@ Rectangle {
     property var calcResult: ({ limitingKey: "", baseMmol: 10.0, rows: [] })
     readonly property var calcRows: calcResult && calcResult.rows ? calcResult.rows : []
 
-    property double _lastChemRev: -1
-    property int _lastArrowCount: -1
+    property var _statesByDocId: ({})
+    property int _activeDocId: -1
+    readonly property int currentDocId: (typeof DocumentManager !== "undefined" && DocumentManager) ? DocumentManager.activeDocId : -1
+    property int _lastEditRev: -1
+    property Item _activeEditor: null
+
+    ListModel {
+        id: rowsModel
+    }
+
+    function commitActiveEditor() {
+        const ed = root._activeEditor
+        if (ed && typeof ed.commit === "function") {
+            ed.commit()
+        }
+    }
+
+    function syncRowsModel(rows) {
+        const list = rows || []
+        const makeItem = function(r) {
+            return {
+                key: String(r.key || ""),
+                index: r.index !== undefined ? r.index : 0,
+                role: String(r.role || "Reactant"),
+                name: String(r.name || ""),
+                formula: String(r.formula || ""),
+                mw: Number(r.mw || 0),
+                isLimiting: !!r.isLimiting,
+                equiv: Number(r.equiv || 0),
+                mmol: Number(r.mmol || 0),
+                massMg: Number(r.massMg || 0),
+                spec: String(r.spec || ""),
+                specInvalid: !!r.specInvalid,
+                hasVol: r.volMl !== null && r.volMl !== undefined,
+                volMl: (r.volMl !== null && r.volMl !== undefined) ? Number(r.volMl) : 0,
+                actualMg: String(r.actualMg || ""),
+                hasYield: r.yieldPct !== null && r.yieldPct !== undefined,
+                yieldPct: (r.yieldPct !== null && r.yieldPct !== undefined) ? Number(r.yieldPct) : 0
+            }
+        }
+        if (rowsModel.count === list.length) {
+            for (let i = 0; i < list.length; ++i) {
+                rowsModel.set(i, makeItem(list[i]))
+            }
+        } else {
+            rowsModel.clear()
+            for (let i = 0; i < list.length; ++i) {
+                rowsModel.append(makeItem(list[i]))
+            }
+        }
+    }
+
+    function _syncDocState() {
+        const nextId = root.currentDocId
+        if (nextId === root._activeDocId) return
+        root.commitActiveEditor()
+        root._activeDocId = nextId
+        root.userState = (nextId >= 0 && root._statesByDocId[nextId])
+            ? root._statesByDocId[nextId]
+            : Stoichiometry.createDefaultState()
+        root._lastEditRev = -1
+        if (root.visible) root.refreshAnalysis()
+    }
 
     function refreshAnalysis() {
         if (!root.sketch) {
             root.analysis = { valid: false, error: "No active document.", balanced: false, summary: "", detail: "", components: [], bbox: null }
             root.calcResult = { limitingKey: "", baseMmol: 10.0, rows: [] }
+            root.syncRowsModel([])
             return
         }
         const raw = root.sketch.analyzeReactionJson()
@@ -37,28 +99,53 @@ Rectangle {
         if (!parsed) {
             root.analysis = { valid: false, error: "Could not analyze reaction.", balanced: false, summary: "", detail: "", components: [], bbox: null }
             root.calcResult = { limitingKey: "", baseMmol: 10.0, rows: [] }
+            root.syncRowsModel([])
             return
         }
         root.analysis = parsed
-        root.calcResult = parsed.valid && parsed.components
-            ? Stoichiometry.recalculate(parsed.components, root.userState)
-            : { limitingKey: "", baseMmol: 10.0, rows: [] }
-        root._lastChemRev = root.sketch.chemistryRevision()
-        const prims = root.sketch.primitives
-        root._lastArrowCount = (prims && prims.rxnArrows) ? prims.rxnArrows.length : 0
+        if (parsed.valid && parsed.components) {
+            const reconciled = Stoichiometry.reconcileState(parsed.components, root.userState)
+            root.userState = reconciled
+            if (root._activeDocId >= 0) {
+                const mapCopy = Object.assign({}, root._statesByDocId)
+                mapCopy[root._activeDocId] = reconciled
+                root._statesByDocId = mapCopy
+            }
+            root.calcResult = Stoichiometry.recalculate(parsed.components, reconciled)
+            root.syncRowsModel(root.calcResult.rows)
+        } else {
+            root.calcResult = { limitingKey: "", baseMmol: 10.0, rows: [] }
+            root.syncRowsModel([])
+        }
+        root._lastEditRev = root.sketch.editRevision()
     }
 
     function applyUserState(nextState) {
         root.userState = nextState
+        if (root._activeDocId >= 0) {
+            const mapCopy = Object.assign({}, root._statesByDocId)
+            mapCopy[root._activeDocId] = nextState
+            root._statesByDocId = mapCopy
+        }
         if (root.analysis && root.analysis.valid && root.analysis.components) {
             root.calcResult = Stoichiometry.recalculate(root.analysis.components, root.userState)
+            root.syncRowsModel(root.calcResult.rows)
         }
     }
 
     function placeTableOnCanvas() {
+        root.commitActiveEditor()
         if (!root.sketch || root.calcRows.length === 0) return
         const summary = root.analysis && root.analysis.summary ? root.analysis.summary : ""
         const text = Stoichiometry.toCanvasText(root.calcResult, summary)
+        const texts = (root.sketch.primitives && root.sketch.primitives.texts) ? root.sketch.primitives.texts : []
+        for (let i = 0; i < texts.length; ++i) {
+            const t = texts[i]
+            if (t && typeof t.content === "string" && t.content.indexOf("Reaction Stoichiometry") === 0) {
+                root.sketch.updateText(t.id, text, !!t.bold, !!t.italic)
+                return
+            }
+        }
         const bl = (root.win && root.win.activeCanvas && root.win.activeCanvas.bondLength > 0)
             ? root.win.activeCanvas.bondLength
             : Theme.baseBondLength
@@ -74,6 +161,7 @@ Rectangle {
     }
 
     function exportCsv() {
+        root.commitActiveEditor()
         if (!root.win || !root.win.fileDialogsGroup || root.calcRows.length === 0) return
         const summary = root.analysis && root.analysis.summary ? root.analysis.summary : ""
         const csvText = Stoichiometry.toCsv(root.calcResult, summary)
@@ -88,9 +176,13 @@ Rectangle {
         onTriggered: if (root.visible) root.refreshAnalysis()
     }
 
+    Component.onCompleted: root._syncDocState()
+
+    onCurrentDocIdChanged: root._syncDocState()
+
     onSketchChanged: {
-        root._lastChemRev = -1
-        root._lastArrowCount = -1
+        root._syncDocState()
+        root._lastEditRev = -1
         if (root.visible) root.refreshAnalysis()
     }
 
@@ -99,12 +191,30 @@ Rectangle {
     }
 
     Connections {
+        target: (typeof DocumentManager !== "undefined") ? DocumentManager : null
+        function onDocIdsChanged() {
+            const ids = DocumentManager.docIds || []
+            const keep = {}
+            for (let i = 0; i < ids.length; ++i) keep[String(ids[i])] = true
+            const cur = root._statesByDocId
+            const pruned = {}
+            let changed = false
+            const keys = Object.keys(cur)
+            for (let j = 0; j < keys.length; ++j) {
+                const k = keys[j]
+                if (keep[k]) pruned[k] = cur[k]
+                else changed = true
+            }
+            if (changed) root._statesByDocId = pruned
+        }
+    }
+
+    Connections {
         target: root.sketch
         function onStateUpdated(state, selection, isDirty, canUndo, canRedo, result) {
             if (!root.visible || !root.sketch) return
-            const chemRev = root.sketch.chemistryRevision()
-            const arrows = (state && state.rxnArrows) ? state.rxnArrows.length : 0
-            if (chemRev !== root._lastChemRev || arrows !== root._lastArrowCount) {
+            if (result === "selectionOnly" || result === "stereoUpdated" || result === "checkUpdated") return
+            if (root.sketch.editRevision() !== root._lastEditRev) {
                 refreshDebounce.restart()
             }
         }
@@ -174,7 +284,7 @@ Rectangle {
                     text: "Refresh"
                     implicitHeight: 26
                     font { family: Theme.fontFamily; pixelSize: Theme.fontSizeCaption }
-                    onClicked: root.refreshAnalysis()
+                    onClicked: { root.commitActiveEditor(); root.refreshAnalysis() }
                 }
 
                 Button {
@@ -230,9 +340,22 @@ Rectangle {
                 id: tableHScroll
                 anchors.fill: parent
                 clip: true
-                contentWidth: Math.max(width, tableColumn.implicitWidth)
+                contentWidth: tableColumn.width
                 contentHeight: height
+                interactive: false
                 boundsBehavior: Flickable.StopAtBounds
+                ScrollBar.horizontal: ScrollBar { policy: ScrollBar.AsNeeded }
+
+                WheelHandler {
+                    enabled: tableHScroll.contentWidth > tableHScroll.width
+                    acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
+                    onWheel: function(event) {
+                        if (Math.abs(event.angleDelta.x) > 0) {
+                            tableHScroll.contentX = Math.max(0, Math.min(tableHScroll.contentWidth - tableHScroll.width, tableHScroll.contentX - event.angleDelta.x))
+                            event.accepted = true
+                        }
+                    }
+                }
 
                 ColumnLayout {
                     id: tableColumn
@@ -280,13 +403,28 @@ Rectangle {
 
                         ListView {
                             id: stoichList
-                            model: root.calcRows
+                            model: rowsModel
                             boundsBehavior: Flickable.StopAtBounds
 
                             delegate: Rectangle {
                                 id: rowRect
-                                required property var modelData
                                 required property int index
+                                required property string key
+                                required property string role
+                                required property string name
+                                required property string formula
+                                required property real mw
+                                required property bool isLimiting
+                                required property real equiv
+                                required property real mmol
+                                required property real massMg
+                                required property string spec
+                                required property bool specInvalid
+                                required property bool hasVol
+                                required property real volMl
+                                required property string actualMg
+                                required property bool hasYield
+                                required property real yieldPct
                                 width: stoichList.width
                                 height: 34
                                 color: (index % 2 === 1) ? Theme.paneBackground : Theme.surface
@@ -310,15 +448,15 @@ Rectangle {
                                         Layout.fillWidth: true
                                         spacing: 6
                                         Text {
-                                            text: rowRect.modelData.name
+                                            text: rowRect.name
                                             textFormat: Text.PlainText
                                             elide: Text.ElideRight
                                             Layout.fillWidth: true
-                                            font { family: Theme.fontFamily; pixelSize: Theme.fontSizeCaption; bold: rowRect.modelData.isLimiting }
+                                            font { family: Theme.fontFamily; pixelSize: Theme.fontSizeCaption; bold: rowRect.isLimiting }
                                             color: Theme.textPrimary
                                         }
                                         Text {
-                                            text: rowRect.modelData.formula
+                                            text: rowRect.formula
                                             textFormat: Text.PlainText
                                             font { family: Theme.fontMono; pixelSize: Theme.fontSizeCaption }
                                             color: Theme.textSecondary
@@ -330,16 +468,16 @@ Rectangle {
                                         Layout.preferredWidth: 74
                                         implicitHeight: 20
                                         radius: 3
-                                        color: rowRect.modelData.role === "Product" ? "#E8F0FE"
-                                               : (rowRect.modelData.role === "Catalyst" ? "#FFF4CE" : Theme.background)
+                                        color: rowRect.role === "Product" ? "#E8F0FE"
+                                               : (rowRect.role === "Catalyst" ? "#FFF4CE" : Theme.background)
                                         border.color: Theme.outline
                                         border.width: 1
                                         Text {
                                             anchors.centerIn: parent
-                                            text: rowRect.modelData.role
+                                            text: rowRect.role
                                             textFormat: Text.PlainText
                                             font { family: Theme.fontFamily; pixelSize: Theme.fontSizeCaption }
-                                            color: rowRect.modelData.role === "Product" ? Theme.accent : Theme.textPrimary
+                                            color: rowRect.role === "Product" ? Theme.accent : Theme.textPrimary
                                         }
                                     }
 
@@ -347,7 +485,7 @@ Rectangle {
                                     Text {
                                         Layout.preferredWidth: 68
                                         horizontalAlignment: Text.AlignRight
-                                        text: rowRect.modelData.mw.toFixed(2)
+                                        text: rowRect.mw.toFixed(2)
                                         font { family: Theme.fontMono; pixelSize: Theme.fontSizeCaption }
                                         color: Theme.textPrimary
                                     }
@@ -357,12 +495,20 @@ Rectangle {
                                         Layout.preferredWidth: 38
                                         Layout.fillHeight: true
                                         RadioButton {
+                                            id: limRadio
                                             anchors.centerIn: parent
-                                            visible: rowRect.modelData.role === "Reactant"
-                                            checked: rowRect.modelData.isLimiting
+                                            visible: rowRect.role === "Reactant"
+                                            autoExclusive: false
                                             padding: 0
-                                            onClicked: root.applyUserState(Stoichiometry.setLimiting(root.analysis.components, root.userState, rowRect.modelData.key))
-                                            Accessible.name: "Set " + rowRect.modelData.name + " as limiting reagent"
+                                            Binding on checked {
+                                                value: rowRect.isLimiting
+                                                restoreMode: Binding.RestoreNone
+                                            }
+                                            onClicked: {
+                                                root.commitActiveEditor()
+                                                root.applyUserState(Stoichiometry.setLimiting(root.analysis.components, root.userState, rowRect.key))
+                                            }
+                                            Accessible.name: "Set " + rowRect.name + " as limiting reagent"
                                         }
                                     }
 
@@ -374,20 +520,29 @@ Rectangle {
                                         padding: 4
                                         horizontalAlignment: Text.AlignRight
                                         font { family: Theme.fontMono; pixelSize: Theme.fontSizeCaption }
-                                        readOnly: rowRect.modelData.isLimiting
-                                        enabled: rowRect.modelData.role !== "Product"
+                                        readOnly: rowRect.isLimiting
+                                        enabled: rowRect.role !== "Product"
                                         selectByMouse: true
-                                        Binding on text {
-                                            when: !equivField.activeFocus
-                                            value: rowRect.modelData.equiv.toFixed(2)
-                                            restoreMode: Binding.RestoreBinding
-                                        }
-                                        onEditingFinished: {
-                                            const v = Number(text)
+                                        function commit() {
+                                            if (readOnly) return
+                                            const v = Number(text.trim().replace(",", "."))
                                             if (v > 0 && isFinite(v)) {
-                                                root.applyUserState(Stoichiometry.setEquiv(root.analysis.components, root.userState, rowRect.modelData.key, v))
+                                                root.applyUserState(Stoichiometry.setEquiv(root.analysis.components, root.userState, rowRect.key, v))
+                                            } else {
+                                                text = rowRect.equiv.toFixed(2)
                                             }
                                         }
+                                        onActiveFocusChanged: {
+                                            if (activeFocus) root._activeEditor = equivField
+                                            else if (root._activeEditor === equivField) root._activeEditor = null
+                                        }
+                                        Component.onDestruction: if (root._activeEditor === equivField) root._activeEditor = null
+                                        Binding on text {
+                                            when: !equivField.activeFocus
+                                            value: rowRect.equiv.toFixed(2)
+                                            restoreMode: Binding.RestoreBinding
+                                        }
+                                        onEditingFinished: commit()
                                     }
 
                                     // mmol
@@ -398,20 +553,28 @@ Rectangle {
                                         padding: 4
                                         horizontalAlignment: Text.AlignRight
                                         font { family: Theme.fontMono; pixelSize: Theme.fontSizeCaption }
-                                        readOnly: rowRect.modelData.role === "Product"
+                                        readOnly: rowRect.role === "Product"
                                         selectByMouse: true
-                                        Binding on text {
-                                            when: !mmolField.activeFocus
-                                            value: rowRect.modelData.mmol.toFixed(2)
-                                            restoreMode: Binding.RestoreBinding
-                                        }
-                                        onEditingFinished: {
+                                        function commit() {
                                             if (readOnly) return
-                                            const v = Number(text)
+                                            const v = Number(text.trim().replace(",", "."))
                                             if (v > 0 && isFinite(v)) {
-                                                root.applyUserState(Stoichiometry.setMmol(root.analysis.components, root.userState, rowRect.modelData.key, v))
+                                                root.applyUserState(Stoichiometry.setMmol(root.analysis.components, root.userState, rowRect.key, v))
+                                            } else {
+                                                text = rowRect.mmol.toFixed(2)
                                             }
                                         }
+                                        onActiveFocusChanged: {
+                                            if (activeFocus) root._activeEditor = mmolField
+                                            else if (root._activeEditor === mmolField) root._activeEditor = null
+                                        }
+                                        Component.onDestruction: if (root._activeEditor === mmolField) root._activeEditor = null
+                                        Binding on text {
+                                            when: !mmolField.activeFocus
+                                            value: rowRect.mmol.toFixed(2)
+                                            restoreMode: Binding.RestoreBinding
+                                        }
+                                        onEditingFinished: commit()
                                     }
 
                                     // Mass / Theoretical Yield (mg)
@@ -422,20 +585,28 @@ Rectangle {
                                         padding: 4
                                         horizontalAlignment: Text.AlignRight
                                         font { family: Theme.fontMono; pixelSize: Theme.fontSizeCaption }
-                                        readOnly: rowRect.modelData.role === "Product"
+                                        readOnly: rowRect.role === "Product" || !(rowRect.mw > 0)
                                         selectByMouse: true
-                                        Binding on text {
-                                            when: !massField.activeFocus
-                                            value: rowRect.modelData.massMg.toFixed(1)
-                                            restoreMode: Binding.RestoreBinding
-                                        }
-                                        onEditingFinished: {
+                                        function commit() {
                                             if (readOnly) return
-                                            const v = Number(text)
+                                            const v = Number(text.trim().replace(",", "."))
                                             if (v > 0 && isFinite(v)) {
-                                                root.applyUserState(Stoichiometry.setMassMg(root.analysis.components, root.userState, rowRect.modelData.key, rowRect.modelData.mw, v))
+                                                root.applyUserState(Stoichiometry.setMassMg(root.analysis.components, root.userState, rowRect.key, rowRect.mw, v))
+                                            } else {
+                                                text = rowRect.massMg.toFixed(1)
                                             }
                                         }
+                                        onActiveFocusChanged: {
+                                            if (activeFocus) root._activeEditor = massField
+                                            else if (root._activeEditor === massField) root._activeEditor = null
+                                        }
+                                        Component.onDestruction: if (root._activeEditor === massField) root._activeEditor = null
+                                        Binding on text {
+                                            when: !massField.activeFocus
+                                            value: rowRect.massMg.toFixed(1)
+                                            restoreMode: Binding.RestoreBinding
+                                        }
+                                        onEditingFinished: commit()
                                     }
 
                                     // Density / Molarity spec
@@ -446,24 +617,35 @@ Rectangle {
                                         padding: 4
                                         horizontalAlignment: Text.AlignRight
                                         placeholderText: "g/mL or M"
-                                        enabled: rowRect.modelData.role !== "Product"
+                                        enabled: rowRect.role !== "Product"
                                         font { family: Theme.fontMono; pixelSize: Theme.fontSizeCaption }
+                                        color: rowRect.specInvalid ? Theme.error : Theme.textPrimary
                                         selectByMouse: true
+                                        ToolTip.visible: hovered && rowRect.specInvalid
+                                        ToolTip.text: "Enter density (e.g. 1.08 g/mL) or molarity (e.g. 2.0 M)"
+                                        function commit() {
+                                            root.applyUserState(Stoichiometry.setSpec(root.userState, rowRect.key, text))
+                                        }
+                                        onActiveFocusChanged: {
+                                            if (activeFocus) root._activeEditor = specField
+                                            else if (root._activeEditor === specField) root._activeEditor = null
+                                        }
+                                        Component.onDestruction: if (root._activeEditor === specField) root._activeEditor = null
                                         Binding on text {
                                             when: !specField.activeFocus
-                                            value: rowRect.modelData.spec
+                                            value: rowRect.spec
                                             restoreMode: Binding.RestoreBinding
                                         }
-                                        onEditingFinished: root.applyUserState(Stoichiometry.setSpec(root.userState, rowRect.modelData.key, text))
+                                        onEditingFinished: commit()
                                     }
 
                                     // Computed volume (mL)
                                     Text {
                                         Layout.preferredWidth: 72
                                         horizontalAlignment: Text.AlignRight
-                                        text: rowRect.modelData.volMl !== null ? rowRect.modelData.volMl.toFixed(2) + " mL" : "\u2014"
+                                        text: rowRect.hasVol ? rowRect.volMl.toFixed(2) + " mL" : "\u2014"
                                         font { family: Theme.fontMono; pixelSize: Theme.fontSizeCaption }
-                                        color: rowRect.modelData.volMl !== null ? Theme.textPrimary : Theme.textSecondary
+                                        color: rowRect.hasVol ? Theme.textPrimary : Theme.textSecondary
                                     }
 
                                     // Actual mass (mg) for products
@@ -473,23 +655,36 @@ Rectangle {
                                         TextField {
                                             id: actualField
                                             anchors.fill: parent
-                                            visible: rowRect.modelData.role === "Product"
+                                            visible: rowRect.role === "Product"
                                             padding: 4
                                             horizontalAlignment: Text.AlignRight
                                             placeholderText: "mg"
                                             font { family: Theme.fontMono; pixelSize: Theme.fontSizeCaption }
                                             selectByMouse: true
+                                            function commit() {
+                                                const s = text.trim().replace(",", ".")
+                                                if (s === "" || (!isNaN(Number(s)) && isFinite(Number(s)) && Number(s) >= 0)) {
+                                                    root.applyUserState(Stoichiometry.setActualMg(root.userState, rowRect.key, s))
+                                                } else {
+                                                    text = rowRect.actualMg
+                                                }
+                                            }
+                                            onActiveFocusChanged: {
+                                                if (activeFocus) root._activeEditor = actualField
+                                                else if (root._activeEditor === actualField) root._activeEditor = null
+                                            }
+                                            Component.onDestruction: if (root._activeEditor === actualField) root._activeEditor = null
                                             Binding on text {
                                                 when: !actualField.activeFocus
-                                                value: rowRect.modelData.actualMg
+                                                value: rowRect.actualMg
                                                 restoreMode: Binding.RestoreBinding
                                             }
-                                            onEditingFinished: root.applyUserState(Stoichiometry.setActualMg(root.userState, rowRect.modelData.key, text))
+                                            onEditingFinished: commit()
                                         }
                                         Text {
                                             anchors.right: parent.right
                                             anchors.verticalCenter: parent.verticalCenter
-                                            visible: rowRect.modelData.role !== "Product"
+                                            visible: rowRect.role !== "Product"
                                             text: "\u2014"
                                             color: Theme.textSecondary
                                             font { family: Theme.fontMono; pixelSize: Theme.fontSizeCaption }
@@ -500,11 +695,11 @@ Rectangle {
                                     Text {
                                         Layout.preferredWidth: 64
                                         horizontalAlignment: Text.AlignRight
-                                        text: (rowRect.modelData.role === "Product" && rowRect.modelData.yieldPct !== null)
-                                              ? rowRect.modelData.yieldPct.toFixed(1) + "%"
+                                        text: (rowRect.role === "Product" && rowRect.hasYield)
+                                              ? rowRect.yieldPct.toFixed(1) + "%"
                                               : "\u2014"
-                                        font { family: Theme.fontMono; pixelSize: Theme.fontSizeCaption; bold: rowRect.modelData.yieldPct !== null }
-                                        color: (rowRect.modelData.role === "Product" && rowRect.modelData.yieldPct !== null)
+                                        font { family: Theme.fontMono; pixelSize: Theme.fontSizeCaption; bold: rowRect.hasYield }
+                                        color: (rowRect.role === "Product" && rowRect.hasYield)
                                                ? "#107C10"
                                                : Theme.textSecondary
                                     }

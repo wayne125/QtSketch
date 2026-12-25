@@ -63,7 +63,8 @@ int classifyComponent(const EditableMolecule& mol,
                       const StructureInfo& s,
                       double ax1, double ay1,
                       double adx, double ady,
-                      double alenSq, double alen) {
+                      double alenSq, double alen,
+                      double catalystPerpThreshold) {
     int explicitRole = s.atomIds.isEmpty() ? -1 : mol.atomRxnRole(s.atomIds.first());
     if (explicitRole >= 0 && explicitRole <= 2) {
         for (AtomId aid : s.atomIds) {
@@ -92,7 +93,7 @@ int classifyComponent(const EditableMolecule& mol,
     if (alenSq > 1e-9) {
         const double t = ((cx - ax1) * adx + (cy - ay1) * ady) / alenSq;
         const double perp = std::abs((cx - ax1) * (-ady) + (cy - ay1) * adx) / alen;
-        if (t >= 0.0 && t <= 1.0 && perp > 0.6) return 2;
+        if (t >= 0.0 && t <= 1.0 && perp > catalystPerpThreshold) return 2;
         if (t < 0.5) return 0;
         return 1;
     }
@@ -220,12 +221,16 @@ ReactionAnalysisResult ReactionAnalysis::analyze(const EditableMolecule& mol,
         return result;
     }
     std::sort(arrowIds.begin(), arrowIds.end());
-    RxnArrowId chosenArrowId = arrowIds.first();
+    RxnArrowId chosenArrowId = -1;
     for (RxnArrowId aid : arrowIds) {
         if (mol.rxnArrowMode(aid) != QStringLiteral("curved-mechanism")) {
             chosenArrowId = aid;
             break;
         }
+    }
+    if (chosenArrowId < 0) {
+        result.error = QStringLiteral("No reaction arrow on canvas. Draw a reaction arrow between reactants and products first.");
+        return result;
     }
 
     double ax1 = 0.0, ay1 = 0.0, ax2 = 0.0, ay2 = 0.0;
@@ -235,7 +240,11 @@ ReactionAnalysisResult ReactionAnalysis::analyze(const EditableMolecule& mol,
     const double alenSq = adx * adx + ady * ady;
     const double alen = std::sqrt(alenSq);
 
-    const QList<StructureInfo> structs = StructureScope::structures(mol, bondLength);
+    const double safeBL = (std::isfinite(bondLength) && bondLength > 0.0) ? bondLength : 1.5;
+    const double effBL = StructureScope::effectiveBondLength(mol, safeBL);
+    const double catalystPerpThreshold = 0.4 * effBL;
+
+    const QList<StructureInfo> structs = StructureScope::structures(mol, safeBL);
     if (structs.isEmpty()) {
         result.error = QStringLiteral("No chemical structures on canvas.");
         return result;
@@ -246,7 +255,10 @@ ReactionAnalysisResult ReactionAnalysis::analyze(const EditableMolecule& mol,
     double minY = std::min(ay1, ay2);
     double maxY = std::max(ay1, ay2);
     for (const StructureInfo& s : structs) {
-        if (s.bbox.isValid() || (s.bbox.width() == 0.0 && s.bbox.height() == 0.0)) {
+        if (!s.atomIds.isEmpty() &&
+            std::isfinite(s.bbox.left()) && std::isfinite(s.bbox.right()) &&
+            std::isfinite(s.bbox.top()) && std::isfinite(s.bbox.bottom()) &&
+            s.bbox.width() >= 0.0 && s.bbox.height() >= 0.0) {
             minX = std::min(minX, s.bbox.left());
             maxX = std::max(maxX, s.bbox.right());
             minY = std::min(minY, s.bbox.top());
@@ -264,7 +276,8 @@ ReactionAnalysisResult ReactionAnalysis::analyze(const EditableMolecule& mol,
 
     for (int i = 0; i < structs.size(); ++i) {
         const StructureInfo& s = structs[i];
-        const int rc = ReactionAnalysisDetail::classifyComponent(mol, s, ax1, ay1, adx, ady, alenSq, alen);
+        const int rc = ReactionAnalysisDetail::classifyComponent(
+            mol, s, ax1, ay1, adx, ady, alenSq, alen, catalystPerpThreshold);
         if (rc != 2) {
             for (AtomId aid : s.atomIds) {
                 if (mol.hasAtomQueryList(aid)) {
@@ -282,17 +295,26 @@ ReactionAnalysisResult ReactionAnalysis::analyze(const EditableMolecule& mol,
         tagged.append(tc);
     }
 
+    // Pre-extract component molfiles before constructing SessionGuard because
+    // StructureScope::structureMolfile calls mol.activateSession(), which would
+    // otherwise switch the thread-local Indigo session away from guard.sid.
+    QList<QString> sanitizedMolfiles;
+    sanitizedMolfiles.reserve(tagged.size());
+    for (const TaggedComponent& tc : tagged) {
+        const StructureInfo& s = structs[tc.origIdx];
+        const StringResult mf = StructureScope::structureMolfile(mol, s.atomIds, false, nullptr, nullptr);
+        if (!mf.success) {
+            result.error = QStringLiteral("Failed to extract reaction component for analysis.");
+            return result;
+        }
+        sanitizedMolfiles.append(ReactionAnalysisDetail::sanitizeSdsLines(mf.value));
+    }
+
     {
         ReactionAnalysisDetail::SessionGuard guard;
-        for (TaggedComponent& tc : tagged) {
-            const StructureInfo& s = structs[tc.origIdx];
-            const StringResult mf = StructureScope::structureMolfile(mol, s.atomIds, false, nullptr, nullptr);
-            if (!mf.success) {
-                result.error = QStringLiteral("Failed to extract reaction component for analysis.");
-                return result;
-            }
-            const QString sanitized = ReactionAnalysisDetail::sanitizeSdsLines(mf.value);
-            const QByteArray utf8 = sanitized.toUtf8();
+        for (int ti = 0; ti < tagged.size(); ++ti) {
+            TaggedComponent& tc = tagged[ti];
+            const QByteArray utf8 = sanitizedMolfiles[ti].toUtf8();
             int sub = loadMoleculeTolerant(utf8.constData());
             if (sub < 0) {
                 result.error = QStringLiteral("Failed to parse reaction component: %1")
@@ -300,11 +322,9 @@ ReactionAnalysisResult ReactionAnalysis::analyze(const EditableMolecule& mol,
                 return result;
             }
 
-            // Expand superatom abbreviations if present so contracted groups (e.g. -Boc, -OTs)
+            // Expand abbreviations/pseudoatoms (e.g. Ph, Boc, Ac, OTs) unconditionally so they
             // contribute their real atoms, formula, and molecular weight.
-            if (indigoCountSuperatoms(sub) > 0) {
-                indigoExpandAbbreviations(sub);
-            }
+            indigoExpandAbbreviations(sub);
 
             auto collectAtoms = [&](bool retryAfterDearomatize) -> QString {
                 tc.info.counts.clear();
@@ -341,13 +361,23 @@ ReactionAnalysisResult ReactionAnalysis::analyze(const EditableMolecule& mol,
                     }
                     const int implH = indigoCountImplicitHydrogens(a);
                     if (implH < 0) {
-                        indigoFree(a);
                         if (!retryAfterDearomatize) {
+                            indigoFree(a);
                             needDearom = true;
-                        } else if (tc.info.roleCode != 2) {
-                            err = QStringLiteral("Cannot check reaction balance: structure has ambiguous hydrogen count or invalid valence.");
+                            break;
                         }
-                        break;
+                        if (tc.info.roleCode != 2) {
+                            indigoFree(a);
+                            err = QStringLiteral("Cannot check reaction balance: structure has ambiguous hydrogen count or invalid valence.");
+                            break;
+                        }
+                        tc.info.counts[sym] += 1;
+                        int chg = 0;
+                        if (indigoGetCharge(a, &chg) > 0) {
+                            tc.info.netCharge += chg;
+                        }
+                        indigoFree(a);
+                        continue;
                     }
                     tc.info.counts[sym] += 1;
                     if (implH > 0) {
@@ -378,7 +408,7 @@ ReactionAnalysisResult ReactionAnalysis::analyze(const EditableMolecule& mol,
             }
 
             const double mwVal = indigoMolecularWeight(sub);
-            tc.info.mw = std::isnan(mwVal) ? 0.0 : mwVal;
+            tc.info.mw = (!std::isfinite(mwVal) || mwVal < 0.0) ? 0.0 : mwVal;
             tc.info.formula = formatHillFormula(tc.info.counts);
             indigoFree(sub);
         }

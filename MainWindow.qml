@@ -338,6 +338,7 @@ ApplicationWindow {
             return
         }
         if (op === "invert_stereo") {
+            if (window.isProcessing || window._annotationBatch !== null) return
             activeSketch.invertStereo()
             return
         }
@@ -361,11 +362,12 @@ ApplicationWindow {
     }
 
     function applyStereoGroup(type, groupNum) {
-        if (!activeSketch) return
+        if (!activeSketch || window.isProcessing || window._annotationBatch !== null) return
         activeSketch.assignStereoGroup(type, groupNum)
     }
 
     function openNameToStructure() {
+        if (window.refuseIfBusy()) return
         taskDialogsGroup.nameToStructureDialog.open()
     }
 
@@ -1221,6 +1223,7 @@ ApplicationWindow {
                 window.isProcessing = false
                 if (newMol) {
                     window.applyJobResult("load_input", "Name \u2192 Structure", newMol)
+                    window._asyncTags["load_input"] = null
                 } else {
                     window._asyncTags["load_input"] = null
                     messageDialogsGroup.workerErrorDialog.errorText =
@@ -1418,7 +1421,14 @@ ApplicationWindow {
             function onTautomersReady(count, note, error) {
                 window.isProcessing = false
                 const target = window.asyncTarget("tautomers", "Enumerate Tautomers")
-                if (!target || target !== activeCanvas) return
+                if (!target) return
+                if (target !== activeCanvas) {
+                    messageDialogsGroup.workerErrorDialog.errorText =
+                        "Enumerate Tautomers: result discarded because another tab is now active. Run it again."
+                    messageDialogsGroup.workerErrorDialog.severe = false
+                    messageDialogsGroup.workerErrorDialog.open()
+                    return
+                }
                 if (count > 0 && activeSketch) {
                     window.pendingSdfBatchUrl = ""
                     window._forceOpenBatchPicker = true
@@ -1433,7 +1443,14 @@ ApplicationWindow {
             function onStereoisomersReady(count, note, error) {
                 window.isProcessing = false
                 const target = window.asyncTarget("stereoisomers", "Stereoisomers")
-                if (!target || target !== activeCanvas) return
+                if (!target) return
+                if (target !== activeCanvas) {
+                    messageDialogsGroup.workerErrorDialog.errorText =
+                        "Stereoisomers: result discarded because another tab is now active. Run it again."
+                    messageDialogsGroup.workerErrorDialog.severe = false
+                    messageDialogsGroup.workerErrorDialog.open()
+                    return
+                }
                 if (count > 0 && activeSketch) {
                     window.pendingSdfBatchUrl = ""
                     window._forceOpenBatchPicker = true
@@ -1663,7 +1680,6 @@ ApplicationWindow {
                 normalize: (data) => { window.isProcessing = true; window.tagAsync("normalize"); indigoSvc.normalize(data); },
                 standardize: (data) => { window.isProcessing = true; window.tagAsync("standardize"); indigoSvc.standardize(data); },
                 canonical_tautomer: (data) => {
-                    if (!data) { window.clearTaggedPendingJob("canonical_tautomer"); return; }
                     window.isProcessing = true;
                     window.tagAsync("canonical_tautomer");
                     indigoSvc.canonicalTautomer(data);
@@ -1739,7 +1755,7 @@ ApplicationWindow {
                     window.pendingSdfBatchCount = parsed.count || 0;
                     if (!parsed.count || parsed.count <= 0) {
                         messageDialogsGroup.workerErrorDialog.errorText =
-                            "Open failed: no valid chemical records were found in " + pendingSdfBatchUrl + ".";
+                            "Open failed: no valid chemical records were found" + (pendingSdfBatchUrl ? (" in " + pendingSdfBatchUrl) : "") + ".";
                         messageDialogsGroup.workerErrorDialog.severe = false;
                         messageDialogsGroup.workerErrorDialog.open();
                     } else if (parsed.count === 1 && !forceOpen) {
@@ -2124,6 +2140,7 @@ ApplicationWindow {
                         Connections {
                             target: uiSettings
                             function onPanelStateChanged() { Qt.callLater(topRuler.syncGeometry) }
+                            function onRibbonCollapsedChanged() { Qt.callLater(topRuler.syncGeometry) }
                         }
 
                         onScrollXChanged: requestPaint()
@@ -2339,6 +2356,7 @@ ApplicationWindow {
                             Connections {
                                 target: uiSettings
                                 function onPanelStateChanged() { Qt.callLater(leftRuler.syncGeometry) }
+                                function onRibbonCollapsedChanged() { Qt.callLater(leftRuler.syncGeometry) }
                             }
 
                             onScrollYChanged: requestPaint()
@@ -2734,7 +2752,9 @@ ApplicationWindow {
                     if (!pressed) return
                     const curY = mapToItem(null, 0, mouse.y).y
                     const delta = startGlobalY - curY
-                    window.stoichiometryPanelHeight = Math.max(160, Math.min(window.height * 0.55, startHeight + delta))
+                    const otherH = window.msPanelVisible ? window.msPanelHeight : 0
+                    const maxH = Math.min(window.height * 0.55, window.height - otherH - 260)
+                    window.stoichiometryPanelHeight = Math.max(160, Math.min(maxH, startHeight + delta))
                 }
             }
         }
@@ -2771,7 +2791,9 @@ ApplicationWindow {
                     if (!pressed) return
                     const curY = mapToItem(null, 0, mouse.y).y
                     const delta = startGlobalY - curY
-                    window.msPanelHeight = Math.max(170, Math.min(window.height * 0.65, startHeight + delta))
+                    const otherH = window.stoichiometryPanelVisible ? window.stoichiometryPanelHeight : 0
+                    const maxH = Math.min(window.height * 0.65, window.height - otherH - 260)
+                    window.msPanelHeight = Math.max(170, Math.min(maxH, startHeight + delta))
                 }
             }
         }
@@ -2877,7 +2899,7 @@ ApplicationWindow {
                 }
 
                 Rectangle {
-                    visible: !!(activeSketch && activeSketch.primitives && activeSketch.primitives.atoms && activeSketch.primitives.atoms.length > 0 && statusIssueBadge.issueCount === 0)
+                    visible: !!(activeSketch && activeSketch.primitives && activeSketch.primitives.atoms && activeSketch.primitives.atoms.length > 0 && statusIssueBadge.issueCount === 0 && !propUpdateTimer.running)
                     Layout.preferredWidth: validRow.implicitWidth + 8
                     Layout.preferredHeight: 20
                     Layout.alignment: Qt.AlignVCenter
@@ -2912,7 +2934,7 @@ ApplicationWindow {
                         }
                         if (activeSketch.primitives.bonds) {
                             for (let j = 0; j < activeSketch.primitives.bonds.length; j++) {
-                                if (activeSketch.primitives.bonds[j].checkWarning) count++;
+                                if (activeSketch.primitives.bonds[j].checkWarning || activeSketch.primitives.bonds[j].invalidStereo) count++;
                             }
                         }
                         return count;
@@ -2958,7 +2980,11 @@ ApplicationWindow {
                 Item { Layout.fillWidth: true }
 
                 Text {
-                    text: PageSizes.label(window.pageMm.w, window.pageMm.h) + " (" + Math.round(window.pageMm.w) + " \u00d7 " + Math.round(window.pageMm.h) + " mm)"
+                    text: {
+                        const lbl = PageSizes.label(window.pageMm.w, window.pageMm.h)
+                        const named = PageSizes.nameFor(window.pageMm.w, window.pageMm.h) !== "" || PageSizes.nameFor(window.pageMm.h, window.pageMm.w) !== ""
+                        return named ? (lbl + " (" + Math.round(window.pageMm.w) + " \u00d7 " + Math.round(window.pageMm.h) + " mm)") : lbl
+                    }
                     color: Theme.textSecondary
                     font { pixelSize: Theme.fontSizeCaption; family: Theme.fontFamily }
                     Layout.rightMargin: 6

@@ -727,8 +727,25 @@ int EditableMolecule::namingClone() const {
     }
 
     const QList<BondId> orderedBonds = bondIdsInIndigoOrder();
-    // V2000 cannot hold more than 999 atoms or bonds; let Indigo pick the format for larger structures.
-    const bool fitsV2000 = indigoCountAtoms(clone) <= 999 && indigoCountBonds(clone) <= 999;
+    // V2000 cannot hold more than 999 atoms or bonds, and cannot encode V3000 enhanced
+    // stereo collections (INDIGO_OR / INDIGO_AND). Let Indigo pick V3000 via "auto".
+    bool hasEnhancedStereo = false;
+    {
+        const int aIt = indigoIterateAtoms(clone);
+        if (aIt >= 0) {
+            int a;
+            while ((a = indigoNext(aIt)) > 0) {
+                const int st = indigoStereocenterType(a);
+                indigoFree(a);
+                if (st == INDIGO_OR || st == INDIGO_AND) {
+                    hasEnhancedStereo = true;
+                    break;
+                }
+            }
+            indigoFree(aIt);
+        }
+    }
+    const bool fitsV2000 = !hasEnhancedStereo && indigoCountAtoms(clone) <= 999 && indigoCountBonds(clone) <= 999;
     indigoSetOption("molfile-saving-mode", fitsV2000 ? "2000" : "auto");
     const char* rawMf = indigoMolfile(clone);
     const QByteArray mfBytes = rawMf ? QByteArray(rawMf) : QByteArray();
@@ -2448,6 +2465,17 @@ bool EditableMolecule::setStereocenterGroup(AtomId id, int indigoType, int group
         indigoFree(a);
         return false;
     }
+
+    // indigoChangeStereocenterType internally re-runs markBondStereocenters, which can move
+    // a user-drawn wedge/hash to a different bond. Snapshot single-bond directions first so we
+    // can restore the exact drawn CFG= directions afterward while keeping the V3000 group.
+    QList<QPair<BondId, Direction>> beforeDirs;
+    for (BondId bid : bondIdsInIndigoOrder()) {
+        if (bondOrder(bid) == 1) {
+            beforeDirs.append({bid, bondStereoDirectionEnum(bid)});
+        }
+    }
+
     if (indigoChangeStereocenterType(a, indigoType) < 0) {
         indigoFree(a);
         return false;
@@ -2457,8 +2485,21 @@ bool EditableMolecule::setStereocenterGroup(AtomId id, int indigoType, int group
             indigoFree(a);
             return false;
         }
+    } else {
+        indigoSetStereocenterGroup(a, 0);
     }
     indigoFree(a);
+
+    bool dirsChanged = false;
+    for (const auto& entry : beforeDirs) {
+        if (bondStereoDirectionEnum(entry.first) != entry.second) {
+            dirsChanged = true;
+            break;
+        }
+    }
+    if (dirsChanged && !beforeDirs.isEmpty()) {
+        setBondStereos(beforeDirs);
+    }
     return true;
 }
 

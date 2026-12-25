@@ -20,8 +20,12 @@ Rectangle {
 
     readonly property var _tabs: ["Home", "Structure", "Reaction", "Analysis", "View"]
     readonly property bool _hasChemSel: Selection.hasChemistry(root.win ? root.win.activeSketch : null)
-    readonly property bool _isBusy: !!(root.win && root.win.isProcessing)
+    readonly property bool _isBusy: !!(root.win && (root.win.isProcessing || root.win._annotationBatch !== null))
     readonly property bool _hasBatch: !!(root.win && root.win._annotationBatch !== null)
+
+    onActiveTabChanged: {
+        ribbonFlick.contentX = 0
+    }
 
     component GroupDivider: Rectangle {
         Layout.preferredWidth: 1
@@ -74,6 +78,41 @@ Rectangle {
                 }
                 spacing: 2
 
+                // Non-Windows Quick Access Toolbar (Save / Undo / Redo)
+                RowLayout {
+                    visible: !Theme.isWindows
+                    Layout.alignment: Qt.AlignVCenter
+                    Layout.rightMargin: 4
+                    spacing: 2
+                    IconCell {
+                        iconSource: "icons/save.svg"
+                        tip: "Save (" + Theme.formatShortcut("Ctrl+S") + ")"
+                        cellWidth: 26
+                        cellHeight: 26
+                        iconSize: 14
+                        enabled: !!(root.win && root.win.activeSketch)
+                        onClicked: root.win.saveActive(false)
+                    }
+                    IconCell {
+                        iconSource: "icons/undo.svg"
+                        tip: "Undo (" + Theme.formatShortcut("Ctrl+Z") + ")"
+                        cellWidth: 26
+                        cellHeight: 26
+                        iconSize: 14
+                        enabled: !!(root.win && root.win.activeCanvas && root.win.activeCanvas.canUndo)
+                        onClicked: if (root.win.activeCanvas) root.win.activeCanvas.undo()
+                    }
+                    IconCell {
+                        iconSource: "icons/redo.svg"
+                        tip: "Redo (" + Theme.formatShortcut("Ctrl+Y") + ")"
+                        cellWidth: 26
+                        cellHeight: 26
+                        iconSize: 14
+                        enabled: !!(root.win && root.win.activeCanvas && root.win.activeCanvas.canRedo)
+                        onClicked: if (root.win.activeCanvas) root.win.activeCanvas.redo()
+                    }
+                }
+
                 // File backstage dropdown trigger
                 T.AbstractButton {
                     id: fileTabBtn
@@ -83,6 +122,10 @@ Rectangle {
                     focusPolicy: Qt.TabFocus
                     Accessible.role: Accessible.ButtonMenu
                     Accessible.name: "File"
+                    Accessible.onPressAction: if (enabled) clicked()
+                    Keys.onReturnPressed: if (enabled) clicked()
+                    Keys.onEnterPressed: if (enabled) clicked()
+                    Keys.onDownPressed: if (enabled && !filePopup.opened) filePopup.open()
                     onClicked: filePopup.opened ? filePopup.close() : filePopup.open()
 
                     background: Rectangle {
@@ -98,12 +141,36 @@ Rectangle {
                         verticalAlignment: Text.AlignVCenter
                     }
 
+                    FocusRing {
+                        anchors.fill: parent
+                        visible: fileTabBtn.activeFocus
+                        radius: Theme.radiusControl
+                    }
+
                     Popup {
                         id: filePopup
                         y: fileTabBtn.height + 2
                         x: 0
                         padding: 4
+                        focus: true
                         closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutsideParent
+                        function _menuItems() {
+                            const out = []
+                            const ch = filePopupCol.children
+                            for (let i = 0; i < ch.length; ++i) {
+                                if (ch[i] && typeof ch[i].triggered === "function" && ch[i].visible && ch[i].enabled) {
+                                    out.push(ch[i])
+                                }
+                            }
+                            return out
+                        }
+                        onOpened: {
+                            const items = _menuItems()
+                            if (items.length > 0) items[0].forceActiveFocus()
+                        }
+                        onClosed: {
+                            fileTabBtn.forceActiveFocus()
+                        }
                         background: Rectangle {
                             color: Theme.surface
                             border.color: Theme.outline
@@ -111,8 +178,21 @@ Rectangle {
                             radius: Theme.radiusSurface
                         }
                         contentItem: ColumnLayout {
+                            id: filePopupCol
                             spacing: 2
                             function close() { filePopup.close() }
+                            function _moveFocus(step) {
+                                const items = filePopup._menuItems()
+                                if (items.length === 0) return
+                                let idx = -1
+                                for (let i = 0; i < items.length; ++i) {
+                                    if (items[i].activeFocus) { idx = i; break }
+                                }
+                                const next = idx < 0 ? (step > 0 ? 0 : items.length - 1) : (idx + step + items.length) % items.length
+                                items[next].forceActiveFocus()
+                            }
+                            Keys.onDownPressed: _moveFocus(1)
+                            Keys.onUpPressed: _moveFocus(-1)
                             MenuItemRow { text: "New Document"; onTriggered: DocumentManager.addDocument() }
                             MenuItemRow { text: "Open…"; iconSource: "open.svg"; onTriggered: root.win.openDialog.open() }
                             MenuItemRow { text: "Save"; iconSource: "save.svg"; shortcutHint: "Ctrl+S"; onTriggered: root.win.saveActive(false) }
@@ -137,17 +217,19 @@ Rectangle {
                             MenuItemRow { text: "Export Reaction Scheme (Grid)…"; iconSource: "file-thumbnail.svg"; onTriggered: root.win.gridSaveDialog.open() }
                             Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: Theme.outline; opacity: 0.6 }
                             MenuItemRow { text: "Keyboard Shortcuts"; onTriggered: root.win.taskDialogsGroup.shortcutsDialog.open() }
-                            MenuItemRow { text: "Clear Canvas"; iconSource: "clear.svg"; enabled: !!(root.win && root.win.activeCanvas); onTriggered: if (root.win.activeCanvas) root.win.activeCanvas.clearCanvas() }
+                            MenuItemRow { text: "Clear Canvas"; iconSource: "clear.svg"; enabled: !!(root.win && root.win.activeCanvas) && !root._isBusy; onTriggered: if (root.win.activeCanvas) root.win.activeCanvas.clearCanvas() }
                         }
                     }
                 }
 
                 // Category Ribbon Tabs
                 Repeater {
+                    id: tabRepeater
                     model: root._tabs
                     delegate: T.AbstractButton {
                         id: tabBtn
                         required property string modelData
+                        required property int index
                         readonly property bool isActive: root.activeTab === modelData
                         implicitWidth: tabLabel.implicitWidth + 24
                         implicitHeight: 28
@@ -155,6 +237,23 @@ Rectangle {
                         focusPolicy: Qt.TabFocus
                         Accessible.role: Accessible.PageTab
                         Accessible.name: modelData
+                        Accessible.checkable: true
+                        Accessible.checked: tabBtn.isActive
+                        Accessible.onPressAction: if (enabled) clicked()
+                        Keys.onReturnPressed: if (enabled) clicked()
+                        Keys.onEnterPressed: if (enabled) clicked()
+                        Keys.onLeftPressed: {
+                            const prevIdx = (tabBtn.index - 1 + root._tabs.length) % root._tabs.length
+                            root.activeTab = root._tabs[prevIdx]
+                            const prevItem = tabRepeater.itemAt(prevIdx)
+                            if (prevItem) prevItem.forceActiveFocus()
+                        }
+                        Keys.onRightPressed: {
+                            const nextIdx = (tabBtn.index + 1) % root._tabs.length
+                            root.activeTab = root._tabs[nextIdx]
+                            const nextItem = tabRepeater.itemAt(nextIdx)
+                            if (nextItem) nextItem.forceActiveFocus()
+                        }
 
                         onClicked: root.activeTab = modelData
                         onDoubleClicked: {
@@ -164,6 +263,12 @@ Rectangle {
                         background: Rectangle {
                             radius: Theme.radiusControl
                             color: tabBtn.hovered && !tabBtn.isActive ? Theme.hover : "transparent"
+                        }
+
+                        FocusRing {
+                            anchors.fill: parent
+                            visible: tabBtn.activeFocus
+                            radius: Theme.radiusControl
                         }
 
                         contentItem: Item {
@@ -257,6 +362,8 @@ Rectangle {
                         }
                         boundsBehavior: Flickable.StopAtBounds
                         interactive: contentWidth > width
+                        onWidthChanged: contentX = Math.max(0, Math.min(contentX, Math.max(0, contentWidth - width)))
+                        onContentWidthChanged: contentX = Math.max(0, Math.min(contentX, Math.max(0, contentWidth - width)))
 
                         // Mouse wheel horizontal scrolling when ribbon overflows narrow windows
                         WheelHandler {
@@ -279,7 +386,7 @@ Rectangle {
                                 RibbonButton {
                                     iconSource: "icons/paste.svg"
                                     label: "Paste"
-                                    tip: "Paste (Ctrl+V)"
+                                    tip: "Paste (" + Theme.formatShortcut("Ctrl+V") + ")"
                                     compact: root.collapsed
                                     enabled: !!(root.win && root.win.activeCanvas)
                                     onClicked: if (root.win.activeCanvas) root.win.activeCanvas.pasteSelection()
@@ -292,7 +399,7 @@ Rectangle {
                                     RibbonButton {
                                         iconSource: "icons/cut.svg"
                                         label: "Cut"
-                                        tip: "Cut (Ctrl+X)"
+                                        tip: "Cut (" + Theme.formatShortcut("Ctrl+X") + ")"
                                         compact: root.collapsed
                                         horizontalInExpanded: true
                                         enabled: !!(root.win && root.win.activeCanvas)
@@ -301,7 +408,7 @@ Rectangle {
                                     RibbonButton {
                                         iconSource: "icons/copy.svg"
                                         label: "Copy"
-                                        tip: "Copy (Ctrl+C)"
+                                        tip: "Copy (" + Theme.formatShortcut("Ctrl+C") + ")"
                                         compact: root.collapsed
                                         horizontalInExpanded: true
                                         enabled: !!(root.win && root.win.activeCanvas)
@@ -319,7 +426,7 @@ Rectangle {
                                         onClicked: copyAsMenu.popup(copyAsBtn, 0, copyAsBtn.height)
                                         Menu {
                                             id: copyAsMenu
-                                            MenuItem { text: "Copy as Image (Ctrl+Shift+C)"; onTriggered: if (root.win.activeCanvas) root.win.activeCanvas.copyAsImage() }
+                                            MenuItem { text: "Copy as Image (" + Theme.formatShortcut("Ctrl+Shift+C") + ")"; onTriggered: if (root.win.activeCanvas) root.win.activeCanvas.copyAsImage() }
                                             MenuSeparator {}
                                             MenuItem { text: "Copy SMILES" + (root._hasChemSel ? " (selection)" : ""); onTriggered: if (root.win.activeSketch) root.win.activeSketch.requestSerialize("smiles") }
                                             MenuItem { text: "Copy Canonical SMILES" + (root._hasChemSel ? " (selection)" : ""); onTriggered: if (root.win.activeSketch) root.win.activeSketch.requestSerialize("canonical_smiles") }
@@ -427,6 +534,7 @@ Rectangle {
                                         implicitHeight: root.collapsed ? 26 : 23
                                         font { pixelSize: 11; family: Theme.fontFamily }
                                         model: StyleSheets.sheetNames
+                                        enabled: !root._isBusy
                                         Accessible.name: "Drawing style"
                                         ToolTip.visible: hovered
                                         ToolTip.text: "Drawing style"
@@ -451,6 +559,7 @@ Rectangle {
                                         implicitHeight: root.collapsed ? 26 : 23
                                         font { pixelSize: 11; family: Theme.fontFamily }
                                         model: ["Absolute", "Relative"]
+                                        enabled: !root._isBusy
                                         Accessible.name: "Stereo flag"
                                         ToolTip.visible: hovered
                                         ToolTip.text: "Document stereo flag"
@@ -475,6 +584,7 @@ Rectangle {
                                         implicitHeight: root.collapsed ? 26 : 23
                                         font { pixelSize: 11; family: Theme.fontFamily }
                                         model: PageSizes.names()
+                                        enabled: !root._isBusy
                                         displayText: root.win ? PageSizes.label(root.win.pageMm.w, root.win.pageMm.h) : currentText
                                         Accessible.name: "Page size"
                                         ToolTip.visible: hovered
@@ -561,7 +671,7 @@ Rectangle {
                                         MenuItem { text: "Ionize at pH…" + (root._hasChemSel ? " (selection)" : ""); onTriggered: root.win.ionizeDialog.open() }
                                         MenuSeparator {}
                                         MenuItem { text: "Layout Selected"; enabled: Selection.hasAtoms(root.win.activeSketch, 1); onTriggered: root.win.executeStructureOp("layoutSelected") }
-                                        MenuItem { text: "R-Groups… (Ctrl+R)"; onTriggered: root.win.executeStructureOp("rgroups") }
+                                        MenuItem { text: "R-Groups… (" + Theme.formatShortcut("Ctrl+R") + ")"; onTriggered: root.win.executeStructureOp("rgroups") }
                                     }
                                 }
                                 RibbonButton {
@@ -575,8 +685,8 @@ Rectangle {
                                     onClicked: tautomersMenu.popup(tautomersBtn, 0, tautomersBtn.height)
                                     Menu {
                                         id: tautomersMenu
-                                        MenuItem { text: "Enumerate Tautomers…"; onTriggered: root.win.executeStructureOp("enumerate_tautomers") }
-                                        MenuItem { text: "Canonical Tautomer"; onTriggered: root.win.executeStructureOp("canonical_tautomer") }
+                                        MenuItem { text: "Enumerate Tautomers…" + (root._hasChemSel ? " (selection)" : ""); onTriggered: root.win.executeStructureOp("enumerate_tautomers") }
+                                        MenuItem { text: "Canonical Tautomer" + (root._hasChemSel ? " (selection)" : ""); onTriggered: root.win.executeStructureOp("canonical_tautomer") }
                                     }
                                 }
                             }
@@ -616,7 +726,7 @@ Rectangle {
                                 RibbonButton {
                                     iconSource: "icons/stereoisomers.svg"
                                     label: "Stereoisomers"
-                                    tip: "Enumerate stereoisomers for unassigned centers and E/Z bonds"
+                                    tip: "Enumerate stereoisomers for unassigned centers and E/Z bonds" + (root._hasChemSel ? " (selection)" : "")
                                     compact: root.collapsed
                                     enabled: !root._isBusy
                                     onClicked: root.win.executeStructureOp("enumerate_stereoisomers")
@@ -677,14 +787,15 @@ Rectangle {
                                     tip: "Choose reaction arrow style"
                                     hasDropdown: true
                                     compact: root.collapsed
+                                    activeState: !!(root.win.activeCanvas && root.win.activeCanvas.currentTool === "RXN_ARROW" && root.win.activeCanvas.currentArrowMode !== "curved-mechanism")
                                     onClicked: arrowStyleMenu.popup(arrowStyleBtn, 0, arrowStyleBtn.height)
                                     Menu {
                                         id: arrowStyleMenu
-                                        MenuItem { text: "Filled Triangle"; onTriggered: if (root.win.activeCanvas) { root.win.activeCanvas.currentArrowMode = "filled-triangle"; root.win.activeCanvas.currentTool = "RXN_ARROW" } }
-                                        MenuItem { text: "Open Angle"; onTriggered: if (root.win.activeCanvas) { root.win.activeCanvas.currentArrowMode = "open-angle"; root.win.activeCanvas.currentTool = "RXN_ARROW" } }
-                                        MenuItem { text: "Retrosynthetic"; onTriggered: if (root.win.activeCanvas) { root.win.activeCanvas.currentArrowMode = "retrosynthetic"; root.win.activeCanvas.currentTool = "RXN_ARROW" } }
-                                        MenuItem { text: "Equilibrium (\u2194)"; onTriggered: if (root.win.activeCanvas) { root.win.activeCanvas.currentArrowMode = "equilibrium-FF"; root.win.activeCanvas.currentTool = "RXN_ARROW" } }
-                                        MenuItem { text: "Equilibrium (\u21CC)"; onTriggered: if (root.win.activeCanvas) { root.win.activeCanvas.currentArrowMode = "equilibrium-FH"; root.win.activeCanvas.currentTool = "RXN_ARROW" } }
+                                        MenuItem { text: "Filled Triangle"; onTriggered: if (root.win.activeCanvas) { root.win.activeCanvas.currentArrowMode = "filled-triangle"; root.win.selectTool("RXN_ARROW") } }
+                                        MenuItem { text: "Open Angle"; onTriggered: if (root.win.activeCanvas) { root.win.activeCanvas.currentArrowMode = "open-angle"; root.win.selectTool("RXN_ARROW") } }
+                                        MenuItem { text: "Retrosynthetic"; onTriggered: if (root.win.activeCanvas) { root.win.activeCanvas.currentArrowMode = "retrosynthetic"; root.win.selectTool("RXN_ARROW") } }
+                                        MenuItem { text: "Equilibrium (\u2194)"; onTriggered: if (root.win.activeCanvas) { root.win.activeCanvas.currentArrowMode = "equilibrium-FF"; root.win.selectTool("RXN_ARROW") } }
+                                        MenuItem { text: "Equilibrium (\u21CC)"; onTriggered: if (root.win.activeCanvas) { root.win.activeCanvas.currentArrowMode = "equilibrium-FH"; root.win.selectTool("RXN_ARROW") } }
                                     }
                                 }
                                 RibbonButton {
@@ -693,7 +804,15 @@ Rectangle {
                                     tip: "Curved electron-pushing mechanism arrow"
                                     compact: root.collapsed
                                     activeState: !!(root.win.activeCanvas && root.win.activeCanvas.currentTool === "RXN_ARROW" && root.win.activeCanvas.currentArrowMode === "curved-mechanism")
-                                    onClicked: if (root.win.activeCanvas) { root.win.activeCanvas.currentArrowMode = "curved-mechanism"; root.win.activeCanvas.currentTool = "RXN_ARROW" }
+                                    onClicked: {
+                                        if (!root.win.activeCanvas) return
+                                        if (root.win.activeCanvas.currentTool === "RXN_ARROW" && root.win.activeCanvas.currentArrowMode === "curved-mechanism") {
+                                            root.win.selectTool("SELECT")
+                                        } else {
+                                            root.win.activeCanvas.currentArrowMode = "curved-mechanism"
+                                            root.win.selectTool("RXN_ARROW")
+                                        }
+                                    }
                                 }
                                 RibbonButton {
                                     iconSource: "icons/reaction-arrow-multitail.svg"
@@ -791,7 +910,7 @@ Rectangle {
                                 RibbonButton {
                                     iconSource: "icons/analyse.svg"
                                     label: "Spectrum Viewer"
-                                    tip: "Toggle Spectrum Viewer (Ctrl+M)"
+                                    tip: "Toggle Spectrum Viewer (" + Theme.formatShortcut("Ctrl+M") + ")"
                                     compact: root.collapsed
                                     activeState: !!(root.win && root.win.msPanelVisible)
                                     onClicked: root.win.msPanelVisible = !root.win.msPanelVisible
@@ -863,7 +982,7 @@ Rectangle {
                                 RibbonButton {
                                     iconSource: "icons/fit.svg"
                                     label: "Fit to Screen"
-                                    tip: "Fit to screen (Ctrl+0)"
+                                    tip: "Fit to screen (" + Theme.formatShortcut("Ctrl+0") + ")"
                                     compact: root.collapsed
                                     enabled: !!(root.win && root.win.activeCanvas)
                                     onClicked: if (root.win.activeCanvas) root.win.activeCanvas.fitToMolecule()
@@ -937,7 +1056,11 @@ Rectangle {
                         implicitHeight: 24
                         hoverEnabled: true
                         focusPolicy: Qt.TabFocus
+                        Accessible.role: Accessible.ButtonMenu
                         Accessible.name: "More commands"
+                        Accessible.onPressAction: if (enabled) clicked()
+                        Keys.onReturnPressed: if (enabled) clicked()
+                        Keys.onEnterPressed: if (enabled) clicked()
                         ToolTip.text: "More commands (scroll ribbon or pick here)"
                         ToolTip.visible: hovered
                         ToolTip.delay: 500
@@ -945,6 +1068,11 @@ Rectangle {
                         background: Rectangle {
                             radius: Theme.radiusControl
                             color: overflowBtn.hovered ? Theme.hover : "transparent"
+                        }
+                        FocusRing {
+                            anchors.fill: parent
+                            visible: overflowBtn.activeFocus
+                            radius: Theme.radiusControl
                         }
                         contentItem: Text {
                             text: "\u22EF"
@@ -973,6 +1101,9 @@ Rectangle {
                         focusPolicy: Qt.TabFocus
                         Accessible.role: Accessible.Button
                         Accessible.name: root.collapsed ? "Expand Ribbon" : "Collapse to Single-Line Ribbon"
+                        Accessible.onPressAction: if (enabled) clicked()
+                        Keys.onReturnPressed: if (enabled) clicked()
+                        Keys.onEnterPressed: if (enabled) clicked()
                         ToolTip.text: root.collapsed ? "Expand Classic Ribbon" : "Switch to Single-Line Ribbon"
                         ToolTip.visible: hovered
                         ToolTip.delay: 500
@@ -981,6 +1112,11 @@ Rectangle {
                         background: Rectangle {
                             radius: Theme.radiusControl
                             color: collapseBtn.down ? Theme.pressed : (collapseBtn.hovered ? Theme.hover : "transparent")
+                        }
+                        FocusRing {
+                            anchors.fill: parent
+                            visible: collapseBtn.activeFocus
+                            radius: Theme.radiusControl
                         }
                         contentItem: Text {
                             text: root.collapsed ? "\u2304" : "\u2303"

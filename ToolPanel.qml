@@ -26,25 +26,20 @@ Rectangle {
         color: Theme.outline
     }
 
-    ScrollView {
-        id: toolScroll
-        anchors.fill: parent
-        topPadding: Theme.marginSmall
-        bottomPadding: Theme.marginSmall
-        leftPadding: Theme.marginSmall
-        rightPadding: Theme.marginSmall
-        clip: !root.embeddedInRail
-        enabled: true
-        contentWidth: availableWidth
-        ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
-        ScrollBar.vertical.policy: root.embeddedInRail ? ScrollBar.AlwaysOff : ScrollBar.AsNeeded
-
-        GridLayout {
-            id: toolColumn
-            width: toolScroll.availableWidth
-            columns: 2
-            columnSpacing: Theme.toolGridGap
-            rowSpacing: Theme.toolGridGap
+    GridLayout {
+        id: toolColumn
+        anchors {
+            top: parent.top
+            left: parent.left
+            right: parent.right
+            topMargin: Theme.marginSmall
+            bottomMargin: Theme.marginSmall
+            leftMargin: Theme.marginSmall
+            rightMargin: Theme.marginSmall
+        }
+        columns: 2
+        columnSpacing: Theme.toolGridGap
+        rowSpacing: Theme.toolGridGap
 
             // ── Select ───────────────────────────────────────────────────────
             FlyoutToolButton {
@@ -192,7 +187,6 @@ Rectangle {
                 selected: root.currentTool === "AAM"
                 onClicked: root.toolSelected("AAM")
             }
-        }
     }
 
     Popup {

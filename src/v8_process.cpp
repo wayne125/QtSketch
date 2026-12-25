@@ -641,6 +641,15 @@ void V8Process::requestSerialize(const QString& reqId) {
         const QList<StructureInfo> structs = StructureScope::scopeStructures(
             mol, m_docState->selection(), m_docState->drawingStyle().bondLength, &isSel);
         if (isSel) {
+            if (reqId == QStringLiteral("canonical_tautomer") && structs.size() > 1) {
+                PendingScope scope;
+                scope.mode = PendingMode::SelectionSplice;
+                scope.editRevision = m_docState->editRevision();
+                scope.canceled = true;
+                m_pendingScope.insert(reqId, std::move(scope));
+                emit structureReady(reqId, QStringLiteral("$RXN\n"));
+                return;
+            }
             QList<AtomId> unionAtoms;
             for (const StructureInfo& s : structs) unionAtoms.append(s.atomIds);
             std::sort(unionAtoms.begin(), unionAtoms.end());
@@ -683,6 +692,7 @@ void V8Process::requestSerialize(const QString& reqId) {
          reqId == QStringLiteral("render_grid") ||
          reqId == QStringLiteral("smiles") ||
          reqId == QStringLiteral("canonical_smiles") ||
+         reqId == QStringLiteral("canonical_tautomer") ||
          reqId == QStringLiteral("hash") ||
          reqId == QStringLiteral("check")) &&
         m_docState->molecule().rxnArrowCount() > 0) {
@@ -700,6 +710,10 @@ void V8Process::requestScopedSerialize(const QString& reqId) {
     const QList<StructureInfo> structs = StructureScope::scopeStructures(
         mol, m_docState->selection(), m_docState->drawingStyle().bondLength, &isSel);
     if (isSel) {
+        if (singleStructEnum && structs.size() > 1) {
+            emit structureReady(reqId, QStringLiteral("$RXN\n"));
+            return;
+        }
         QList<AtomId> unionAtoms;
         for (const StructureInfo& s : structs) unionAtoms.append(s.atomIds);
         std::sort(unionAtoms.begin(), unionAtoms.end());

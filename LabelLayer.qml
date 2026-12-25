@@ -247,12 +247,13 @@ Item {
                 // When nothing else needs a pill at this vertex, draw the CIP letter
                 // as a small floating label beside the atom's own wedge/hash bond
                 // instead of centered on the vertex -- keeps the bond/vertex clear.
-                if (isChiralCarbon && implicitH === 0 && !canvas.showExplicitH && chiralBondDir[a.id]) {
+                if (isChiralCarbon && implicitH === 0 && !canvas.showExplicitH && !checkWarning && chiralBondDir[a.id]) {
                     const dir = chiralBondDir[a.id]
                     const perpX = -dir.y, perpY = dir.x
                     const cipFontSize = Math.max(9, 11 * root.scale)
-                    const cipOffset = 10 * root.scale
                     ctx.font = "bold " + cipFontSize + "px " + Theme.fontFamilyCss
+                    const cipW = root.measureCached(ctx, cipLabel)
+                    const cipOffset = 10 * root.scale + Math.max(0, (cipW - cipFontSize) * 0.45)
                     ctx.textAlign = "center"
                     ctx.textBaseline = "middle"
                     ctx.fillStyle = Theme.accent

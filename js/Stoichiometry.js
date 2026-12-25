@@ -4,12 +4,51 @@ function rowKeyFor(comp, roleOrdinal) {
     return String(comp.role || "Reactant") + ":" + String(comp.formula || "") + ":" + String(roleOrdinal || 0)
 }
 
+function _minAtomId(atomIds) {
+    if (!Array.isArray(atomIds) || atomIds.length === 0) return null
+    let minId = null
+    for (let i = 0; i < atomIds.length; ++i) {
+        const v = Number(atomIds[i])
+        if (isFinite(v) && (minId === null || v < minId)) minId = v
+    }
+    return minId
+}
+
+function _copyAtomIds(atomIds) {
+    if (!Array.isArray(atomIds) || atomIds.length === 0) return []
+    const out = []
+    for (let i = 0; i < atomIds.length; ++i) {
+        const v = Number(atomIds[i])
+        if (isFinite(v)) out.push(v)
+    }
+    return out
+}
+
+function _normNumStr(val) {
+    return String(val === null || val === undefined ? "" : val).trim().replace(",", ".")
+}
+
 function createDefaultState() {
     return {
         limitingKey: "",
         baseMmol: 10.0,
         entries: {}
     }
+}
+
+function _cloneEntry(e) {
+    const src = e || {}
+    const out = {
+        equiv: src.equiv,
+        spec: src.spec !== undefined ? String(src.spec) : "",
+        actualMg: src.actualMg !== undefined ? String(src.actualMg) : ""
+    }
+    if (Array.isArray(src.atomIds) && src.atomIds.length > 0) {
+        out.atomIds = _copyAtomIds(src.atomIds)
+    }
+    if (src.role !== undefined && src.role !== "") out.role = String(src.role)
+    if (src.formula !== undefined && src.formula !== "") out.formula = String(src.formula)
+    return out
 }
 
 function _cloneState(state) {
@@ -19,12 +58,7 @@ function _cloneState(state) {
         const keys = Object.keys(src.entries)
         for (let i = 0; i < keys.length; ++i) {
             const k = keys[i]
-            const e = src.entries[k] || {}
-            entries[k] = {
-                equiv: e.equiv,
-                spec: e.spec !== undefined ? String(e.spec) : "",
-                actualMg: e.actualMg !== undefined ? String(e.actualMg) : ""
-            }
+            entries[k] = _cloneEntry(src.entries[k])
         }
     }
     return {
@@ -34,8 +68,55 @@ function _cloneState(state) {
     }
 }
 
+function _setEntryMeta(entry, comp) {
+    if (!comp) return
+    if (Array.isArray(comp.atomIds) && comp.atomIds.length > 0) {
+        entry.atomIds = _copyAtomIds(comp.atomIds)
+    }
+    entry.role = String(comp.role || "Reactant")
+    entry.formula = String(comp.formula || "")
+}
+
+function _findComponentByKey(components, keys, targetKey) {
+    for (let i = 0; i < keys.length; ++i) {
+        if (keys[i] === targetKey) return components[i]
+    }
+    return null
+}
+
+function _hasUserValues(entry) {
+    if (!entry) return false
+    const hasEquiv = (entry.equiv !== undefined && isFinite(Number(entry.equiv)) && Number(entry.equiv) !== 1.0)
+    const hasSpec = (entry.spec !== undefined && String(entry.spec).trim() !== "")
+    const hasActual = (entry.actualMg !== undefined && String(entry.actualMg).trim() !== "")
+    return hasEquiv || hasSpec || hasActual
+}
+
+function _jaccardOverlap(a, b) {
+    if (!Array.isArray(a) || !Array.isArray(b) || a.length === 0 || b.length === 0) return 0
+    const setA = {}
+    let sizeA = 0
+    for (let i = 0; i < a.length; ++i) {
+        const k = String(a[i])
+        if (!setA[k]) { setA[k] = true; ++sizeA }
+    }
+    let inter = 0
+    const seenB = {}
+    let sizeB = 0
+    for (let j = 0; j < b.length; ++j) {
+        const k = String(b[j])
+        if (!seenB[k]) {
+            seenB[k] = true
+            ++sizeB
+            if (setA[k]) ++inter
+        }
+    }
+    const union = sizeA + sizeB - inter
+    return union > 0 ? (inter / union) : 0
+}
+
 function parseReagentSpec(specStr) {
-    const s = String(specStr || "").trim()
+    const s = _normNumStr(specStr)
     if (s === "") return { kind: "none", value: 0 }
     const molMatch = s.match(/^([0-9]*\.?[0-9]+)\s*(m|mol\/l|mmol\/ml)$/i)
     if (molMatch) {
@@ -53,7 +134,7 @@ function parseReagentSpec(specStr) {
 function computeVolumeMl(mmol, massMg, specStr) {
     const parsed = parseReagentSpec(specStr)
     if (parsed.kind === "density" && parsed.value > 0) {
-        return (massMg / 1000.0) / parsed.value
+        return massMg > 0 ? (massMg / 1000.0) / parsed.value : null
     }
     if (parsed.kind === "molarity" && parsed.value > 0) {
         return mmol / parsed.value
@@ -63,21 +144,150 @@ function computeVolumeMl(mmol, massMg, specStr) {
 
 function _assignKeys(components) {
     const counts = {}
+    const minCounts = {}
     const keys = []
     const list = components || []
     for (let i = 0; i < list.length; ++i) {
         const c = list[i]
-        const base = String(c.role || "Reactant") + ":" + String(c.formula || "")
-        const ord = counts[base] || 0
-        counts[base] = ord + 1
-        keys.push(rowKeyFor(c, ord))
+        const minId = _minAtomId(c.atomIds)
+        if (minId !== null) {
+            const base = "comp:" + String(minId)
+            const dup = minCounts[base] || 0
+            minCounts[base] = dup + 1
+            keys.push(dup === 0 ? base : (base + ":" + String(dup)))
+        } else {
+            const base = String(c.role || "Reactant") + ":" + String(c.formula || "")
+            const ord = counts[base] || 0
+            counts[base] = ord + 1
+            keys.push(rowKeyFor(c, ord))
+        }
     }
     return keys
 }
 
-function recalculate(components, state) {
+function reconcileState(components, state) {
     const list = components || []
     const st = _cloneState(state)
+    const keys = _assignKeys(list)
+    const hasAtomIdComponents = list.some(function(c) { return _minAtomId(c.atomIds) !== null })
+    if (!hasAtomIdComponents) return st
+
+    const claimedComp = {}
+    const claimedEntry = {}
+    let pass1Matches = 0
+
+    // Pass 1: exact key match ("comp:<minAtomId>")
+    for (let i = 0; i < list.length; ++i) {
+        const k = keys[i]
+        if (Object.prototype.hasOwnProperty.call(st.entries, k)) {
+            claimedComp[i] = true
+            claimedEntry[k] = true
+            _setEntryMeta(st.entries[k], list[i])
+            ++pass1Matches
+        }
+    }
+
+    // Pass 2: atom-ID Jaccard overlap migration (e.g. lowest-ID atom of a molecule deleted)
+    let pass2Matches = 0
+    const allEntryKeys = Object.keys(st.entries)
+    const candidates = []
+    for (let i = 0; i < list.length; ++i) {
+        if (claimedComp[i]) continue
+        const c = list[i]
+        if (!Array.isArray(c.atomIds) || c.atomIds.length === 0) continue
+        for (let j = 0; j < allEntryKeys.length; ++j) {
+            const oldKey = allEntryKeys[j]
+            if (claimedEntry[oldKey] || oldKey.indexOf("comp:") !== 0) continue
+            const e = st.entries[oldKey]
+            const ov = _jaccardOverlap(c.atomIds, e.atomIds)
+            if (ov > 0) candidates.push({ i: i, oldKey: oldKey, ov: ov })
+        }
+    }
+    candidates.sort(function(a, b) { return b.ov - a.ov })
+    for (let cIdx = 0; cIdx < candidates.length; ++cIdx) {
+        const cand = candidates[cIdx]
+        if (claimedComp[cand.i] || claimedEntry[cand.oldKey]) continue
+        const newKey = keys[cand.i]
+        const migrated = _cloneEntry(st.entries[cand.oldKey])
+        _setEntryMeta(migrated, list[cand.i])
+        delete st.entries[cand.oldKey]
+        st.entries[newKey] = migrated
+        if (st.limitingKey === cand.oldKey) st.limitingKey = newKey
+        claimedComp[cand.i] = true
+        claimedEntry[newKey] = true
+        claimedEntry[cand.oldKey] = true
+        ++pass2Matches
+    }
+
+    // Pass 3: whole-document Indigo reload migration (e.g. Standardize/Aromatize minting new AtomIds).
+    // Guarded strictly on zero Pass 1 + Pass 2 matches so deleting one of two identical-formula
+    // molecules never transfers the deleted molecule's values to the survivor.
+    if (pass1Matches === 0 && pass2Matches === 0) {
+        const oldKeys = Object.keys(st.entries)
+        for (let i = 0; i < list.length; ++i) {
+            if (claimedComp[i]) continue
+            const c = list[i]
+            const cRole = String(c.role || "Reactant")
+            const cFormula = String(c.formula || "")
+            for (let j = 0; j < oldKeys.length; ++j) {
+                const oldKey = oldKeys[j]
+                if (claimedEntry[oldKey]) continue
+                const e = st.entries[oldKey]
+                if (e.role === cRole && e.formula === cFormula) {
+                    const newKey = keys[i]
+                    const migrated = _cloneEntry(e)
+                    _setEntryMeta(migrated, c)
+                    delete st.entries[oldKey]
+                    st.entries[newKey] = migrated
+                    if (st.limitingKey === oldKey) st.limitingKey = newKey
+                    claimedComp[i] = true
+                    claimedEntry[newKey] = true
+                    claimedEntry[oldKey] = true
+                    break
+                }
+            }
+        }
+    }
+
+    // Ensure active components retain their atomIds/role/formula metadata so subsequent
+    // setSpec/setActualMg calls (which take only state + key) can migrate across edits.
+    for (let i = 0; i < list.length; ++i) {
+        if (claimedComp[i]) continue
+        const k = keys[i]
+        if (!st.entries[k]) {
+            const fresh = _cloneEntry({})
+            _setEntryMeta(fresh, list[i])
+            st.entries[k] = fresh
+            claimedComp[i] = true
+            claimedEntry[k] = true
+        }
+    }
+
+    // Cap retained unclaimed entries (kept so Ctrl+Z Undo restores deleted component values).
+    const finalKeys = Object.keys(st.entries)
+    const unclaimed = []
+    for (let i = 0; i < finalKeys.length; ++i) {
+        const k = finalKeys[i]
+        if (!claimedEntry[k]) {
+            if (!_hasUserValues(st.entries[k])) {
+                delete st.entries[k]
+            } else {
+                unclaimed.push(k)
+            }
+        }
+    }
+    const maxUnclaimed = 64
+    if (unclaimed.length > maxUnclaimed) {
+        for (let i = 0; i < unclaimed.length - maxUnclaimed; ++i) {
+            delete st.entries[unclaimed[i]]
+        }
+    }
+    return st
+}
+
+function recalculate(components, state) {
+    const list = components || []
+    const st = reconcileState(list, state)
     const keys = _assignKeys(list)
     const reactantKeys = []
     for (let i = 0; i < list.length; ++i) {
@@ -104,12 +314,13 @@ function recalculate(components, state) {
         const mmol = equiv * baseMmol
         const massMg = mmol * mw
         const spec = saved.spec !== undefined ? String(saved.spec) : ""
+        const parsedSpec = parseReagentSpec(spec)
         const volMl = computeVolumeMl(mmol, massMg, spec)
         const actualStr = saved.actualMg !== undefined ? String(saved.actualMg).trim() : ""
-        const actualNum = (actualStr !== "" && !isNaN(Number(actualStr)) && isFinite(Number(actualStr)))
+        const actualNum = (actualStr !== "" && !isNaN(Number(actualStr)) && isFinite(Number(actualStr)) && Number(actualStr) >= 0)
             ? Number(actualStr)
             : null
-        const yieldPct = (c.role === "Product" && actualNum !== null && actualNum >= 0 && massMg > 0)
+        const yieldPct = (c.role === "Product" && actualNum !== null && massMg > 0)
             ? ((actualNum / massMg) * 100.0)
             : null
 
@@ -125,6 +336,7 @@ function recalculate(components, state) {
             mmol: mmol,
             massMg: massMg,
             spec: spec,
+            specInvalid: parsedSpec.kind === "invalid",
             volMl: volMl,
             actualMg: actualStr,
             yieldPct: yieldPct
@@ -139,43 +351,52 @@ function recalculate(components, state) {
 }
 
 function setLimiting(components, state, targetKey) {
-    const calc = recalculate(components, state)
-    const next = _cloneState(state)
+    const list = components || []
+    const next = reconcileState(list, state)
+    const keys = _assignKeys(list)
+    const calc = recalculate(list, next)
     const row = calc.rows.find(function(r) { return r.key === targetKey && r.role === "Reactant" })
     if (!row) return next
     next.limitingKey = targetKey
     if (!next.entries[targetKey]) next.entries[targetKey] = {}
     next.entries[targetKey].equiv = 1.0
+    _setEntryMeta(next.entries[targetKey], _findComponentByKey(list, keys, targetKey))
     return next
 }
 
 function setEquiv(components, state, targetKey, newEquiv) {
-    const val = Number(newEquiv)
-    const next = _cloneState(state)
+    const val = Number(_normNumStr(newEquiv))
+    const list = components || []
+    const next = reconcileState(list, state)
     if (!(val > 0) || !isFinite(val)) return next
-    const calc = recalculate(components, next)
+    const keys = _assignKeys(list)
+    const calc = recalculate(list, next)
     if (targetKey === calc.limitingKey) return next
     if (!next.entries[targetKey]) next.entries[targetKey] = {}
     next.entries[targetKey].equiv = val
+    _setEntryMeta(next.entries[targetKey], _findComponentByKey(list, keys, targetKey))
     return next
 }
 
 function setMmol(components, state, targetKey, newMmol) {
-    const val = Number(newMmol)
-    const next = _cloneState(state)
+    const val = Number(_normNumStr(newMmol))
+    const list = components || []
+    const next = reconcileState(list, state)
     if (!(val > 0) || !isFinite(val)) return next
-    const calc = recalculate(components, next)
+    const keys = _assignKeys(list)
+    const calc = recalculate(list, next)
     if (targetKey === calc.limitingKey) {
         next.baseMmol = val
     } else if (calc.baseMmol > 0) {
         if (!next.entries[targetKey]) next.entries[targetKey] = {}
         next.entries[targetKey].equiv = val / calc.baseMmol
+        _setEntryMeta(next.entries[targetKey], _findComponentByKey(list, keys, targetKey))
     }
     return next
 }
 
 function setMassMg(components, state, targetKey, mw, newMassMg) {
-    const mass = Number(newMassMg)
+    const mass = Number(_normNumStr(newMassMg))
     const mwNum = Number(mw)
     if (!(mass > 0) || !(mwNum > 0) || !isFinite(mass) || !isFinite(mwNum)) return _cloneState(state)
     return setMmol(components, state, targetKey, mass / mwNum)
@@ -184,14 +405,19 @@ function setMassMg(components, state, targetKey, mw, newMassMg) {
 function setSpec(state, targetKey, specStr) {
     const next = _cloneState(state)
     if (!next.entries[targetKey]) next.entries[targetKey] = {}
-    next.entries[targetKey].spec = String(specStr || "")
+    next.entries[targetKey].spec = String(specStr || "").trim()
     return next
 }
 
 function setActualMg(state, targetKey, actualStr) {
     const next = _cloneState(state)
+    const s = _normNumStr(actualStr)
+    if (s !== "") {
+        const n = Number(s)
+        if (isNaN(n) || !isFinite(n) || n < 0) return next
+    }
     if (!next.entries[targetKey]) next.entries[targetKey] = {}
-    next.entries[targetKey].actualMg = String(actualStr || "")
+    next.entries[targetKey].actualMg = s
     return next
 }
 

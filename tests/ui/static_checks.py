@@ -193,6 +193,39 @@ def copy_as_image_uses_the_export_renderer():
     require("RenderScene scene" in read("src/v8_process.cpp").split("bool V8Process::copyAsImage()")[1])
 
 
+def qml_enclosing_block(src, marker):
+    """Text of the QML object block enclosing `marker`."""
+    idx = src.index(marker)
+    depth = 0
+    start = -1
+    for j in range(idx - 1, -1, -1):
+        c = src[j]
+        if c == "}":
+            depth += 1
+        elif c == "{":
+            if depth == 0:
+                start = j
+                break
+            depth -= 1
+    require(start >= 0, f"no enclosing block for {marker}")
+    depth = 0
+    for j in range(start, len(src)):
+        depth += {"{": 1, "}": -1}.get(src[j], 0)
+        if depth == 0:
+            return src[start:j + 1]
+    raise AssertionError(f"unclosed enclosing block for {marker}")
+
+
+@rule
+def ribbon_focus_and_popup_accessibility():
+    rb = read("RibbonBar.qml")
+    popup = qml_enclosing_block(rb, "id: filePopup")
+    require("focus: true" in popup, "filePopup must set focus: true so Escape closes it")
+    for btn_id in ("id: fileTabBtn", "id: tabBtn", "id: overflowBtn", "id: collapseBtn"):
+        block = qml_enclosing_block(rb, btn_id)
+        require("FocusRing {" in block, f"{btn_id} missing FocusRing")
+
+
 @rule
 def tool_labels_cover_all_palette_tools():
     labels_js = read("js/ToolLabels.js")

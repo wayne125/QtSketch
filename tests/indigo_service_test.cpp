@@ -526,6 +526,19 @@ static void test_nameToStructure() {
         CHECK(mol.isEmpty() && src.isEmpty() && err.contains(QLatin1String("Allow online PubChem lookup")),
               "unknown name fails gracefully offline with actionable message");
     }
+
+    // 7. Unicode dash normalization and slash-name PubChem query-param fallback
+    {
+        auto [mol, src, err] = resolveSync(QString::fromUtf8("L\u2212alanine"), false);
+        CHECK(!mol.isEmpty() && src == QLatin1String("dictionary") && err.isEmpty(),
+              "Tier 1 normalizes Unicode minus sign in L-alanine");
+
+        const QUrl slashUrl = NameToStructure::buildPubChemUrl(QStringLiteral("cis/trans-but-2-ene"));
+        const QString encodedSlash = slashUrl.toString(QUrl::FullyEncoded);
+        CHECK(encodedSlash.contains(QLatin1String("/compound/name/property/"))
+              && encodedSlash.contains(QLatin1String("?name=cis%2Ftrans-but-2-ene")),
+              "PubChem URL uses ?name= query parameter when name contains slash");
+    }
 }
 
 static void test_stereoisomers() {
@@ -665,6 +678,151 @@ static void test_stereoisomers() {
         std::printf("  7-center cap: count=%d note=%s\n", int(recs.size()), note.toUtf8().constData());
         CHECK(recs.size() > 0 && recs.size() <= 64 && note.contains(QStringLiteral("6 of 7")) && err.isEmpty(),
               "7 unassigned sites capped at 6 (max 64 combinations) with note");
+    }
+
+    // 8. Preassigned macrocyclic trans double bond + unassigned chiral center stays trans
+    {
+        const unsigned long long sid0 = indigoAllocSessionId();
+        indigoSetSessionId(sid0);
+        QString mfTransC8;
+        int m = indigoLoadMoleculeFromString("OC1CCCCC/C=C/1");
+        if (m >= 0) {
+            indigoLayout(m);
+            // indigoLayout draws cyclooctenol as a convex polygon whose 2D coords reload as CIS.
+            // Reflect one ring neighbor across the C=C axis so the input molfile itself genuinely reloads as TRANS.
+            const int nb = indigoCountBonds(m);
+            for (int bi = 0; bi < nb; ++bi) {
+                int b = indigoGetBond(m, bi);
+                if (b >= 0 && indigoBondOrder(b) == 2) {
+                    int u = indigoSource(b);
+                    int v = indigoDestination(b);
+                    const int vIdx = indigoIndex(v);
+                    float* pu = indigoXYZ(u);
+                    const double ux = pu[0], uy = pu[1];
+                    float* pv = indigoXYZ(v);
+                    const double vx = pv[0], vy = pv[1];
+                    const double dx = vx - ux, dy = vy - uy;
+                    const double lenSq = dx * dx + dy * dy;
+                    int it = indigoIterateNeighbors(u);
+                    int nei;
+                    while (it >= 0 && (nei = indigoNext(it)) > 0) {
+                        if (indigoIndex(nei) != vIdx && lenSq > 1e-8) {
+                            float* pn = indigoXYZ(nei);
+                            const double nx = pn[0] - ux, ny = pn[1] - uy;
+                            const double proj = (nx * dx + ny * dy) / lenSq;
+                            indigoSetXYZ(nei, static_cast<float>(ux + 2.0 * proj * dx - nx),
+                                         static_cast<float>(uy + 2.0 * proj * dy - ny), pn[2]);
+                        }
+                        indigoFree(nei);
+                    }
+                    if (it >= 0) indigoFree(it);
+                    indigoFree(v);
+                    indigoFree(u);
+                }
+                if (b >= 0) indigoFree(b);
+            }
+            indigoMarkStereobonds(m);
+            const char* raw = indigoMolfile(m);
+            if (raw) mfTransC8 = QString::fromUtf8(raw);
+            indigoFree(m);
+        }
+        bool inputIsTrans = false;
+        if (!mfTransC8.isEmpty()) {
+            const int chk = indigoLoadMoleculeFromString(mfTransC8.toUtf8().constData());
+            if (chk >= 0) {
+                for (int bi = 0; bi < indigoCountBonds(chk); ++bi) {
+                    int b = indigoGetBond(chk, bi);
+                    if (b >= 0 && indigoBondOrder(b) == 2 && indigoBondStereo(b) == INDIGO_TRANS) inputIsTrans = true;
+                    if (b >= 0) indigoFree(b);
+                }
+                indigoFree(chk);
+            }
+        }
+        indigoReleaseSessionId(sid0);
+        if (g_testSession != 0) indigoSetSessionId(g_testSession);
+        CHECK(inputIsTrans, "setup: trans-cyclooctenol input molfile genuinely reloads as INDIGO_TRANS");
+
+        QString err;
+        const SdfBatch::Records recs = enumSync(mfTransC8, nullptr, &err);
+        bool allTrans = (recs.size() == 2);
+        const unsigned long long sid = indigoAllocSessionId();
+        indigoSetSessionId(sid);
+        for (const auto& r : recs) {
+            const int rm = indigoLoadMoleculeFromString(r.molfileText.toUtf8().constData());
+            bool foundTrans = false;
+            if (rm >= 0) {
+                const int nb = indigoCountBonds(rm);
+                for (int bi = 0; bi < nb; ++bi) {
+                    int b = indigoGetBond(rm, bi);
+                    if (b >= 0) {
+                        if (indigoBondOrder(b) == 2 && indigoBondStereo(b) == INDIGO_TRANS) foundTrans = true;
+                        indigoFree(b);
+                    }
+                }
+                indigoFree(rm);
+            }
+            if (!foundTrans) allTrans = false;
+        }
+        indigoReleaseSessionId(sid);
+        if (g_testSession != 0) indigoSetSessionId(g_testSession);
+        std::printf("  trans-cyclooctenol stereoisomers: %d allTrans=%d\n", int(recs.size()), int(allTrans));
+        CHECK(recs.size() == 2 && allTrans && err.isEmpty(),
+              "preassigned macrocyclic trans C=C preserved across stereoisomer enumeration");
+    }
+
+    // 9. Wavy-bond (INDIGO_EITHER) stereocenter enumerates 2 distinct R/S enantiomers
+    {
+        EditableMolecule em(makeMolAtBL("CC(O)CC", 1.5));
+        BondId wedge = -1;
+        for (BondId bid : em.bondIds()) {
+            AtomId a = -1, b = -1;
+            if (em.bondOrder(bid) == 1 && em.bondEndpoints(bid, a, b)) {
+                if (em.atomSymbol(a) == QStringLiteral("O") || em.atomSymbol(b) == QStringLiteral("O")) {
+                    wedge = bid;
+                    break;
+                }
+            }
+        }
+        if (wedge >= 0) em.setBondStereo(wedge, EditableMolecule::Direction::Either);
+        const QString wavyMf = em.molfileForNaming();
+        QString err;
+        const SdfBatch::Records recs = enumSync(wavyMf, nullptr, &err);
+        std::printf("  wavy 2-butanol stereoisomers: %d\n", int(recs.size()));
+        CHECK(recs.size() == 2 && err.isEmpty(),
+              "wavy-bond (INDIGO_EITHER) stereocenter enumerates 2 enantiomers");
+    }
+
+    // 10. Enhanced stereo group (INDIGO_AND / INDIGO_OR) preserved via molfileForNaming()
+    {
+        EditableMolecule em(makeMolAtBL("C[C@H](O)[C@H](N)C(=O)O", 1.5));
+        AtomId firstCenter = -1;
+        for (AtomId aid : em.atomIds()) {
+            if (em.stereocenterType(aid) > 0) { firstCenter = aid; break; }
+        }
+        if (firstCenter >= 0) em.setStereocenterGroup(firstCenter, INDIGO_AND, 1);
+        const QString mfGroup = em.molfileForNaming();
+        QString err;
+        const SdfBatch::Records recs = enumSync(mfGroup, nullptr, &err);
+        bool keptAnd = false;
+        const unsigned long long sid = indigoAllocSessionId();
+        indigoSetSessionId(sid);
+        if (!recs.isEmpty()) {
+            const int rm = indigoLoadMoleculeFromString(recs[0].molfileText.toUtf8().constData());
+            if (rm >= 0) {
+                const int it = indigoIterateAtoms(rm);
+                int a;
+                while (it >= 0 && (a = indigoNext(it)) > 0) {
+                    if (indigoStereocenterType(a) == INDIGO_AND && indigoStereocenterGroup(a) == 1) keptAnd = true;
+                    indigoFree(a);
+                }
+                if (it >= 0) indigoFree(it);
+                indigoFree(rm);
+            }
+        }
+        indigoReleaseSessionId(sid);
+        if (g_testSession != 0) indigoSetSessionId(g_testSession);
+        CHECK(recs.size() == 1 && keptAnd && err.isEmpty(),
+              "enhanced stereo (&1) center stays fixed and preserved in output molfile");
     }
 }
 

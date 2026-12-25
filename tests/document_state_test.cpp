@@ -6693,6 +6693,41 @@ static void test_phase2StereoInversionAndGroups() {
         doc.undo();
         CHECK(doc.molecule().stereocenterType(c1) == 1 && doc.molecule().stereocenterType(c2) == 1,
               "phase2: undo twice restores both centers to INDIGO_ABS");
+
+        // Assigning or2 -> abs clears group id to 0 and keeps user-drawn wedge bond intact;
+        // Undo restores or2 and the original wedge bond; molfileForNaming keeps OR/AND groups.
+        BondId wedgeBefore = -1;
+        EditableMolecule::Direction dirBefore = EditableMolecule::Direction::None;
+        for (BondId bid : doc.molecule().bondIds()) {
+            const auto d = doc.molecule().bondStereoDirectionEnum(bid);
+            if (d == EditableMolecule::Direction::Up || d == EditableMolecule::Direction::Down) {
+                wedgeBefore = bid;
+                dirBefore = d;
+                break;
+            }
+        }
+        doc.selectAtom(c1);
+        CHECK(doc.assignStereoGroup(QStringLiteral("or"), 2), "phase2: assign or2 to c1");
+        CHECK(doc.molecule().stereocenterType(c1) == 2 && doc.molecule().stereocenterGroup(c1) == 2,
+              "phase2: c1 is or2");
+        if (wedgeBefore >= 0) {
+            CHECK(doc.molecule().bondStereoDirectionEnum(wedgeBefore) == dirBefore,
+                  "phase2: assignStereoGroup preserves drawn wedge bond");
+        }
+        const QString namingMf = doc.molecule().molfileForNaming();
+        CHECK(!namingMf.isEmpty() && namingMf.contains(QStringLiteral("V3000")) &&
+              namingMf.contains(QStringLiteral("STEREL2")),
+              "phase2: molfileForNaming preserves V3000 enhanced stereo groups");
+        CHECK(doc.assignStereoGroup(QStringLiteral("abs"), 0), "phase2: reassign c1 to abs");
+        CHECK(doc.molecule().stereocenterType(c1) == 1 && doc.molecule().stereocenterGroup(c1) == 0,
+              "phase2: abs resets stereocenter group number to 0");
+        doc.undo();
+        CHECK(doc.molecule().stereocenterType(c1) == 2 && doc.molecule().stereocenterGroup(c1) == 2,
+              "phase2: undo restores or2 group from snapshot");
+        if (wedgeBefore >= 0) {
+            CHECK(doc.molecule().bondStereoDirectionEnum(wedgeBefore) == dirBefore,
+                  "phase2: undo restores original wedge bond");
+        }
     }
 }
 
@@ -6809,6 +6844,59 @@ static void test_phase3ReactionBalance() {
         addLaidOutAt(doc.molecule(), "c1ccccc1", 0.0, 0.0);
         const ReactionAnalysisResult r = ReactionAnalysis::analyze(doc.molecule(), 1.5);
         CHECK(!r.valid && !r.error.isEmpty(), "phase3: single molecule without arrow rejected");
+    }
+
+    // 7. Mechanism-only arrow rejected
+    {
+        DocumentState doc;
+        addLaidOutAt(doc.molecule(), "OC(=O)c1ccccc1O", -6.0, 0.0);
+        const RxnArrowId aid = doc.molecule().addRxnArrow(-1.0, 0.0, 2.0, 0.0);
+        doc.molecule().setRxnArrowMode(aid, QStringLiteral("curved-mechanism"));
+        addLaidOutAt(doc.molecule(), "CC(=O)O", 6.0, 0.0);
+        const ReactionAnalysisResult r = ReactionAnalysis::analyze(doc.molecule(), 1.5);
+        CHECK(!r.valid && r.error.contains(QStringLiteral("No reaction arrow on canvas")),
+              "phase3: mechanism-only arrow rejected");
+    }
+
+    // 8. Catalyst threshold scales with effective bond length (0.5x and 2.0x rescale)
+    {
+        DocumentState doc;
+        addLaidOutAt(doc.molecule(), "CC(=O)O", -6.0, 0.0);
+        doc.molecule().addRxnArrow(-1.0, 0.0, 2.0, 0.0);
+        // Place catalyst at perp = 0.9 at default bond length 1.5 (> 0.6 threshold).
+        // When rescaled 0.5x (bond length 0.75), perp becomes 0.45 (< 0.6 old hardcoded, > 0.3 scaled).
+        doc.molecule().addAtom(QStringLiteral("H"), 0.5, 0.9);
+        addLaidOutAt(doc.molecule(), "CC(=O)O", 6.0, 0.0);
+        const ReactionAnalysisResult rBase = ReactionAnalysis::analyze(doc.molecule(), 1.5);
+        CHECK(rBase.valid && rBase.catalystCount == 1 && rBase.balanced,
+              "phase3: catalyst at perp=0.9 classified as catalyst at BL=1.5");
+
+        DrawingStyle sHalf = doc.drawingStyle();
+        sHalf.bondLength = 0.75;
+        doc.applyDrawingStyleWithRescale(sHalf);
+        const ReactionAnalysisResult rHalf = ReactionAnalysis::analyze(doc.molecule(), 0.75);
+        CHECK(rHalf.valid && rHalf.catalystCount == 1 && rHalf.balanced,
+              "phase3: catalyst stays catalyst after 0.5x rescale (BL=0.75)");
+
+        DrawingStyle sDouble = doc.drawingStyle();
+        sDouble.bondLength = 3.0;
+        doc.applyDrawingStyleWithRescale(sDouble);
+        const ReactionAnalysisResult rDouble = ReactionAnalysis::analyze(doc.molecule(), 3.0);
+        CHECK(rDouble.valid && rDouble.catalystCount == 1 && rDouble.balanced,
+              "phase3: catalyst stays catalyst after 2.0x rescale (BL=3.0)");
+    }
+
+    // 9. 1D horizontal molecule (height == 0) is included in reactionBBox
+    {
+        DocumentState doc;
+        const AtomId h = doc.molecule().addAtom(QStringLiteral("H"), -12.0, 0.0);
+        const AtomId cl = doc.molecule().addAtom(QStringLiteral("Cl"), -10.5, 0.0);
+        doc.molecule().addBond(h, cl, 1);
+        doc.molecule().addRxnArrow(-1.0, 0.0, 2.0, 0.0);
+        addLaidOutAt(doc.molecule(), "Cl", 6.0, 0.0);
+        const ReactionAnalysisResult r = ReactionAnalysis::analyze(doc.molecule(), 1.5);
+        CHECK(r.valid && r.reactionBBox.left() <= -11.9,
+              "phase3: 1D horizontal structure contributes to reactionBBox");
     }
 }
 

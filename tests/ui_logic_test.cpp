@@ -96,6 +96,38 @@ static void test_stoichiometryMath() {
               "var txt = toCanvasText(c1, 'Balanced (C11H12O6 · Charge 0)');"
               "csv.indexOf('C9H8O4') !== -1 && csv.indexOf('84.9') !== -1 && txt.indexOf('Aspirin') !== -1 && txt.indexOf('84.9%') !== -1") == QLatin1String("true"),
           "toCsv and toCanvasText include formulas and yield");
+
+    // Regression: same-formula products keep identity across reorder, delete, min-AtomId edit, and validation
+    run(js,
+        "var dup = ["
+        "  { index: 0, role: 'Reactant', name: 'A', formula: 'C4H8O', mw: 72.107, atomIds: [100, 101] },"
+        "  { index: 1, role: 'Product',  name: 'P1', formula: 'C4H8O', mw: 72.107, atomIds: [1, 2, 3] },"
+        "  { index: 2, role: 'Product',  name: 'P2', formula: 'C4H8O', mw: 72.107, atomIds: [10, 11, 12] }"
+        "];"
+        "var ds = createDefaultState();"
+        "var dc0 = recalculate(dup, ds);"
+        "ds = reconcileState(dup, ds);"
+        "ds = setActualMg(ds, dc0.rows[1].key, '800.0');"
+        "ds = setActualMg(ds, dc0.rows[2].key, '1530.0');"
+        "var dcReordered = recalculate([dup[0], dup[2], dup[1]], ds);"
+        "var dcDeleted = recalculate([dup[0], dup[2]], ds);"
+        "var dupEdited = [dup[0], { index: 1, role: 'Product', name: 'P2', formula: 'C4H8O', mw: 72.107, atomIds: [11, 12] }];"
+        "var dcEdited = recalculate(dupEdited, ds);"
+        "var dsBad = setActualMg(ds, dc0.rows[2].key, '-50');"
+        "var dsBad2 = setActualMg(dsBad, dc0.rows[2].key, 'abc');"
+        "var dsComma = setActualMg(dsBad2, dc0.rows[2].key, '12,5');");
+    CHECK(run(js, "dcReordered.rows[1].actualMg === '1530.0' && dcReordered.rows[2].actualMg === '800.0'") == QLatin1String("true"),
+          "reordering same-formula products preserves each row's actualMg");
+    CHECK(run(js, "dcDeleted.rows[1].actualMg === '1530.0'") == QLatin1String("true"),
+          "deleting first of two same-formula products preserves survivor's actualMg");
+    CHECK(run(js, "dcEdited.rows[1].key === 'comp:11' && dcEdited.rows[1].actualMg === '1530.0'") == QLatin1String("true"),
+          "deleting lowest AtomId migrates saved entry via Jaccard overlap");
+    CHECK(run(js, "dsBad.entries[dc0.rows[2].key].actualMg === '1530.0' && dsBad2.entries[dc0.rows[2].key].actualMg === '1530.0' && dsComma.entries[dc0.rows[2].key].actualMg === '12.5'") == QLatin1String("true"),
+          "invalid negative/non-numeric actualMg rejected and comma decimal normalized");
+    CHECK(run(js, "computeVolumeMl(10.0, 0.0, '1.08 g/mL') === null") == QLatin1String("true"),
+          "density volume returns null when massMg is 0 (e.g. mw == 0 catalyst)");
+    CHECK(run(js, "parseReagentSpec('500 mM').kind === 'invalid'") == QLatin1String("true"),
+          "unsupported reagent spec unit flagged invalid");
 }
 
 int main(int argc, char** argv) {

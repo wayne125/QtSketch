@@ -397,7 +397,7 @@ Rectangle {
                         ToolTip.text: "Include Formula when copying to canvas"
                     }
                     Text { textFormat: Text.PlainText; text: "Formula";   color: Theme.textSecondary; font { pixelSize: Theme.fontSizeLabel; family: Theme.fontFamily } }
-                    Text { textFormat: Text.RichText;  text: root._formulaHtml(root.molFormula || "—"); color: Theme.textPrimary; font { pixelSize: Theme.fontSizeLabel; family: Theme.fontFamily } Layout.fillWidth: true; elide: Text.ElideRight }
+                    Text { textFormat: Text.StyledText; text: root._formulaHtml(root.molFormula || "—"); color: Theme.textPrimary; font { pixelSize: Theme.fontSizeLabel; family: Theme.fontFamily } Layout.fillWidth: true; elide: Text.ElideRight }
                     CheckBox { padding: 0; checked: root.isPropTicked("mw");    onToggled: root.setPropTicked("mw", checked); Accessible.name: "Include molecular weight when copying to canvas" }
                     Text { textFormat: Text.PlainText; text: "MW";        color: Theme.textSecondary; font { pixelSize: Theme.fontSizeLabel; family: Theme.fontFamily } }
                     Text { textFormat: Text.PlainText; text: root._fmtNum(root.molMW, 3, " g/mol"); color: Theme.textPrimary; font { pixelSize: Theme.fontSizeLabel; family: Theme.fontMono } Layout.fillWidth: true; elide: Text.ElideRight }

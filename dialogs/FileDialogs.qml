@@ -260,8 +260,17 @@ Item {
         onAccepted: {
             let targetUrl = stoichiometryCsvSaveDialog.selectedFile
             const typed = targetUrl.toString()
-            if (!/\.csv$/i.test(typed)) {
-                targetUrl = Qt.url(typed + ".csv")
+            const exts = selectedNameFilter.extensions
+            if (!/\.csv$/i.test(typed) && exts && exts.length > 0 && exts[0] !== "*" && exts[0] !== "") {
+                const withExt = Qt.url(typed + "." + exts[0])
+                if (win.fileIO.exists(withExt)) {
+                    win.messageDialogsGroup.workerErrorDialog.errorText =
+                        "Export CSV: " + withExt + " already exists. Type the full file name, with its .csv extension, to replace it."
+                    win.messageDialogsGroup.workerErrorDialog.severe = false
+                    win.messageDialogsGroup.workerErrorDialog.open()
+                    return
+                }
+                targetUrl = withExt
             }
             if (!win.fileIO.write(targetUrl, pendingCsvText)) {
                 win.messageDialogsGroup.workerErrorDialog.errorText =
