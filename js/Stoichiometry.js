@@ -41,7 +41,8 @@ function _cloneEntry(e) {
     const out = {
         equiv: src.equiv,
         spec: src.spec !== undefined ? String(src.spec) : "",
-        actualMg: src.actualMg !== undefined ? String(src.actualMg) : ""
+        actualMg: src.actualMg !== undefined ? String(src.actualMg) : "",
+        active: src.active !== false
     }
     if (Array.isArray(src.atomIds) && src.atomIds.length > 0) {
         out.atomIds = _copyAtomIds(src.atomIds)
@@ -183,6 +184,7 @@ function reconcileState(components, state) {
             claimedComp[i] = true
             claimedEntry[k] = true
             _setEntryMeta(st.entries[k], list[i])
+            st.entries[k].active = true
             ++pass1Matches
         }
     }
@@ -210,6 +212,7 @@ function reconcileState(components, state) {
         const newKey = keys[cand.i]
         const migrated = _cloneEntry(st.entries[cand.oldKey])
         _setEntryMeta(migrated, list[cand.i])
+        migrated.active = true
         delete st.entries[cand.oldKey]
         st.entries[newKey] = migrated
         if (st.limitingKey === cand.oldKey) st.limitingKey = newKey
@@ -233,10 +236,12 @@ function reconcileState(components, state) {
                 const oldKey = oldKeys[j]
                 if (claimedEntry[oldKey]) continue
                 const e = st.entries[oldKey]
+                if (!e || e.active === false) continue
                 if (e.role === cRole && e.formula === cFormula) {
                     const newKey = keys[i]
                     const migrated = _cloneEntry(e)
                     _setEntryMeta(migrated, c)
+                    migrated.active = true
                     delete st.entries[oldKey]
                     st.entries[newKey] = migrated
                     if (st.limitingKey === oldKey) st.limitingKey = newKey
@@ -257,6 +262,7 @@ function reconcileState(components, state) {
         if (!st.entries[k]) {
             const fresh = _cloneEntry({})
             _setEntryMeta(fresh, list[i])
+            fresh.active = true
             st.entries[k] = fresh
             claimedComp[i] = true
             claimedEntry[k] = true
@@ -272,6 +278,7 @@ function reconcileState(components, state) {
             if (!_hasUserValues(st.entries[k])) {
                 delete st.entries[k]
             } else {
+                st.entries[k].active = false
                 unclaimed.push(k)
             }
         }
@@ -360,6 +367,7 @@ function setLimiting(components, state, targetKey) {
     next.limitingKey = targetKey
     if (!next.entries[targetKey]) next.entries[targetKey] = {}
     next.entries[targetKey].equiv = 1.0
+    next.entries[targetKey].active = true
     _setEntryMeta(next.entries[targetKey], _findComponentByKey(list, keys, targetKey))
     return next
 }
@@ -374,6 +382,7 @@ function setEquiv(components, state, targetKey, newEquiv) {
     if (targetKey === calc.limitingKey) return next
     if (!next.entries[targetKey]) next.entries[targetKey] = {}
     next.entries[targetKey].equiv = val
+    next.entries[targetKey].active = true
     _setEntryMeta(next.entries[targetKey], _findComponentByKey(list, keys, targetKey))
     return next
 }
@@ -390,6 +399,7 @@ function setMmol(components, state, targetKey, newMmol) {
     } else if (calc.baseMmol > 0) {
         if (!next.entries[targetKey]) next.entries[targetKey] = {}
         next.entries[targetKey].equiv = val / calc.baseMmol
+        next.entries[targetKey].active = true
         _setEntryMeta(next.entries[targetKey], _findComponentByKey(list, keys, targetKey))
     }
     return next
@@ -406,6 +416,7 @@ function setSpec(state, targetKey, specStr) {
     const next = _cloneState(state)
     if (!next.entries[targetKey]) next.entries[targetKey] = {}
     next.entries[targetKey].spec = String(specStr || "").trim()
+    next.entries[targetKey].active = true
     return next
 }
 
@@ -418,6 +429,7 @@ function setActualMg(state, targetKey, actualStr) {
     }
     if (!next.entries[targetKey]) next.entries[targetKey] = {}
     next.entries[targetKey].actualMg = s
+    next.entries[targetKey].active = true
     return next
 }
 

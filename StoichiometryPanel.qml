@@ -19,7 +19,9 @@ Rectangle {
     readonly property var calcRows: calcResult && calcResult.rows ? calcResult.rows : []
 
     property var _statesByDocId: ({})
+    property var _tableTextIdByDocId: ({})
     property int _activeDocId: -1
+    property int _analysisDocId: -1
     readonly property int currentDocId: (typeof DocumentManager !== "undefined" && DocumentManager) ? DocumentManager.activeDocId : -1
     property int _lastEditRev: -1
     property Item _activeEditor: null
@@ -102,12 +104,27 @@ Rectangle {
         if (root.visible) root.refreshAnalysis()
     }
 
+    function ensureFreshAnalysis() {
+        if (refreshDebounce.running || (root.sketch && root.sketch.editRevision() !== root._lastEditRev)) {
+            refreshDebounce.stop()
+            root.refreshAnalysis()
+        }
+    }
+
     function refreshAnalysis() {
         if (!root.sketch) {
             root.analysis = { valid: false, error: "No active document.", balanced: false, summary: "", detail: "", components: [], bbox: null }
             root.calcResult = { limitingKey: "", baseMmol: 10.0, rows: [] }
+            root._analysisDocId = -1
             root.syncRowsModel([])
             return
+        }
+        // During a tab switch, currentDocId and sketch update in separate notifications.
+        // Wait until both refer to the same document before reconciling or saving state.
+        if (typeof DocumentManager !== "undefined" && DocumentManager) {
+            if (root._activeDocId < 0 || DocumentManager.documentFor(root._activeDocId) !== root.sketch) {
+                return
+            }
         }
         const raw = root.sketch.analyzeReactionJson()
         let parsed = null
@@ -119,6 +136,7 @@ Rectangle {
         if (!parsed) {
             root.analysis = { valid: false, error: "Could not analyze reaction.", balanced: false, summary: "", detail: "", components: [], bbox: null }
             root.calcResult = { limitingKey: "", baseMmol: 10.0, rows: [] }
+            root._analysisDocId = -1
             root.syncRowsModel([])
             return
         }
@@ -138,6 +156,7 @@ Rectangle {
             root.syncRowsModel([])
         }
         root._lastEditRev = root.sketch.editRevision()
+        root._analysisDocId = root._activeDocId
     }
 
     function applyUserState(nextState) {
@@ -147,7 +166,7 @@ Rectangle {
             mapCopy[root._activeDocId] = nextState
             root._statesByDocId = mapCopy
         }
-        if (root.analysis && root.analysis.valid && root.analysis.components) {
+        if (root._analysisDocId === root._activeDocId && root.analysis && root.analysis.valid && root.analysis.components) {
             root.calcResult = Stoichiometry.recalculate(root.analysis.components, root.userState)
             root.syncRowsModel(root.calcResult.rows)
         }
@@ -155,16 +174,25 @@ Rectangle {
 
     function placeTableOnCanvas() {
         root.commitActiveEditor(false)
-        if (!root.sketch || root.calcRows.length === 0) return
+        root.ensureFreshAnalysis()
+        if (!root.sketch || !root.analysis.valid || root.calcRows.length === 0) return
         const summary = root.analysis && root.analysis.summary ? root.analysis.summary : ""
         const text = Stoichiometry.toCanvasText(root.calcResult, summary)
+        const docId = root._activeDocId
         const texts = (root.sketch.primitives && root.sketch.primitives.texts) ? root.sketch.primitives.texts : []
-        for (let i = 0; i < texts.length; ++i) {
-            const t = texts[i]
-            if (t && typeof t.content === "string" && t.content.indexOf("Reaction Stoichiometry") === 0) {
-                root.sketch.updateText(t.id, text, !!t.bold, !!t.italic)
-                return
+        if (docId >= 0 && Object.prototype.hasOwnProperty.call(root._tableTextIdByDocId, docId)) {
+            const ownedId = root._tableTextIdByDocId[docId]
+            for (let i = 0; i < texts.length; ++i) {
+                const t = texts[i]
+                if (t && t.id === ownedId) {
+                    root.sketch.updateText(t.id, text, !!t.bold, !!t.italic)
+                    return
+                }
             }
+        }
+        const beforeIds = {}
+        for (let i = 0; i < texts.length; ++i) {
+            if (texts[i]) beforeIds[texts[i].id] = true
         }
         const bl = (root.win && root.win.activeCanvas && root.win.activeCanvas.bondLength > 0)
             ? root.win.activeCanvas.bondLength
@@ -178,11 +206,24 @@ Rectangle {
             y = bbox.bottom + 1.4
         }
         root.sketch.addText(text, x, y, false, false)
+        if (docId >= 0) {
+            const afterTexts = (root.sketch.primitives && root.sketch.primitives.texts) ? root.sketch.primitives.texts : []
+            for (let i = 0; i < afterTexts.length; ++i) {
+                const t = afterTexts[i]
+                if (t && !beforeIds[t.id]) {
+                    const tMap = Object.assign({}, root._tableTextIdByDocId)
+                    tMap[docId] = t.id
+                    root._tableTextIdByDocId = tMap
+                    break
+                }
+            }
+        }
     }
 
     function exportCsv() {
         root.commitActiveEditor(false)
-        if (!root.win || !root.win.fileDialogsGroup || root.calcRows.length === 0) return
+        root.ensureFreshAnalysis()
+        if (!root.win || !root.win.fileDialogsGroup || !root.sketch || !root.analysis.valid || root.calcRows.length === 0) return
         const summary = root.analysis && root.analysis.summary ? root.analysis.summary : ""
         const csvText = Stoichiometry.toCsv(root.calcResult, summary)
         root.win.fileDialogsGroup.stoichiometryCsvSaveDialog.pendingCsvText = csvText
@@ -226,6 +267,16 @@ Rectangle {
                 else changed = true
             }
             if (changed) root._statesByDocId = pruned
+            const tCur = root._tableTextIdByDocId
+            const tPruned = {}
+            let tChanged = false
+            const tKeys = Object.keys(tCur)
+            for (let j = 0; j < tKeys.length; ++j) {
+                const k = tKeys[j]
+                if (keep[k]) tPruned[k] = tCur[k]
+                else tChanged = true
+            }
+            if (tChanged) root._tableTextIdByDocId = tPruned
         }
     }
 
@@ -367,11 +418,13 @@ Rectangle {
                 ScrollBar.horizontal: ScrollBar { policy: ScrollBar.AsNeeded }
 
                 WheelHandler {
+                    orientation: Qt.Horizontal
                     enabled: tableHScroll.contentWidth > tableHScroll.width
                     acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
                     onWheel: function(event) {
-                        if (Math.abs(event.angleDelta.x) > 0) {
-                            tableHScroll.contentX = Math.max(0, Math.min(tableHScroll.contentWidth - tableHScroll.width, tableHScroll.contentX - event.angleDelta.x))
+                        const dx = event.pixelDelta.x !== 0 ? event.pixelDelta.x : event.angleDelta.x
+                        if (dx !== 0) {
+                            tableHScroll.contentX = Math.max(0, Math.min(tableHScroll.contentWidth - tableHScroll.width, tableHScroll.contentX - dx))
                             event.accepted = true
                         }
                     }

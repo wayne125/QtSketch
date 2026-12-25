@@ -1245,7 +1245,7 @@ int enforceCisTransAndReload(int mol, const QList<QPair<int, int>>& requiredBond
             if (b < 0) continue;
             const int gotSt = indigoBondStereo(b);
             indigoFree(b);
-            if ((gotSt == INDIGO_CIS || gotSt == INDIGO_TRANS) && gotSt != req.second) {
+            if (gotSt != req.second) {
                 reflectNeighborsAcrossBond(mol, req.first);
                 indigoMarkStereobonds(mol);
                 indigoFree(rel);
@@ -1257,7 +1257,7 @@ int enforceCisTransAndReload(int mol, const QList<QPair<int, int>>& requiredBond
             }
         }
         if (!anyFixed) {
-            return rel;
+            break;
         }
     }
 
@@ -1267,7 +1267,7 @@ int enforceCisTransAndReload(int mol, const QList<QPair<int, int>>& requiredBond
         if (b < 0) continue;
         const int gotSt = indigoBondStereo(b);
         indigoFree(b);
-        if ((gotSt == INDIGO_CIS || gotSt == INDIGO_TRANS) && gotSt != req.second) {
+        if (gotSt != req.second) {
             indigoFree(rel);
             mfOut.clear();
             return -1;
@@ -1461,18 +1461,23 @@ StereoisomerEnumResult runStereoisomerEnumeration(const QString& molfile) {
             return out;
         }
         indigoResetSymmetricCisTrans(seed);
+        QList<QPair<int, int>> stereogenicFixedBonds;
         bool fixedFlipped = false;
         for (const auto& fb : fixedBondList) {
             int b = indigoGetBond(seed, fb.first);
             if (b >= 0) {
                 const int curSt = indigoBondStereo(b);
-                if ((curSt == INDIGO_CIS || curSt == INDIGO_TRANS) && curSt != fb.second) {
-                    indigoInvertStereo(b);
-                    fixedFlipped = true;
+                if (curSt == INDIGO_CIS || curSt == INDIGO_TRANS) {
+                    stereogenicFixedBonds.append(fb);
+                    if (curSt != fb.second) {
+                        indigoInvertStereo(b);
+                        fixedFlipped = true;
+                    }
                 }
                 indigoFree(b);
             }
         }
+        fixedBondList = stereogenicFixedBonds;
         if (fixedFlipped) {
             indigoLayout(seed);
             indigoMarkStereobonds(seed);
@@ -1633,10 +1638,21 @@ StereoisomerEnumResult runStereoisomerEnumeration(const QString& molfile) {
                 indigoShiftAll(cand, false, oldCenter.x() - newCenter.x(), oldCenter.y() - newCenter.y());
 
                 // indigoLayout draws macrocycles (size >= 8) as convex polygons, which can collapse
-                // a requested or preassigned trans double bond back to cis. Reflect neighbors across
-                // the C=C axis and reload after each fix so both fixed and enumerated bonds survive.
+                // a requested or preassigned trans double bond back to cis. Skip bonds legitimately
+                // cleared to 0 by indigoResetSymmetricCisTrans, then verify/repair the rest.
+                QList<QPair<int, int>> activeRequiredBonds;
+                for (const auto& req : requiredBonds) {
+                    int b = indigoGetBond(cand, req.first);
+                    if (b >= 0) {
+                        const int curSt = indigoBondStereo(b);
+                        indigoFree(b);
+                        if (curSt == INDIGO_CIS || curSt == INDIGO_TRANS) {
+                            activeRequiredBonds.append(req);
+                        }
+                    }
+                }
                 QString mfStr;
-                int cr = enforceCisTransAndReload(cand, requiredBonds, mfStr);
+                int cr = enforceCisTransAndReload(cand, activeRequiredBonds, mfStr);
                 indigoFree(cand);
                 if (cr < 0) continue;
 

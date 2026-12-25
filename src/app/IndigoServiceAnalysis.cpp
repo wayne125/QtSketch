@@ -210,7 +210,7 @@ static QJsonArray parseCheckReport(const QString &rawReport) {
 }
 
 void IndigoService::checkStructure(const QString &molfile, int requestId) {
-    if (molfile.isEmpty()) { emit checkFinished(requestId, "No structure to check."); emit checkIssuesReady(requestId, "{\"issues\":[]}"); return; }
+    if (molfile.isEmpty()) { emit checkFinished(requestId, "No structure to check."); emit checkIssuesReady(requestId, QStringLiteral("{\"failed\":true,\"issues\":[]}")); return; }
     bool isRxn = isReactionFormat(molfile);
     QPointer<IndigoService> self = this;
     (void)QtConcurrent::run([self, molfile, isRxn, requestId]() {
@@ -255,11 +255,11 @@ void IndigoService::checkStructure(const QString &molfile, int requestId) {
                     checkComponents(indigoIterateProducts(rx), "Product");
                     checkComponents(indigoIterateCatalysts(rx), "Catalyst");
                     report = lines.isEmpty() ? "No problems found." : lines.join("\n");
+                    structured = "{\"issues\":[]}";
                     indigoFree(rx);
                 } else {
                     report = QString("Parse error: %1").arg(indigoGetLastError());
                 }
-                structured = "{\"issues\":[]}";
             } else {
                 int mol = loadMoleculeTolerant(sanitizeMolfileForAnalysis(molfile).toUtf8().constData());
                 if (mol >= 0) {
@@ -298,7 +298,7 @@ void IndigoService::checkStructure(const QString &molfile, int requestId) {
         indigoReleaseSessionId(sid);
         emitOnGuiThread(self, [report, structured, requestId](IndigoService *s) {
             emit s->checkFinished(requestId, report.isEmpty() ? "{}" : report);
-            emit s->checkIssuesReady(requestId, structured.isEmpty() ? "{\"issues\":[]}" : structured);
+            emit s->checkIssuesReady(requestId, structured.isEmpty() ? QStringLiteral("{\"failed\":true,\"issues\":[]}") : structured);
         });
     });
 }

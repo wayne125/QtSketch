@@ -6898,6 +6898,24 @@ static void test_phase3ReactionBalance() {
         CHECK(r.valid && r.reactionBBox.left() <= -11.9,
               "phase3: 1D horizontal structure contributes to reactionBBox");
     }
+
+    // 10. Multi-step reaction (2 non-mechanism arrows) rejected; 1 reaction + 1 mechanism arrow accepted
+    {
+        DocumentState doc;
+        addLaidOutAt(doc.molecule(), "CC(=O)O", -8.0, 0.0);
+        doc.molecule().addRxnArrow(-5.0, 0.0, -2.0, 0.0);
+        addLaidOutAt(doc.molecule(), "CC(=O)O", 0.0, 0.0);
+        const RxnArrowId a2 = doc.molecule().addRxnArrow(3.0, 0.0, 6.0, 0.0);
+        addLaidOutAt(doc.molecule(), "CC(=O)O", 9.0, 0.0);
+        const ReactionAnalysisResult rMulti = ReactionAnalysis::analyze(doc.molecule(), 1.5);
+        CHECK(!rMulti.valid && rMulti.error.contains(QStringLiteral("Multiple reaction arrows")),
+              "phase3: multiple non-mechanism reaction arrows rejected");
+
+        doc.molecule().setRxnArrowMode(a2, QStringLiteral("curved-mechanism"));
+        const ReactionAnalysisResult rOnePlusMech = ReactionAnalysis::analyze(doc.molecule(), 1.5);
+        CHECK(rOnePlusMech.valid,
+              "phase3: single reaction arrow plus curved mechanism arrow accepted");
+    }
 }
 
 int main() {

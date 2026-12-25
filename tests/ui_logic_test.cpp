@@ -128,6 +128,24 @@ static void test_stoichiometryMath() {
           "density volume returns null when massMg is 0 (e.g. mw == 0 catalyst)");
     CHECK(run(js, "parseReagentSpec('500 mM').kind === 'invalid'") == QLatin1String("true"),
           "unsupported reagent spec unit flagged invalid");
+
+    // Regression: deleted inactive entry excluded from Pass 3 reload migration, still restored on Undo
+    run(js,
+        "var rComps = ["
+        "  { index: 0, role: 'Reactant', name: 'R1', formula: 'C4H8O', mw: 72.107, atomIds: [1, 2, 3] },"
+        "  { index: 1, role: 'Reactant', name: 'R2', formula: 'C4H8O', mw: 72.107, atomIds: [4, 5, 6] }"
+        "];"
+        "var rSt = reconcileState(rComps, createDefaultState());"
+        "rSt = setSpec(rSt, 'comp:1', '1.0 M');"
+        "rSt = setSpec(rSt, 'comp:4', '2.0 M');"
+        "rSt = reconcileState([rComps[1]], rSt);"
+        "var reloaded = [{ index: 0, role: 'Reactant', name: 'R2', formula: 'C4H8O', mw: 72.107, atomIds: [10, 11, 12] }];"
+        "var cReload = recalculate(reloaded, rSt);"
+        "var cUndo = recalculate(rComps, rSt);");
+    CHECK(run(js, "cReload.rows[0].spec === '2.0 M' && cReload.rows[0].volMl !== null && cReload.rows[0].volMl.toFixed(2) === '5.00'") == QLatin1String("true"),
+          "reload migration skips deleted inactive entry and keeps survivor's 2.0 M spec");
+    CHECK(run(js, "cUndo.rows[0].spec === '1.0 M' && cUndo.rows[1].spec === '2.0 M'") == QLatin1String("true"),
+          "undo restores deleted component's 1.0 M spec by AtomId match");
 }
 
 int main(int argc, char** argv) {

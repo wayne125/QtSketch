@@ -1750,11 +1750,21 @@ bool DocumentState::assignStereoGroup(const QString& groupKind, int groupNumber)
     if (!anyChanged) return true;
 
     auto before = std::make_shared<MoleculeSnapshot>(mol.snapshot());
-    EditCommand cmd;
-    cmd.execute = [&mol, targets, newType, grp]() {
-        for (const SavedStereoGroup& t : targets) {
-            mol.setStereocenterGroup(t.id, newType, grp);
+    for (const SavedStereoGroup& t : targets) {
+        if (!mol.setStereocenterGroup(t.id, newType, grp)) {
+            mol.restore(*before);
+            return false;
         }
+    }
+    auto after = std::make_shared<MoleculeSnapshot>(mol.snapshot());
+    auto firstRun = std::make_shared<bool>(true);
+    EditCommand cmd;
+    cmd.execute = [&mol, after, firstRun]() {
+        if (*firstRun) {
+            *firstRun = false;
+            return;
+        }
+        mol.restore(*after);
     };
     cmd.invert = [&mol, before]() {
         mol.restore(*before);

@@ -222,14 +222,19 @@ ReactionAnalysisResult ReactionAnalysis::analyze(const EditableMolecule& mol,
     }
     std::sort(arrowIds.begin(), arrowIds.end());
     RxnArrowId chosenArrowId = -1;
+    int reactionArrowCount = 0;
     for (RxnArrowId aid : arrowIds) {
         if (mol.rxnArrowMode(aid) != QStringLiteral("curved-mechanism")) {
-            chosenArrowId = aid;
-            break;
+            if (chosenArrowId < 0) chosenArrowId = aid;
+            ++reactionArrowCount;
         }
     }
     if (chosenArrowId < 0) {
         result.error = QStringLiteral("No reaction arrow on canvas. Draw a reaction arrow between reactants and products first.");
+        return result;
+    }
+    if (reactionArrowCount > 1) {
+        result.error = QStringLiteral("Multiple reaction arrows on canvas. Reaction balance and stoichiometry support a single reaction step at a time.");
         return result;
     }
 

@@ -885,6 +885,30 @@ int main(int argc, char** argv) {
     test_nameToStructure();
     test_stereoisomers();
 
+    // checkStructure distinguishes failed check from clean check with no issues
+    {
+        auto runCheck = [&](const QString& mf) {
+            QString got;
+            QEventLoop loop;
+            const auto c = QObject::connect(&service, &IndigoService::checkIssuesReady, &loop,
+                [&](int, const QString& json) { got = json; loop.quit(); });
+            QTimer::singleShot(10000, &loop, &QEventLoop::quit);
+            QTimer::singleShot(0, &loop, [&]() { service.checkStructure(mf, 999); });
+            loop.exec();
+            QObject::disconnect(c);
+            return got;
+        };
+        const QString emptyJson = runCheck(QString());
+        const QString badJson = runCheck(QStringLiteral("NOT A VALID MOLFILE"));
+        const QString okJson = runCheck(QStringLiteral("c1ccccc1"));
+        CHECK(emptyJson.contains(QStringLiteral("\"failed\":true")),
+              "checkStructure marks empty molfile as failed");
+        CHECK(badJson.contains(QStringLiteral("\"failed\":true")),
+              "checkStructure marks malformed molfile as failed");
+        CHECK(!okJson.contains(QStringLiteral("\"failed\":true")) && okJson.contains(QStringLiteral("\"issues\":")),
+              "checkStructure returns clean issues payload without failed flag for valid benzene");
+    }
+
     std::printf("\nSummary: %d passed, %d failed.\n", g_pass, g_fail);
     return g_fail == 0 ? 0 : 1;
 }

@@ -2465,6 +2465,7 @@ bool EditableMolecule::setStereocenterGroup(AtomId id, int indigoType, int group
         indigoFree(a);
         return false;
     }
+    const int oldGroup = (cur == INDIGO_OR || cur == INDIGO_AND) ? indigoStereocenterGroup(a) : 0;
 
     // indigoChangeStereocenterType internally re-runs markBondStereocenters, which can move
     // a user-drawn wedge/hash to a different bond. Snapshot single-bond directions first so we
@@ -2498,7 +2499,15 @@ bool EditableMolecule::setStereocenterGroup(AtomId id, int indigoType, int group
         }
     }
     if (dirsChanged && !beforeDirs.isEmpty()) {
-        setBondStereos(beforeDirs);
+        if (!setBondStereos(beforeDirs)) {
+            int rev = indigoGetAtom(m_mol, m_atomIdx.value(id));
+            if (rev >= 0) {
+                indigoChangeStereocenterType(rev, cur);
+                indigoSetStereocenterGroup(rev, (cur == INDIGO_OR || cur == INDIGO_AND) ? std::max(1, oldGroup) : 0);
+                indigoFree(rev);
+            }
+            return false;
+        }
     }
     return true;
 }

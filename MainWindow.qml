@@ -1513,10 +1513,21 @@ ApplicationWindow {
                 if (activeSketch) activeSketch.setStereoDescriptors(jsonMap)
             }
             function onCheckIssuesReady(requestId, structuredJson) {
+                let checkFailed = false
+                try {
+                    const parsedCheck = JSON.parse(structuredJson)
+                    checkFailed = !!(parsedCheck && parsedCheck.failed)
+                } catch (e) {
+                    checkFailed = true
+                }
                 if (requestId > 0 && requestId === window._explicitCheckReqId) {
                     window._explicitCheckReqId = 0
                     const target = window.calcTarget(requestId, false)
                     if (!activeCanvas || target !== activeCanvas || !activeSketch) return
+                    if (checkFailed) {
+                        activeSketch.clearPendingJob("check")
+                        return
+                    }
                     const checkOutcome = activeSketch.applyScopedCheckIssues(structuredJson)
                     if (checkOutcome === "no_scope" || checkOutcome === "whole_doc_fallback") {
                         activeSketch.setCheckIssues(structuredJson)
@@ -1530,6 +1541,7 @@ ApplicationWindow {
                 if (DocumentManager.activeDocId === window._lastExplicitCheckDocId &&
                     activeSketch && activeSketch.editRevision() === window._lastExplicitCheckRev &&
                     requestId < window._lastExplicitCheckReqId) return
+                if (checkFailed) return
                 if (activeSketch) {
                     activeSketch.setCheckIssues(structuredJson)
                     window._checkedDocId = DocumentManager.activeDocId
