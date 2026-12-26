@@ -65,6 +65,11 @@ Item {
         property string inputText: ""
         property bool isBold: false
         property bool isItalic: false
+        property bool isUnderline: false
+        property string fontFamily: ""
+        property real fontSize: 0
+        property string textColor: ""
+        property string textAlign: "left"
 
         ColumnLayout {
             width: parent.width
@@ -92,6 +97,17 @@ Item {
                         restoreMode: Binding.RestoreNone
                     }
                     onToggled: textDialog.isItalic = checked
+                    implicitWidth: 32
+                }
+                Button {
+                    text: "U"
+                    font.underline: true
+                    checkable: true
+                    Binding on checked {
+                        value: textDialog.isUnderline
+                        restoreMode: Binding.RestoreNone
+                    }
+                    onToggled: textDialog.isUnderline = checked
                     implicitWidth: 32
                 }
             }
@@ -125,12 +141,34 @@ Item {
             const sk = (targetDocId >= 0 ? DocumentManager.documentFor(targetDocId) : null) || win.activeSketch
             if (!sk) return
             const content = textDialogInput.text.trim()
+            const style = {
+                bold: isBold,
+                italic: isItalic,
+                underline: isUnderline,
+                color: textColor,
+                align: textAlign || "left"
+            }
+            if (textId >= 0 || fontFamily.length > 0) style.fontFamily = fontFamily
+            if (textId >= 0 || fontSize > 0) style.fontSize = fontSize
             if (textId >= 0) {
-                if (content.length > 0) sk.updateText(textId, content, isBold, isItalic)
+                if (content.length > 0) sk.updateTextStyled(textId, content, style)
                 else sk.deleteText(textId)
             } else if (content.length > 0) {
-                sk.addText(content, chemX, chemY, isBold, isItalic)
+                sk.addTextStyled(content, chemX, chemY, style)
             }
+        }
+        onClosed: {
+            textId = -1
+            chemX = 0
+            chemY = 0
+            inputText = ""
+            isBold = false
+            isItalic = false
+            isUnderline = false
+            fontFamily = ""
+            fontSize = 0
+            textColor = ""
+            textAlign = "left"
         }
     }
 

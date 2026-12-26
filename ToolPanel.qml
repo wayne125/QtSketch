@@ -14,8 +14,9 @@ Rectangle {
 
     signal toolSelected(string toolId)
 
+    readonly property real _pad: embeddedInRail ? 2 : Theme.marginSmall
     color: "transparent"
-    implicitHeight: embeddedInRail ? (toolColumn.implicitHeight + Theme.marginSmall * 2) : 0
+    implicitHeight: embeddedInRail ? (toolColumn.implicitHeight + _pad * 2) : 0
 
     component PaletteDivider: Rectangle {
         Layout.fillWidth: true
@@ -32,10 +33,10 @@ Rectangle {
             top: parent.top
             left: parent.left
             right: parent.right
-            topMargin: Theme.marginSmall
-            bottomMargin: Theme.marginSmall
-            leftMargin: Theme.marginSmall
-            rightMargin: Theme.marginSmall
+            topMargin: root._pad
+            bottomMargin: root._pad
+            leftMargin: root._pad
+            rightMargin: root._pad
         }
         columns: 2
         columnSpacing: Theme.toolGridGap

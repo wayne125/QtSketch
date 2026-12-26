@@ -861,6 +861,74 @@ int main(int argc, char** argv) {
                   "an italic text annotation builds and exports");
         }
 
+        // Rich text annotations: larger fontSize expands bounds; custom color honored only when monochrome == false.
+        {
+            RenderPrimitives pSmall, pLarge;
+            TextPrim ts; ts.id = 0; ts.x = 0.0; ts.y = 0.0; ts.content = QStringLiteral("Aspirin\nC9H8O4");
+            ts.fontSize = 10.0; ts.align = QStringLiteral("center"); ts.underline = true;
+            TextPrim tl = ts; tl.fontSize = 36.0;
+            pSmall.texts.append(ts);
+            pLarge.texts.append(tl);
+            RenderScene sSmall, sLarge;
+            CHECK(sSmall.build(pSmall, style, page) && sLarge.build(pLarge, style, page) &&
+                  sLarge.modelBounds().width() > sSmall.modelBounds().width() * 2.0 &&
+                  sLarge.modelBounds().height() > sSmall.modelBounds().height() * 2.0,
+                  "larger per-text fontSize expands RenderScene modelBounds");
+
+            struct InkCounts {
+                bool built = false;
+                bool validImage = false;
+                int redPixels = 0;
+                int blackPixels = 0;
+            };
+            auto inspectTextInk = [&](bool mono) {
+                InkCounts counts;
+                DrawingStyle st = style;
+                st.monochrome = mono;
+                RenderPrimitives pc;
+                TextPrim tc; tc.id = 0; tc.x = 0.0; tc.y = 0.0; tc.content = QStringLiteral("RED");
+                tc.bold = true; tc.fontSize = 24.0; tc.color = QStringLiteral("#C42B1C");
+                pc.texts.append(tc);
+                RenderScene sc;
+                if (!sc.build(pc, st, page)) return counts;
+                counts.built = true;
+                PngExporter exp;
+                QImage im = exp.exportToImage(sc);
+                if (im.isNull()) return counts;
+                counts.validImage = true;
+                for (int y = 0; y < im.height(); ++y) {
+                    for (int x = 0; x < im.width(); ++x) {
+                        const QColor c = im.pixelColor(x, y);
+                        if (c.red() > 140 && c.green() < 90 && c.blue() < 90) ++counts.redPixels;
+                        if (c.red() < 60 && c.green() < 60 && c.blue() < 60) ++counts.blackPixels;
+                    }
+                }
+                return counts;
+            };
+            const InkCounts colorInk = inspectTextInk(false);
+            const InkCounts monoInk = inspectTextInk(true);
+            CHECK(colorInk.built && colorInk.validImage && colorInk.redPixels > 0,
+                  "non-monochrome export paints custom red text color");
+            CHECK(monoInk.built && monoInk.validImage && monoInk.blackPixels > 0 && monoInk.redPixels == 0,
+                  "monochrome export forces custom text color to black");
+
+            RenderPrimitives pItalic;
+            TextPrim ti; ti.id = 0; ti.x = 0.0; ti.y = 0.0; ti.content = QStringLiteral("fj");
+            ti.italic = true; ti.fontSize = 144.0;
+            pItalic.texts.append(ti);
+            RenderScene sItalic;
+            QFont italicFont(style.fontFamily);
+            italicFont.setPointSizeF(144.0);
+            italicFont.setItalic(true);
+            QImage dpiDev(1, 1, QImage::Format_RGB32);
+            dpiDev.setDotsPerMeterX(qRound(72.0 / 0.0254));
+            dpiDev.setDotsPerMeterY(qRound(72.0 / 0.0254));
+            const double leftPt = std::min(0.0, QFontMetricsF(italicFont, &dpiDev).boundingRect(ti.content).left());
+            const double expectedLeftMm = leftPt * (25.4 / 72.0);
+            CHECK(sItalic.build(pItalic, style, page) && sItalic.mmBounds().left() <= expectedLeftMm + 1e-6,
+                  "large italic text mmBounds includes negative left bearing");
+        }
+
         PngExporter bgPng;
         QVariantMap opts;
         opts["backgroundColor"] = QStringLiteral("not-a-colour");

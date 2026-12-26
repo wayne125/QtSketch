@@ -6918,6 +6918,95 @@ static void test_phase3ReactionBalance() {
     }
 }
 
+static void test_richTextEditingUndoAndAnnotationLinks() {
+    std::printf("--- Test: rich text editing undo, affectsChemistry=false, and AnnotationLink preservation ---\n");
+    DocumentState doc(QStringLiteral("CCO"));
+    const QList<AtomId> atoms = doc.molecule().atomIds();
+    CHECK(!atoms.isEmpty(), "setup: ethanol loaded");
+
+    const quint64 chemRev0 = doc.chemistryRevision();
+    const quint64 editRev0 = doc.editRevision();
+
+    // 1. Place an IUPAC Name annotation
+    DocumentState::AnnotationItem nameItem;
+    nameItem.atomIds = atoms;
+    nameItem.text = QStringLiteral("ethanol");
+    nameItem.width = 2.0;
+    nameItem.lineHeight = 0.5;
+    const QList<TextId> placed = doc.placeStructureAnnotations(DocumentState::AnnotationKind::Name, {nameItem});
+    CHECK(placed.size() == 1 && placed[0] >= 0, "IUPAC name annotation placed");
+    const TextId tid = placed[0];
+
+    // 1b. A style patch that normalizes to the stored value must NOT push a no-op undo entry
+    const int editRevBeforeNoop = doc.editRevision();
+    QVariantMap noopPatch;
+    noopPatch["fontSize"] = -1.0;
+    doc.setTextStyle(tid, noopPatch);
+    CHECK(doc.editRevision() == editRevBeforeNoop,
+          "setTextStyle with fontSize normalizing to current value pushes no undo entry");
+
+    // 2. Style and move it — must NOT bump chemistryRevision
+    QVariantMap patch;
+    patch["fontFamily"] = QStringLiteral("Georgia");
+    patch["fontSize"] = 16.0;
+    patch["bold"] = true;
+    patch["underline"] = true;
+    patch["color"] = QStringLiteral("#0067C0");
+    patch["align"] = QStringLiteral("center");
+    doc.setTextStyle(tid, patch);
+    doc.moveText(tid, 5.0, 6.0);
+
+    CHECK(doc.chemistryRevision() == chemRev0, "setTextStyle and moveText do not bump chemistryRevision");
+    CHECK(doc.editRevision() > editRev0, "text edits bump editRevision");
+
+    TextAnnotation ann;
+    CHECK(doc.molecule().textAnnotation(tid, ann) &&
+          ann.fontFamily == QStringLiteral("Georgia") && ann.fontSize == 16.0 &&
+          ann.bold && ann.underline && ann.color == QStringLiteral("#0067C0") &&
+          ann.align == QStringLiteral("center") && ann.x == 5.0 && ann.y == 6.0,
+          "style patch and move applied");
+
+    // 3. Re-run placeStructureAnnotations with updated name — preserves user style & moved position
+    DocumentState::AnnotationItem nameItem2 = nameItem;
+    nameItem2.text = QStringLiteral("ethan-1-ol");
+    const QList<TextId> placed2 = doc.placeStructureAnnotations(DocumentState::AnnotationKind::Name, {nameItem2});
+    CHECK(placed2.size() == 1 && placed2[0] == tid, "re-placed annotation reuses linked TextId");
+    CHECK(doc.molecule().textAnnotation(tid, ann) &&
+          ann.content == QStringLiteral("ethan-1-ol") &&
+          ann.fontFamily == QStringLiteral("Georgia") && ann.fontSize == 16.0 &&
+          ann.bold && ann.underline && ann.color == QStringLiteral("#0067C0") &&
+          ann.align == QStringLiteral("center") && ann.x == 5.0 && ann.y == 6.0,
+          "regenerating IUPAC name preserves user style and user-moved position");
+
+    // Undo restores old content and style
+    doc.undo();
+    CHECK(doc.molecule().textAnnotation(tid, ann) &&
+          ann.content == QStringLiteral("ethanol") && ann.fontFamily == QStringLiteral("Georgia"),
+          "undo of placeStructureAnnotations restores previous content and keeps style");
+
+    // 4. Delete linked annotation + undo restores BOTH annotation and AnnotationLink
+    doc.deleteText(tid);
+    CHECK(doc.chemistryRevision() == chemRev0, "deleteText does not bump chemistryRevision");
+    CHECK(!doc.molecule().textAnnotation(tid, ann), "text removed by deleteText");
+
+    doc.undo();
+    CHECK(doc.molecule().textAnnotation(tid, ann) &&
+          ann.content == QStringLiteral("ethanol") &&
+          ann.fontFamily == QStringLiteral("Georgia") && ann.x == 5.0 && ann.y == 6.0,
+          "undo of deleteText restores styled annotation at original position");
+
+    // Re-running placeStructureAnnotations after undo of deleteText must still match the restored link
+    const QList<TextId> placed3 = doc.placeStructureAnnotations(DocumentState::AnnotationKind::Name, {nameItem2});
+    CHECK(placed3.size() == 1 && placed3[0] == tid,
+          "undo of deleteText also restores AnnotationLink");
+
+    // 5. Direct addText / updateText also keep chemistryRevision unchanged
+    const TextId freeId = doc.addText(QStringLiteral("free"), 1.0, 1.0, false, false);
+    doc.updateText(freeId, QStringLiteral("free2"), true, false);
+    CHECK(freeId >= 0 && doc.chemistryRevision() == chemRev0,
+          "addText and updateText do not bump chemistryRevision");
+}
+
 int main() {
     test_sweep7Regressions();
     test_biopolymerImportReachesDocumentAtoms();
@@ -7070,6 +7159,7 @@ int main() {
     test_coordinateJobSkippedForReactions();
     test_phase2StereoInversionAndGroups();
     test_phase3ReactionBalance();
+    test_richTextEditingUndoAndAnnotationLinks();
     std::printf("Summary: %d passed, %d failed.\n", g_pass, g_fail);
     return g_fail == 0 ? 0 : 1;
 }

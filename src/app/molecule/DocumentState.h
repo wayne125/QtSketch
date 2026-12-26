@@ -26,6 +26,7 @@
 #include "DrawingStyle.h"
 #include "PageSettings.h"
 #include <QJsonObject>
+#include <QVariantMap>
 #include <vector>
 
 // Forward declaration for workspace (circular dependency)
@@ -459,7 +460,10 @@ public:
     // (returns -1) on an empty or whitespace-only string, matching the real
     // `if (!plainStr || !String(plainStr).trim()) return`.
     TextId addText(const QString& plainStr, double x, double y, bool bold, bool italic);
+    TextId addText(const TextAnnotation& ann);
     void updateText(TextId id, const QString& plainStr, bool bold, bool italic);
+    void updateText(TextId id, const TextAnnotation& updated);
+    void setTextStyle(TextId id, const QVariantMap& patch);
     void moveText(TextId id, double x, double y);
     void deleteText(TextId id);
 

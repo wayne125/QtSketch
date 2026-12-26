@@ -379,6 +379,8 @@ qt_add_qml_module(sketch
         components/MenuItemRow.qml
         components/TaskDialog.qml
         components/PreviewCanvas.qml
+        components/InlineTextEditor.qml
+        components/TextFormatBar.qml
 
         js/Selection.js
         js/ToolLabels.js
@@ -386,6 +388,7 @@ qt_add_qml_module(sketch
         js/RecentFiles.js
         js/ThumbnailPainter.js
         js/Stoichiometry.js
+        js/TextFormatting.js
     RESOURCES
         fonts/materialdesignicons-webfont.ttf
         icons/app_icon.png

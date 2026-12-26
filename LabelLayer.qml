@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Controls
+import "js/TextFormatting.js" as TextFormatting
 Item {
     id: root
     anchors.fill: parent
@@ -485,22 +486,51 @@ Item {
 
             // ── Text annotations ─────────────────────────────────────────────
             if (canvas.sketch.primitives.texts) {
-                const txFont = Theme.clampFontSize(Theme.baseFontSize, root.scale)
+                const docFamily = (canvas.sketch.docFontFamily && canvas.sketch.docFontFamily.length > 0)
+                    ? canvas.sketch.docFontFamily
+                    : Theme.fontFamily
+                const docSize = (canvas.sketch.docFontSize && canvas.sketch.docFontSize > 0)
+                    ? canvas.sketch.docFontSize
+                    : 10
                 ctx.textAlign = "left"
                 ctx.textBaseline = "top"
-                ctx.fillStyle = Theme.textPrimary
                 for (let ti = 0; ti < canvas.sketch.primitives.texts.length; ti++) {
                     const t = canvas.sketch.primitives.texts[ti]
+                    if (canvas.isEditingText && canvas.editingTextId === t.id) continue
                     const tp = canvas.chemToCanvas(t.x, t.y)
-                    let fontStr = ""
-                    if (t.italic) fontStr += "italic "
-                    if (t.bold) fontStr += "bold "
-                    fontStr += txFont + "px " + Theme.fontFamilyCss
-                    ctx.font = fontStr
+                    const ox = (canvas.selectedTextId === t.id) ? canvas.textPreviewDx : 0
+                    const oy = (canvas.selectedTextId === t.id) ? canvas.textPreviewDy : 0
+                    const effFamily = TextFormatting.effectiveFontFamily(t, docFamily, Theme.fontFamily)
+                    const effPt = TextFormatting.effectiveFontSizePt(t, docSize)
+                    const txFont = TextFormatting.effectivePixelSize(effPt, Theme.baseFontSize, root.scale, Theme.fontSizeMin, Theme.fontSizeMax)
+                    ctx.font = TextFormatting.cssFontString(!!t.bold, !!t.italic, txFont, effFamily)
+                    const fillCol = (t.color && t.color.length > 0) ? t.color : Theme.textPrimary
+                    ctx.fillStyle = fillCol
+                    ctx.strokeStyle = fillCol
 
                     const txLines = String(t.content).split("\n")
+                    let maxW = 0
+                    const lineWidths = []
                     for (let li = 0; li < txLines.length; li++) {
-                        ctx.fillText(txLines[li], tp.x, tp.y + li * txFont * 1.25)
+                        const lw = root.measureCached(ctx, txLines[li])
+                        lineWidths.push(lw)
+                        if (lw > maxW) maxW = lw
+                    }
+                    const align = t.align || "left"
+                    for (let li = 0; li < txLines.length; li++) {
+                        const lw = lineWidths[li]
+                        let lx = tp.x + ox
+                        if (align === "center") lx += (maxW - lw) * 0.5
+                        else if (align === "right") lx += (maxW - lw)
+                        const ly = tp.y + oy + li * txFont * 1.25
+                        ctx.fillText(txLines[li], lx, ly)
+                        if (t.underline && lw > 0) {
+                            ctx.lineWidth = Math.max(1, txFont * 0.07)
+                            ctx.beginPath()
+                            ctx.moveTo(lx, ly + txFont * 1.08)
+                            ctx.lineTo(lx + lw, ly + txFont * 1.08)
+                            ctx.stroke()
+                        }
                     }
                 }
             }

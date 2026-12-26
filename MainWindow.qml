@@ -8,6 +8,7 @@ import "js/Selection.js" as Selection
 import "js/ToolLabels.js" as ToolLabels
 import "js/PageSizes.js" as PageSizes
 import "js/RecentFiles.js" as RecentFiles
+import "js/TextFormatting.js" as TextFormatting
 
 ApplicationWindow {
     id: window
@@ -244,6 +245,7 @@ ApplicationWindow {
         window._marginDragBase = null
         propScopeTimer.stop()
         if (activeCanvas && activeCanvas.sketch) {
+            activeCanvas.commitInlineTextEdit()
             AppController.setV8Process(activeCanvas.sketch)
             const docId = DocumentManager.activeDocId
             if (!docFilePaths[docId] && !dirtyDocs[docId] && !canvasHasAnyContent(activeCanvas.sketch)) {
@@ -476,8 +478,14 @@ ApplicationWindow {
     }
 
     function measureAnnotationText(text, bondLength) {
-        const canonFontPx = Theme.clampFontSize(Theme.baseFontSize, 1.0)
-        annotationMetrics.font.family = Theme.fontFamily
+        const docFamily = (activeSketch && activeSketch.docFontFamily && activeSketch.docFontFamily.length > 0)
+            ? activeSketch.docFontFamily
+            : Theme.fontFamily
+        const docSize = (activeSketch && activeSketch.docFontSize && activeSketch.docFontSize > 0)
+            ? activeSketch.docFontSize
+            : 10
+        const canonFontPx = TextFormatting.effectivePixelSize(docSize, Theme.baseFontSize, 1.0, Theme.fontSizeMin, Theme.fontSizeMax)
+        annotationMetrics.font.family = docFamily
         annotationMetrics.font.pixelSize = Math.max(1, Math.round(canonFontPx))
         const lines = String(text).split("\n")
         let maxAdv = 0
@@ -751,6 +759,10 @@ ApplicationWindow {
     }
 
     function saveActive(forceDialog) {
+        if (activeCanvas) {
+            activeCanvas.commitInlineTextEdit()
+            activeCanvas._commitNudge()
+        }
         if (!activeSketch) { cancelAfterSave(); return }
         const path = docFilePaths[DocumentManager.activeDocId]
         if (!forceDialog && path) {
@@ -977,6 +989,11 @@ ApplicationWindow {
     // share the same `canvas: activeCanvas` binding and update themselves.
     // This is only for values a signal handler pushes directly onto
     // `propPanel.X`, which the floating instance would otherwise never see.
+    function setRibbonMode(mode) {
+        uiSettings.ribbonMode = mode
+        uiSettings.ribbonCollapsed = (mode === "simplified")
+    }
+
     function syncFloatingPanel(props) {
         if (!floatingPropPanel) return
         for (const key in props) floatingPropPanel[key] = props[key]
@@ -988,6 +1005,7 @@ ApplicationWindow {
         property bool compactDensity: true
         property bool compactDensityV2: false
         property bool ribbonCollapsed: false
+        property string ribbonMode: ""          // "classic" | "simplified" | "minimized"
         property bool cpkColorsEnabled: true
         property string recentFiles: "[]"       // JSON array, see js/RecentFiles.js
         property string recentFilesJoined: ""   // read once by Component.onCompleted, then empty
@@ -1003,6 +1021,9 @@ ApplicationWindow {
         if (uiSettings.recentFilesJoined !== "") {
             uiSettings.recentFiles = RecentFiles.fromJoined(uiSettings.recentFilesJoined)
             uiSettings.recentFilesJoined = ""
+        }
+        if (uiSettings.ribbonMode === "") {
+            uiSettings.ribbonMode = uiSettings.ribbonCollapsed ? "simplified" : "classic"
         }
         Theme.compactDensity = uiSettings.compactDensityV2
         Theme.cpkColorsEnabled = uiSettings.cpkColorsEnabled
@@ -1774,8 +1795,10 @@ ApplicationWindow {
                     }
                 },
                 clipboard_ket: (data) => {
-                    if (data && data.length > 0 && activeSketch)
+                    if (data && data.length > 0 && activeSketch) {
+                        TextFormatting.setCopiedTextAnnotation(null);
                         activeSketch.setOsClipboardText(data);
+                    }
                 },
                 sdf_batch_list: (data) => {
                     window.isProcessing = false;
@@ -1929,15 +1952,27 @@ ApplicationWindow {
         RibbonBar {
             id: ribbonBar
             win: window
-            collapsed: uiSettings.ribbonCollapsed
-            onToggleCollapsed: uiSettings.ribbonCollapsed = !uiSettings.ribbonCollapsed
+            ribbonMode: uiSettings.ribbonMode || (uiSettings.ribbonCollapsed ? "simplified" : "classic")
+            onRibbonModeSelected: (mode) => window.setRibbonMode(mode)
+        }
+
+        Shortcut {
+            sequence: "Escape"
+            enabled: ribbonBar.isMinimized && ribbonBar.flyoutOpen
+            onActivated: ribbonBar.flyoutOpen = false
         }
 
         // Document tabs
         RowLayout {
             id: tabRow
             Layout.fillWidth: true
+            Layout.preferredHeight: 30
             spacing: 4
+            TapHandler {
+                enabled: ribbonBar.isMinimized && ribbonBar.flyoutOpen
+                gesturePolicy: TapHandler.DragThreshold
+                onPressedChanged: if (pressed) ribbonBar.flyoutOpen = false
+            }
 
             Item {
                 id: docTabBarWrapper
@@ -2049,13 +2084,18 @@ ApplicationWindow {
             Layout.fillWidth: true
             Layout.fillHeight: true
             spacing: 0
+            TapHandler {
+                enabled: ribbonBar.isMinimized && ribbonBar.flyoutOpen
+                gesturePolicy: TapHandler.DragThreshold
+                onPressedChanged: if (pressed) ribbonBar.flyoutOpen = false
+            }
 
             // Unified floating 2-column left rail (Drawing Tools + Atoms)
             Rectangle {
                 Layout.preferredWidth: Theme.leftRailWidth
                 Layout.fillHeight: true
-                Layout.leftMargin: 6
-                Layout.rightMargin: 6
+                Layout.leftMargin: 4
+                Layout.rightMargin: 4
                 Layout.topMargin: 2
                 Layout.bottomMargin: 6
                 radius: Theme.radiusSurface
@@ -2063,16 +2103,53 @@ ApplicationWindow {
                 border.color: Theme.outline
                 border.width: 1
 
-                ScrollView {
+                Flickable {
                     id: leftRailScroll
                     anchors.fill: parent
                     anchors.margins: 1
                     clip: true
-                    contentWidth: availableWidth
-                    ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+                    contentWidth: width - (leftRailVBar.visible ? leftRailVBar.width : 0)
+                    contentHeight: leftRailContent.implicitHeight
+                    boundsBehavior: Flickable.StopAtBounds
+                    interactive: false
+
+                    onHeightChanged: contentY = Math.max(0, Math.min(contentY, Math.max(0, contentHeight - height)))
+                    onContentHeightChanged: contentY = Math.max(0, Math.min(contentY, Math.max(0, contentHeight - height)))
+
+                    WheelHandler {
+                        acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
+                        enabled: leftRailScroll.contentHeight > leftRailScroll.height
+                        onWheel: function(event) {
+                            const dy = event.pixelDelta.y !== 0 ? event.pixelDelta.y : event.angleDelta.y
+                            if (dy !== 0) {
+                                leftRailScroll.contentY = Math.max(0, Math.min(leftRailScroll.contentHeight - leftRailScroll.height, leftRailScroll.contentY - dy))
+                                event.accepted = true
+                            }
+                        }
+                    }
+
+                    ScrollBar.vertical: ScrollBar {
+                        id: leftRailVBar
+                        anchors.top: parent.top
+                        anchors.bottom: parent.bottom
+                        anchors.right: parent.right
+                        width: 5
+                        padding: 0
+                        policy: leftRailScroll.contentHeight > leftRailScroll.height ? ScrollBar.AsNeeded : ScrollBar.AlwaysOff
+                        visible: leftRailScroll.contentHeight > leftRailScroll.height
+                        interactive: visible
+                        contentItem: Rectangle {
+                            implicitWidth: 3
+                            radius: 1.5
+                            color: leftRailVBar.pressed ? Theme.textSecondary : Theme.textTertiary
+                            opacity: leftRailVBar.visible ? 0.55 : 0.0
+                        }
+                        background: Item {}
+                    }
 
                     ColumnLayout {
-                        width: leftRailScroll.availableWidth
+                        id: leftRailContent
+                        width: leftRailScroll.contentWidth
                         spacing: 0
 
                         ToolPanel {
@@ -2639,12 +2716,18 @@ ApplicationWindow {
                                         }
 
                                         onTextEditRequested: (textId, content, chemX, chemY, isBold, isItalic) => {
+                                            const existing = (textId >= 0) ? canvasInstance.findTextPrim(textId) : null
                                             taskDialogsGroup.textDialog.textId = textId
-                                            taskDialogsGroup.textDialog.chemX = chemX
-                                            taskDialogsGroup.textDialog.chemY = chemY
-                                            taskDialogsGroup.textDialog.inputText = content
-                                            taskDialogsGroup.textDialog.isBold = isBold
-                                            taskDialogsGroup.textDialog.isItalic = isItalic
+                                            taskDialogsGroup.textDialog.chemX = existing ? existing.x : chemX
+                                            taskDialogsGroup.textDialog.chemY = existing ? existing.y : chemY
+                                            taskDialogsGroup.textDialog.inputText = existing ? String(existing.content || "") : content
+                                            taskDialogsGroup.textDialog.isBold = existing ? !!existing.bold : !!isBold
+                                            taskDialogsGroup.textDialog.isItalic = existing ? !!existing.italic : !!isItalic
+                                            taskDialogsGroup.textDialog.isUnderline = existing ? !!existing.underline : false
+                                            taskDialogsGroup.textDialog.fontFamily = (existing && existing.fontFamily) ? existing.fontFamily : ""
+                                            taskDialogsGroup.textDialog.fontSize = (existing && existing.fontSize > 0) ? existing.fontSize : 0
+                                            taskDialogsGroup.textDialog.textColor = (existing && existing.color) ? existing.color : ""
+                                            taskDialogsGroup.textDialog.textAlign = (existing && existing.align) ? existing.align : "left"
                                             taskDialogsGroup.textDialog.open()
                                         }
                                         onImageInsertRequested: (cx, cy) => {
@@ -3227,6 +3310,8 @@ ApplicationWindow {
 
     function printToPdf() {
         if (!activeCanvas) return
+        activeCanvas.commitInlineTextEdit()
+        activeCanvas._commitNudge()
         fileDialogsGroup.pdfSaveDialog.open()
     }
 
@@ -3297,6 +3382,10 @@ ApplicationWindow {
     }
 
     function exportCurrentDocument(projectJson, format) {
+        if (activeCanvas) {
+            activeCanvas.commitInlineTextEdit()
+            activeCanvas._commitNudge()
+        }
         if (!activeSketch) return
         if (!projectJson) {
             messageDialogsGroup.workerErrorDialog.errorText =
@@ -3348,7 +3437,11 @@ ApplicationWindow {
 
     // An empty result means the conversion failed; say so, or the user pastes stale text.
     function copyOrReport(what, text, why) {
-        if (text) { indigoSvc.copyToClipboard(text); return }
+        if (text) {
+            TextFormatting.setCopiedTextAnnotation(null)
+            indigoSvc.copyToClipboard(text)
+            return
+        }
         messageDialogsGroup.workerErrorDialog.errorText = "Copy " + what + ": nothing was copied. " +
             (why || "The structure could not be converted (an empty canvas, a reaction, or R-group or query features).")
         messageDialogsGroup.workerErrorDialog.severe = false
@@ -3577,11 +3670,13 @@ ApplicationWindow {
 
     Shortcut {
         sequence: "Ctrl+I"
+        enabled: !(window.activeCanvas && (window.activeCanvas.isEditingText || window.activeCanvas.selectedTextId >= 0))
         onActivated: taskDialogsGroup.smilesDialog.open()
     }
 
     Shortcut {
         sequence: "Ctrl+B"
+        enabled: !(window.activeCanvas && (window.activeCanvas.isEditingText || window.activeCanvas.selectedTextId >= 0))
         onActivated: biopolymerDialog.open()
     }
 
@@ -3667,6 +3762,10 @@ ApplicationWindow {
         }
 
         onExportRequested: function(format) {
+            if (activeCanvas) {
+                activeCanvas.commitInlineTextEdit()
+                activeCanvas._commitNudge()
+            }
             if (!activeSketch) return
             if      (format === "Sequence") activeSketch.requestSerialize("bio_seq")
             else if (format === "FASTA")    activeSketch.requestSerialize("bio_fasta")

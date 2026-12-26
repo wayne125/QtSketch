@@ -41,6 +41,18 @@ double V8Process::bondLength() const {
     return m_docState->drawingStyle().bondLength;
 }
 
+QString V8Process::docFontFamily() const {
+    return m_docState->drawingStyle().fontFamily;
+}
+
+int V8Process::docFontSize() const {
+    return m_docState->drawingStyle().fontSize;
+}
+
+bool V8Process::docMonochrome() const {
+    return m_docState->drawingStyle().monochrome;
+}
+
 MSFacade* V8Process::ms() const {
     return m_ms;
 }
@@ -62,6 +74,7 @@ void V8Process::applyLocalState(const QString &resultTag) {
                        m_docState->canUndo(), m_docState->canRedo(),
                        resultTag.isEmpty() ? QVariant() : QVariant(resultTag));
     emit bondLengthChanged();
+    emit drawingStyleChanged();
 }
 
 QString V8Process::buildSdfBatchListJson() const {
@@ -1092,11 +1105,56 @@ void V8Process::addChain(double x1, double y1, double x2, double y2) {
 void V8Process::addText(const QString& content, double x, double y, bool bold, bool italic) {
     m_docState->addText(content, x, y, bold, italic); applyLocalState(); return;
 }
+int V8Process::addTextStyled(const QString& content, double x, double y, const QVariantMap& style) {
+    TextAnnotation ann;
+    ann.x = x;
+    ann.y = y;
+    ann.content = content;
+    ann.bold = style.value(QStringLiteral("bold"), false).toBool();
+    ann.italic = style.value(QStringLiteral("italic"), false).toBool();
+    ann.underline = style.value(QStringLiteral("underline"), false).toBool();
+    ann.fontFamily = style.value(QStringLiteral("fontFamily")).toString();
+    ann.fontSize = style.value(QStringLiteral("fontSize"), 0.0).toDouble();
+    ann.color = style.value(QStringLiteral("color")).toString();
+    ann.align = style.value(QStringLiteral("align"), QStringLiteral("left")).toString();
+    const TextId id = m_docState->addText(ann);
+    applyLocalState();
+    return id;
+}
 void V8Process::updateText(int id, const QString& content, bool bold, bool italic) {
     m_docState->updateText(id, content, bold, italic); applyLocalState(); return;
 }
+void V8Process::updateTextStyled(int id, const QString& content, const QVariantMap& style) {
+    TextAnnotation ann;
+    if (!m_docState->molecule().textAnnotation(id, ann)) return;
+    ann.content = content;
+    if (style.contains(QStringLiteral("bold"))) ann.bold = style.value(QStringLiteral("bold")).toBool();
+    if (style.contains(QStringLiteral("italic"))) ann.italic = style.value(QStringLiteral("italic")).toBool();
+    if (style.contains(QStringLiteral("underline"))) ann.underline = style.value(QStringLiteral("underline")).toBool();
+    if (style.contains(QStringLiteral("fontFamily"))) ann.fontFamily = style.value(QStringLiteral("fontFamily")).toString();
+    if (style.contains(QStringLiteral("fontSize"))) ann.fontSize = style.value(QStringLiteral("fontSize")).toDouble();
+    if (style.contains(QStringLiteral("color"))) ann.color = style.value(QStringLiteral("color")).toString();
+    if (style.contains(QStringLiteral("align"))) ann.align = style.value(QStringLiteral("align")).toString();
+    m_docState->updateText(id, ann);
+    applyLocalState();
+}
+void V8Process::setTextStyle(int id, const QVariantMap& stylePatch) {
+    m_docState->setTextStyle(id, stylePatch);
+    applyLocalState();
+}
+void V8Process::moveText(int id, double x, double y) {
+    m_docState->moveText(id, x, y);
+    applyLocalState();
+}
 void V8Process::deleteText(int id) {
     m_docState->deleteText(id); applyLocalState(); return;
+}
+void V8Process::setDefaultFontStyle(const QString& fontFamily, int fontSize) {
+    DrawingStyle s = m_docState->drawingStyle();
+    if (!fontFamily.trimmed().isEmpty()) s.fontFamily = fontFamily.trimmed();
+    if (fontSize >= 6 && fontSize <= 72) s.fontSize = fontSize;
+    m_docState->setDrawingStyle(s);
+    applyLocalState();
 }
 void V8Process::addImage(const QString& base64DataUri, double cx, double cy, double halfW, double halfH) {
     // Not a real base64 decode -- ImagePrim::bitmap is round-tripped via

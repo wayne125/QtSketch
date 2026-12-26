@@ -278,6 +278,7 @@ public:
     void setName(const QString& n);
     QString name() const;
     int addTextAnnotation(double x, double y, const QString& content);
+    TextId addTextAnnotation(const TextAnnotation& ann);
     int textAnnotationCount() const;
     int addRxnArrow(double x1, double y1, double x2, double y2);
     int rxnArrowCount() const;
@@ -298,7 +299,9 @@ public:
     QList<TextId> textAnnotationIds() const;
     QList<ImageId> imageIds() const;
     bool textAnnotationContent(TextId id, double& x, double& y, QString& content, bool& bold, bool& italic) const;
+    bool textAnnotation(TextId id, TextAnnotation& out) const;
     bool setTextAnnotation(TextId id, const QString& content, bool bold, bool italic);
+    bool setTextAnnotation(TextId id, const TextAnnotation& ann);
     bool setTextAnnotationPos(TextId id, double x, double y);
     bool imageData(ImageId id, double& x, double& y, double& w, double& h, QByteArray& pngData) const;
     bool rxnArrowEndpoints(RxnArrowId id, double& x1, double& y1, double& x2, double& y2) const;

@@ -7,6 +7,7 @@
 #include <limits>
 #include <utility>
 #include <cmath>
+#include <QColor>
 #include <QRegularExpression>
 #include <QSet>
 #include <map>
@@ -1570,9 +1571,34 @@ void EditableMolecule::rebuildIndexTables() {
 void EditableMolecule::setName(const QString& n) { m_ext.name = n; }
 QString EditableMolecule::name() const { return m_ext.name; }
 
+static void sanitizeTextAnnotationFields(TextAnnotation& ann) {
+    if (!std::isfinite(ann.fontSize) || ann.fontSize <= 0.0) {
+        ann.fontSize = 0.0;
+    } else {
+        ann.fontSize = std::clamp(ann.fontSize, 4.0, 144.0);
+    }
+    if (ann.align != QLatin1String("center") && ann.align != QLatin1String("right")) {
+        ann.align = QStringLiteral("left");
+    }
+    ann.fontFamily = ann.fontFamily.trimmed();
+    ann.color = ann.color.trimmed();
+    if (!ann.color.isEmpty() && !QColor::isValidColorName(ann.color)) {
+        ann.color.clear();
+    }
+}
+
 int EditableMolecule::addTextAnnotation(double x, double y, const QString& content) {
+    TextAnnotation ann;
+    ann.x = x;
+    ann.y = y;
+    ann.content = content;
+    return addTextAnnotation(ann);
+}
+TextId EditableMolecule::addTextAnnotation(const TextAnnotation& ann) {
+    TextAnnotation clean = ann;
+    sanitizeTextAnnotationFields(clean);
     TextId id = m_ext.nextTextId++;
-    m_ext.texts.insert(id, {x, y, content});
+    m_ext.texts.insert(id, clean);
     return id;
 }
 int EditableMolecule::textAnnotationCount() const { return m_ext.texts.size(); }
@@ -1644,10 +1670,24 @@ bool EditableMolecule::textAnnotationContent(TextId id, double& x, double& y, QS
     return true;
 }
 
+bool EditableMolecule::textAnnotation(TextId id, TextAnnotation& out) const {
+    if (!m_ext.texts.contains(id)) return false;
+    out = m_ext.texts.value(id);
+    return true;
+}
+
 bool EditableMolecule::setTextAnnotation(TextId id, const QString& content, bool bold, bool italic) {
     if (!m_ext.texts.contains(id)) return false;
     TextAnnotation& t = m_ext.texts[id];
     t.content = content; t.bold = bold; t.italic = italic;
+    return true;
+}
+
+bool EditableMolecule::setTextAnnotation(TextId id, const TextAnnotation& ann) {
+    if (!m_ext.texts.contains(id)) return false;
+    TextAnnotation clean = ann;
+    sanitizeTextAnnotationFields(clean);
+    m_ext.texts[id] = clean;
     return true;
 }
 

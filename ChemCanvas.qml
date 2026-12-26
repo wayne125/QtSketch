@@ -2,6 +2,8 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 import QtQuick.Shapes
+import "js/TextFormatting.js" as TextFormatting
+import "components"
 
 
 Item {
@@ -38,6 +40,21 @@ Item {
     property bool canUndo: false
     property bool canRedo: false
     property int selectedImageId: -1
+    property int selectedTextId: -1
+    readonly property bool isEditingText: inlineTextEditor.active
+    readonly property int editingTextId: inlineTextEditor.active ? inlineTextEditor.textId : -1
+    readonly property string inlineEditorFontFamily: inlineTextEditor.fontFamily
+    readonly property real inlineEditorFontSizePt: inlineTextEditor.fontSizePt
+    readonly property bool inlineEditorBold: inlineTextEditor.isBold
+    readonly property bool inlineEditorItalic: inlineTextEditor.isItalic
+    readonly property bool inlineEditorUnderline: inlineTextEditor.isUnderline
+    readonly property string inlineEditorColor: inlineTextEditor.textColor
+    readonly property string inlineEditorAlign: inlineTextEditor.textAlign
+    property real textPreviewDx: 0
+    property real textPreviewDy: 0
+    property real _textNudgeChemDx: 0
+    property real _textNudgeChemDy: 0
+    readonly property bool textGestureActive: mouse.movingText || mouse.panning
     property alias mouseArea: mouse
     property var clipboardPreview: null
     // True while an arrow-key nudge is moved but not yet committed (one undo step per
@@ -46,6 +63,18 @@ Item {
     function _commitNudge() {
         if (!_nudgePending) return
         _nudgePending = false
+        if (selectedTextId >= 0 && (_textNudgeChemDx !== 0 || _textNudgeChemDy !== 0)) {
+            const dx = _textNudgeChemDx
+            const dy = _textNudgeChemDy
+            _textNudgeChemDx = 0
+            _textNudgeChemDy = 0
+            textPreviewDx = 0
+            textPreviewDy = 0
+            const t = findTextPrim(selectedTextId)
+            if (t && sketch) sketch.moveText(selectedTextId, t.x + dx, t.y + dy)
+            else { _renderVersion++; _overlayVersion++ }
+            return
+        }
         if (sketch) sketch.commitMove()
     }
     onActiveFocusChanged: if (!activeFocus) _commitNudge()
@@ -53,14 +82,17 @@ Item {
         if (!event.isAutoRepeat) _commitNudge()
     }
     onCurrentToolChanged: {
+        commitInlineTextEdit()
         _commitNudge()
         mouse.resetLocalGestureFlags()
         if (sketch) sketch.cancelLiveDrag()
         selectedImageId = -1
+        if (currentTool !== "TEXT" && currentTool !== "TEXT_NUMBER") selectedTextId = -1
     }
 
     onVisibleChanged: {
         if (!visible) {
+            commitInlineTextEdit()
             _commitNudge()
             mouse.resetLocalGestureFlags()
             if (sketch) sketch.cancelLiveDrag()
@@ -88,26 +120,222 @@ Item {
     signal textEditRequested(int textId, string content, real chemX, real chemY, bool isBold, bool isItalic)
     signal imageInsertRequested(real cx, real cy)
 
+    TextMetrics {
+        id: canvasTextMetrics
+    }
+
+    function findTextPrim(id) {
+        if (id < 0 || !sketch || !sketch.primitives || !sketch.primitives.texts) return null
+        const texts = sketch.primitives.texts
+        for (let i = 0; i < texts.length; i++) {
+            if (texts[i].id === id) return texts[i]
+        }
+        return null
+    }
+
+    function textBBoxCanvas(t) {
+        if (!t) return null
+        const docFamily = (sketch && sketch.docFontFamily && sketch.docFontFamily.length > 0)
+            ? sketch.docFontFamily
+            : Theme.fontFamily
+        const docSize = (sketch && sketch.docFontSize && sketch.docFontSize > 0)
+            ? sketch.docFontSize
+            : 10
+        const effFamily = TextFormatting.effectiveFontFamily(t, docFamily, Theme.fontFamily)
+        const effPt = TextFormatting.effectiveFontSizePt(t, docSize)
+        const txFont = TextFormatting.effectivePixelSize(effPt, Theme.baseFontSize, root.scale, Theme.fontSizeMin, Theme.fontSizeMax)
+        canvasTextMetrics.font.family = effFamily
+        canvasTextMetrics.font.pixelSize = Math.max(1, Math.round(txFont))
+        canvasTextMetrics.font.bold = !!t.bold
+        canvasTextMetrics.font.italic = !!t.italic
+        const lines = String(t.content).split("\n")
+        let maxW = 0
+        for (let li = 0; li < lines.length; li++) {
+            canvasTextMetrics.text = lines[li]
+            const lw = Math.max(canvasTextMetrics.advanceWidth, canvasTextMetrics.tightBoundingRect.width)
+            if (lw > maxW) maxW = lw
+        }
+        const tp = chemToCanvas(t.x, t.y)
+        const ox = (selectedTextId === t.id) ? textPreviewDx : 0
+        const oy = (selectedTextId === t.id) ? textPreviewDy : 0
+        const th = lines.length * txFont * 1.25
+        return {
+            minX: tp.x + ox,
+            minY: tp.y + oy,
+            maxX: tp.x + ox + Math.max(12, maxW),
+            maxY: tp.y + oy + Math.max(12, th)
+        }
+    }
+
+    function selectedTextBBoxCanvas() {
+        const t = findTextPrim(selectedTextId)
+        return t ? textBBoxCanvas(t) : null
+    }
+
     // Finds a text annotation near a canvas point (px tolerance), or null.
     function hitTestText(cx, cy) {
         if (!sketch || !sketch.primitives || !sketch.primitives.texts) return null
-        const txFont = Theme.clampFontSize(Theme.baseFontSize, root.scale)
+        const pad = 4
         for (let i = sketch.primitives.texts.length - 1; i >= 0; i--) {
             const t = sketch.primitives.texts[i]
-            const tp = chemToCanvas(t.x, t.y)
-            const lines = String(t.content).split("\n")
-            let maxW = 0
-            for (let li = 0; li < lines.length; li++) {
-                // approximate width instead of requiring context
-                const lw = lines[li].length * txFont * 0.6
-                if (lw > maxW) maxW = lw
-            }
-            const th = lines.length * txFont * 1.25
-            const pad = 4
-            if (cx >= tp.x - pad && cx <= tp.x + Math.max(12, maxW) + pad &&
-                cy >= tp.y - pad && cy <= tp.y + Math.max(12, th) + pad) return t
+            const bb = textBBoxCanvas(t)
+            if (!bb) continue
+            if (cx >= bb.minX - pad && cx <= bb.maxX + pad &&
+                cy >= bb.minY - pad && cy <= bb.maxY + pad) return t
         }
         return null
+    }
+
+    function startInlineTextEdit(t) {
+        if (!t || !sketch) return
+        _commitNudge()
+        selectedImageId = -1
+        selectedTextId = t.id
+        sketch.selectItem(null, null)
+        const docFamily = (sketch.docFontFamily && sketch.docFontFamily.length > 0) ? sketch.docFontFamily : Theme.fontFamily
+        const docSize = (sketch.docFontSize && sketch.docFontSize > 0) ? sketch.docFontSize : 10
+        inlineTextEditor.openForExisting(t, docFamily, docSize)
+        _renderVersion++
+        _overlayVersion++
+    }
+
+    function startNewInlineText(chemX, chemY, initialText, initialBold) {
+        if (!sketch) return
+        _commitNudge()
+        selectedImageId = -1
+        selectedTextId = -1
+        sketch.selectItem(null, null)
+        const docFamily = (sketch.docFontFamily && sketch.docFontFamily.length > 0) ? sketch.docFontFamily : Theme.fontFamily
+        const docSize = (sketch.docFontSize && sketch.docFontSize > 0) ? sketch.docFontSize : 10
+        inlineTextEditor.openForNew(chemX, chemY, initialText, initialBold, docFamily, docSize)
+        _renderVersion++
+        _overlayVersion++
+    }
+
+    function commitInlineTextEdit() {
+        if (!inlineTextEditor.active) return
+        if (Qt.inputMethod) Qt.inputMethod.commit()
+        const tid = inlineTextEditor.textId
+        const cx = inlineTextEditor.chemX
+        const cy = inlineTextEditor.chemY
+        const content = inlineTextEditor.text.trim()
+        const style = inlineTextEditor.currentStyleMap()
+        inlineTextEditor.close()
+        if (sketch) {
+            if (tid >= 0) {
+                if (content.length > 0) {
+                    sketch.updateTextStyled(tid, content, style)
+                    selectedTextId = tid
+                } else {
+                    sketch.deleteText(tid)
+                    if (selectedTextId === tid) selectedTextId = -1
+                }
+            } else if (content.length > 0) {
+                const newId = sketch.addTextStyled(content, cx, cy, style)
+                if (newId >= 0) selectedTextId = newId
+            }
+        }
+        _renderVersion++
+        _overlayVersion++
+        root.forceActiveFocus()
+    }
+
+    function cancelInlineTextEdit() {
+        if (!inlineTextEditor.active) return
+        const prevId = inlineTextEditor.textId
+        inlineTextEditor.close()
+        if (prevId >= 0) selectedTextId = prevId
+        _renderVersion++
+        _overlayVersion++
+        root.forceActiveFocus()
+    }
+
+    function applyTextStylePatch(patch) {
+        if (!sketch || !patch) return
+        if (inlineTextEditor.active) {
+            if (patch.bold !== undefined) inlineTextEditor.isBold = !!patch.bold
+            if (patch.italic !== undefined) inlineTextEditor.isItalic = !!patch.italic
+            if (patch.underline !== undefined) inlineTextEditor.isUnderline = !!patch.underline
+            if (patch.fontFamily !== undefined) inlineTextEditor.setFontFamily(patch.fontFamily)
+            if (patch.fontSize !== undefined) inlineTextEditor.setFontSizePt(patch.fontSize)
+            if (patch.color !== undefined) inlineTextEditor.textColor = String(patch.color)
+            if (patch.align !== undefined) inlineTextEditor.textAlign = String(patch.align)
+            inlineTextEditor.restoreFocus()
+            return
+        }
+        if (selectedTextId >= 0) {
+            sketch.setTextStyle(selectedTextId, patch)
+        }
+    }
+
+    function toggleSelectedOrEditingStyle(key) {
+        if (inlineTextEditor.active) {
+            if (key === "bold") inlineTextEditor.isBold = !inlineTextEditor.isBold
+            else if (key === "italic") inlineTextEditor.isItalic = !inlineTextEditor.isItalic
+            else if (key === "underline") inlineTextEditor.isUnderline = !inlineTextEditor.isUnderline
+            inlineTextEditor.restoreFocus()
+            return
+        }
+        const t = findTextPrim(selectedTextId)
+        if (!t || !sketch) return
+        const patch = {}
+        patch[key] = !t[key]
+        sketch.setTextStyle(t.id, patch)
+    }
+
+    function applySelectedOrEditingSubscript() {
+        if (inlineTextEditor.active) {
+            inlineTextEditor.applySubscript()
+            return
+        }
+        const t = findTextPrim(selectedTextId)
+        if (!t || !sketch) return
+        const nextText = TextFormatting.toggleFormulaSubscripts(t.content)
+        if (nextText !== t.content) sketch.updateTextStyled(t.id, nextText, {})
+    }
+
+    function applySelectedOrEditingSuperscript() {
+        if (inlineTextEditor.active) {
+            inlineTextEditor.applySuperscript()
+            return
+        }
+        const t = findTextPrim(selectedTextId)
+        if (t) startInlineTextEdit(t)
+    }
+
+    function insertSelectedOrEditingSymbol(snippet) {
+        if (!snippet) return
+        if (inlineTextEditor.active) {
+            inlineTextEditor.insertSymbol(snippet)
+            return
+        }
+        const t = findTextPrim(selectedTextId)
+        if (!t || !sketch) return
+        sketch.updateTextStyled(t.id, String(t.content || "") + snippet, {})
+    }
+
+    function duplicateTextAnnotation(id) {
+        commitInlineTextEdit()
+        const t = findTextPrim(id)
+        if (!t || !sketch) return
+        const offsetChem = Math.max(0.35, 16 / root.chemScale)
+        const style = {
+            bold: !!t.bold,
+            italic: !!t.italic,
+            underline: !!t.underline,
+            fontFamily: t.fontFamily || "",
+            fontSize: t.fontSize || 0,
+            color: t.color || "",
+            align: t.align || "left"
+        }
+        const newId = sketch.addTextStyled(t.content, t.x + offsetChem, t.y + offsetChem, style)
+        if (newId >= 0) {
+            mouse.resetLocalGestureFlags()
+            selectedImageId = -1
+            selectedTextId = newId
+            sketch.selectItem(null, null)
+            _overlayVersion++
+        }
     }
 
     function computeNextNumbering() {
@@ -127,7 +355,7 @@ Item {
 
     function hitTestImage(cx, cy) {
         if (!sketch || !sketch.primitives || !sketch.primitives.images) return null
-        for (let i = 0; i < sketch.primitives.images.length; i++) {
+        for (let i = sketch.primitives.images.length - 1; i >= 0; i--) {
             const img = sketch.primitives.images[i]
             const tl = chemToCanvas(img.x, img.y)
             const pw = img.w * chemScale
@@ -196,6 +424,16 @@ Item {
 
     // Claim letter keys while an atom is hovered, before window shortcuts take them.
     Keys.onShortcutOverride: (event) => {
+        if (root.isEditingText) return
+        if (selectedTextId >= 0) {
+            const ctrl = (event.modifiers & Qt.ControlModifier) !== 0
+            const tk = event.key
+            if ((ctrl && (tk === Qt.Key_B || tk === Qt.Key_I || tk === Qt.Key_U || tk === Qt.Key_D)) ||
+                (!ctrl && (tk === Qt.Key_Return || tk === Qt.Key_Enter || tk === Qt.Key_F2))) {
+                event.accepted = true
+                return
+            }
+        }
         if (sketch.overlayState.hoverAtomId == null) return
         const k = event.key
         if (event.modifiers === Qt.NoModifier)
@@ -206,6 +444,7 @@ Item {
     }
 
     Keys.onPressed: (event) => {
+        if (root.isEditingText) return
         const isArrowKey = event.key === Qt.Key_Left || event.key === Qt.Key_Right ||
                            event.key === Qt.Key_Up || event.key === Qt.Key_Down
         if (!isArrowKey) _commitNudge()
@@ -213,35 +452,94 @@ Item {
             if (event.key === Qt.Key_Z) {
                 undo()
                 event.accepted = true
+                return
             }
             if (event.key === Qt.Key_Y) {
                 redo()
                 event.accepted = true
+                return
+            }
+            if (selectedTextId >= 0 && event.key === Qt.Key_B) {
+                toggleSelectedOrEditingStyle("bold")
+                event.accepted = true
+                return
+            }
+            if (selectedTextId >= 0 && event.key === Qt.Key_I) {
+                toggleSelectedOrEditingStyle("italic")
+                event.accepted = true
+                return
+            }
+            if (selectedTextId >= 0 && event.key === Qt.Key_U) {
+                toggleSelectedOrEditingStyle("underline")
+                event.accepted = true
+                return
+            }
+            if (selectedTextId >= 0 && event.key === Qt.Key_D) {
+                duplicateTextAnnotation(selectedTextId)
+                event.accepted = true
+                return
             }
             if (event.key === Qt.Key_C) {
                 if (event.modifiers & Qt.ShiftModifier) {
                     copyAsImage()
+                } else if (selectedTextId >= 0) {
+                    const t = findTextPrim(selectedTextId)
+                    if (t) {
+                        sketch.setOsClipboardText(t.content)
+                        TextFormatting.setCopiedTextAnnotation(t)
+                        clipboardPreview = null
+                    }
                 } else {
+                    TextFormatting.setCopiedTextAnnotation(null)
                     sketch.copySelection()
                     sketch.sendCommand("getClipboardPreview", [])
                 }
                 event.accepted = true
+                return
             }
             if (event.key === Qt.Key_X) {
                 mouse.resetLocalGestureFlags()
                 if (sketch) sketch.cancelLiveDrag()
-                sketch.cutSelection()
-                sketch.sendCommand("getClipboardPreview", [])
+                if (selectedTextId >= 0) {
+                    const t = findTextPrim(selectedTextId)
+                    if (t) {
+                        sketch.setOsClipboardText(t.content)
+                        TextFormatting.setCopiedTextAnnotation(t)
+                        clipboardPreview = null
+                        sketch.deleteText(selectedTextId)
+                        selectedTextId = -1
+                    }
+                } else {
+                    TextFormatting.setCopiedTextAnnotation(null)
+                    sketch.cutSelection()
+                    sketch.sendCommand("getClipboardPreview", [])
+                }
                 refresh()
                 event.accepted = true
+                return
             }
             if (event.key === Qt.Key_V) {
-                pasteSelection()
+                if (_canPasteCopiedText()) {
+                    _pasteCopiedTextAt(_pastePosition())
+                } else {
+                    pasteSelection()
+                }
                 event.accepted = true
+                return
+            }
+        }
+        if (selectedTextId >= 0 && !(event.modifiers & Qt.ControlModifier) &&
+                (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_F2)) {
+            const t = findTextPrim(selectedTextId)
+            if (t) {
+                startInlineTextEdit(t)
+                event.accepted = true
+                return
             }
         }
         if (event.key === Qt.Key_A && (event.modifiers & Qt.ControlModifier)) {
             selectedImageId = -1
+            selectedTextId = -1
             sketch.selectAll()
             event.accepted = true
         }
@@ -252,7 +550,10 @@ Item {
         if (event.key === Qt.Key_Delete || event.key === Qt.Key_Backspace) {
             mouse.resetLocalGestureFlags()
             if (sketch) sketch.cancelLiveDrag()
-            if (selectedImageId >= 0) {
+            if (selectedTextId >= 0) {
+                sketch.deleteText(selectedTextId)
+                selectedTextId = -1
+            } else if (selectedImageId >= 0) {
                 sketch.deleteImage(selectedImageId)
                 selectedImageId = -1
             } else {
@@ -266,6 +567,7 @@ Item {
             if (sketch) sketch.cancelLiveDrag()
             currentTool = "SELECT"
             selectedImageId = -1
+            selectedTextId = -1
             clipboardPreview = null
             // Canvas-local helper, not sketch.setOverlayState: on V8Process that name
             // is only a property WRITE accessor, not Q_INVOKABLE, so the qualified
@@ -312,19 +614,30 @@ Item {
         }
         if (event.key === Qt.Key_Left || event.key === Qt.Key_Right ||
                 event.key === Qt.Key_Up || event.key === Qt.Key_Down) {
+            const nudgePx = (event.modifiers & Qt.ShiftModifier) ? 1 : 10
+            const f = root.chemScale
+            let cdx = 0, cdy = 0
+            if (event.key === Qt.Key_Left)  cdx = -nudgePx / f
+            if (event.key === Qt.Key_Right) cdx =  nudgePx / f
+            if (event.key === Qt.Key_Up)    cdy = -nudgePx / f
+            if (event.key === Qt.Key_Down)  cdy =  nudgePx / f
+            if (selectedTextId >= 0 && findTextPrim(selectedTextId)) {
+                _textNudgeChemDx += cdx
+                _textNudgeChemDy += cdy
+                textPreviewDx = _textNudgeChemDx * f
+                textPreviewDy = _textNudgeChemDy * f
+                _nudgePending = true
+                _renderVersion++
+                _overlayVersion++
+                event.accepted = true
+                return
+            }
             const sel = sketch.selection
             if ((sel.atom_ids && sel.atom_ids.length > 0) ||
                     (sel.bond_ids && sel.bond_ids.length > 0) ||
                     (sel.rxnArrow_ids && sel.rxnArrow_ids.length > 0) ||
                     (sel.rxnPlus_ids && sel.rxnPlus_ids.length > 0) ||
                     (sel.multitailArrow_ids && sel.multitailArrow_ids.length > 0)) {
-                const nudgePx = (event.modifiers & Qt.ShiftModifier) ? 1 : 10
-                const f = root.chemScale
-                let cdx = 0, cdy = 0
-                if (event.key === Qt.Key_Left)  cdx = -nudgePx / f
-                if (event.key === Qt.Key_Right) cdx =  nudgePx / f
-                if (event.key === Qt.Key_Up)    cdy = -nudgePx / f
-                if (event.key === Qt.Key_Down)  cdy =  nudgePx / f
                 sketch.moveSelection(cdx, cdy)
                 _nudgePending = true  // committed on key release
                 refresh()
@@ -350,6 +663,21 @@ Item {
                     }
                 }
                 if (hasChemSel || !imgFound) selectedImageId = -1
+            }
+            if (selectedTextId >= 0) {
+                const selT = sketch.selection
+                const hasChemSelT = !!((selT.atom_ids && selT.atom_ids.length > 0) ||
+                                       (selT.bond_ids && selT.bond_ids.length > 0) ||
+                                       (selT.rxnArrow_ids && selT.rxnArrow_ids.length > 0) ||
+                                       (selT.rxnPlus_ids && selT.rxnPlus_ids.length > 0) ||
+                                       (selT.multitailArrow_ids && selT.multitailArrow_ids.length > 0))
+                if (hasChemSelT || !findTextPrim(selectedTextId)) {
+                    selectedTextId = -1
+                    textPreviewDx = 0
+                    textPreviewDy = 0
+                    _textNudgeChemDx = 0
+                    _textNudgeChemDy = 0
+                }
             }
             if (sketch.selection.atom_ids && sketch.selection.atom_ids.length === 1 && (!sketch.selection.bond_ids || sketch.selection.bond_ids.length === 0)) {
                 const atom = sketch.primitives.atomsById[sketch.selection.atom_ids[0].toString()]
@@ -473,8 +801,10 @@ Item {
     }
 
     function clearCanvas() {
+        cancelInlineTextEdit()
         mouse.resetLocalGestureFlags()
         selectedImageId = -1
+        selectedTextId = -1
         sketch.clearCanvas()
         scale = 1.0
         offsetX = root.width  / 2
@@ -483,6 +813,7 @@ Item {
     }
 
     function undo() {
+        commitInlineTextEdit()
         _commitNudge()
         mouse.resetLocalGestureFlags()
         sketch.undo()
@@ -490,25 +821,87 @@ Item {
     }
 
     function redo() {
+        commitInlineTextEdit()
         _commitNudge()
         mouse.resetLocalGestureFlags()
         sketch.redo()
         refresh()
     }
 
+    function _canPasteCopiedText() {
+        const ct = TextFormatting.getCopiedTextAnnotation()
+        return !clipboardPreview && !!ct && !!sketch &&
+               sketch.getOsClipboardText() === String(ct.content || "")
+    }
+
+    function _pasteCopiedTextAt(pos) {
+        const ct = TextFormatting.getCopiedTextAnnotation()
+        if (!sketch || !ct) return false
+        const style = {
+            bold: !!ct.bold,
+            italic: !!ct.italic,
+            underline: !!ct.underline,
+            color: ct.color || "",
+            align: ct.align || "left"
+        }
+        if (ct.fontFamily && ct.fontFamily.length > 0) style.fontFamily = ct.fontFamily
+        if (ct.fontSize && ct.fontSize > 0) style.fontSize = ct.fontSize
+        const pastedId = sketch.addTextStyled(ct.content, pos.x, pos.y, style)
+        if (pastedId >= 0) {
+            mouse.resetLocalGestureFlags()
+            selectedImageId = -1
+            selectedTextId = pastedId
+            sketch.selectItem(null, null)
+            _overlayVersion++
+            return true
+        }
+        return false
+    }
+
     function copySelection() {
+        commitInlineTextEdit()
+        if (selectedTextId >= 0) {
+            const t = findTextPrim(selectedTextId)
+            if (t && sketch) {
+                sketch.setOsClipboardText(t.content)
+                TextFormatting.setCopiedTextAnnotation(t)
+                clipboardPreview = null
+            }
+            return
+        }
+        TextFormatting.setCopiedTextAnnotation(null)
         sketch.copySelection()
         sketch.sendCommand("getClipboardPreview", [])
     }
 
     function cutSelection() {
+        commitInlineTextEdit()
+        if (selectedTextId >= 0) {
+            const t = findTextPrim(selectedTextId)
+            if (t && sketch) {
+                sketch.setOsClipboardText(t.content)
+                TextFormatting.setCopiedTextAnnotation(t)
+                clipboardPreview = null
+                sketch.deleteText(selectedTextId)
+                selectedTextId = -1
+            }
+            refresh()
+            return
+        }
+        TextFormatting.setCopiedTextAnnotation(null)
         sketch.cutSelection()
         sketch.sendCommand("getClipboardPreview", [])
         refresh()
     }
 
     function pasteSelection() {
+        commitInlineTextEdit()
         const pos = _pastePosition()
+        if (_canPasteCopiedText()) {
+            _pasteCopiedTextAt(pos)
+            refresh()
+            return
+        }
         sketch.pasteSelection(pos.x, pos.y)
         refresh()
     }
@@ -705,6 +1098,7 @@ Item {
     // Drawn by the export renderer, not grabbed from the window: the picture holds the whole
     // drawing, without selection or warning colours.
     function copyAsImage() {
+        commitInlineTextEdit()
         _commitNudge()
         if (!sketch || !sketch.copyAsImage()) root.copyImageFailed()
     }
@@ -815,9 +1209,11 @@ Item {
         acceptedButtons: Qt.LeftButton | Qt.MiddleButton | Qt.RightButton
         cursorShape: {
             if (mouse.panning) return Qt.ClosedHandCursor
+            if (mouse.movingText) return Qt.SizeAllCursor
             if (rotatingSelection) return Qt.CrossCursor
             if (resizingSelection) return Qt.SizeAllCursor
             if (currentTool === "HAND") return Qt.OpenHandCursor
+            if (currentTool === "TEXT" || currentTool === "TEXT_NUMBER") return Qt.IBeamCursor
             if (currentTool === "SELECT" || currentTool === "SELECT_FRAGMENT" || currentTool === "SELECT_RING" || currentTool === "SELECT_CHAIN") {
                 const hb = selectionBBoxCanvas()
                 if (hb) {
@@ -829,6 +1225,12 @@ Item {
                         const hdx = mouse.mouseX - h.x, hdy = mouse.mouseY - h.y
                         if (hdx * hdx + hdy * hdy <= 64) return h.cursor
                     }
+                }
+                if (hitTestImage(mouse.mouseX, mouse.mouseY) === null &&
+                    hitTestText(mouse.mouseX, mouse.mouseY) !== null &&
+                    selectionLayer.hitTestAtom(mouse.mouseX, mouse.mouseY) === null &&
+                    selectionLayer.hitTestBond(mouse.mouseX, mouse.mouseY) === null) {
+                    return Qt.SizeAllCursor
                 }
                 return Qt.ArrowCursor
             }
@@ -869,6 +1271,7 @@ Item {
         property real resizeAnchorChemY: 0
         property real resizeOrigDist: 0
         property bool movingImage: false
+        property bool movingText: false
         property real currentResizeFactor: 1.0
 
         // Keep ancestors (the page ScrollView's Flickable) from taking over a drag.
@@ -884,7 +1287,7 @@ Item {
         property int activeButton: Qt.NoButton
 
         function resetLocalGestureFlags() {
-            const neededRepaint = panning || rotatingSelection || resizingSelection || movingImage
+            const neededRepaint = panning || rotatingSelection || resizingSelection || movingImage || movingText
             activeButton = Qt.NoButton
             panning = false
             _panningActive = false
@@ -892,6 +1295,9 @@ Item {
             resizingSelection = false
             currentResizeFactor = 1.0
             movingImage = false
+            movingText = false
+            textPreviewDx = 0
+            textPreviewDy = 0
             if (isAppControllerDragging) {
                 isAppControllerDragging = false
                 AppController.cancelDrag()
@@ -940,6 +1346,19 @@ Item {
                     sketch.sendCommand("moveImage", [selectedImageId, imgDx / root.chemScale, imgDy / root.chemScale])
                 _renderVersion++
             }
+            if (movingText) {
+                movingText = false
+                const tDx = mouseX - startPressX
+                const tDy = mouseY - startPressY
+                textPreviewDx = 0
+                textPreviewDy = 0
+                if (selectedTextId >= 0 && tDx * tDx + tDy * tDy > 4) {
+                    const t = findTextPrim(selectedTextId)
+                    if (t) sketch.moveText(selectedTextId, t.x + tDx / root.chemScale, t.y + tDy / root.chemScale)
+                }
+                _renderVersion++
+                _overlayVersion++
+            }
             if (isAppControllerDragging) {
                 isAppControllerDragging = false
                 AppController.cancelDrag()
@@ -963,10 +1382,11 @@ Item {
         }
 
         onPressed: (m) => {
+            if (inlineTextEditor.active) root.commitInlineTextEdit()
             root._commitNudge()
             root.forceActiveFocus()
             const hasActiveGesture = panning || isDragging || isAppControllerDragging ||
-                                     movingSelection || rotatingSelection || resizingSelection || movingImage
+                                     movingSelection || rotatingSelection || resizingSelection || movingImage || movingText
             if (hasActiveGesture) {
                 return
             }
@@ -985,8 +1405,16 @@ Item {
             if (m.button === Qt.RightButton) {
                 const hitAtom = selectionLayer.hitTestAtom(m.x, m.y)
                 const hitBond = (hitAtom === null) ? selectionLayer.hitTestBond(m.x, m.y) : null
+                const hitText = (hitAtom === null && hitBond === null && root.hitTestImage(m.x, m.y) === null) ? root.hitTestText(m.x, m.y) : null
+                if (hitText !== null) {
+                    selectedImageId = -1
+                    selectedTextId = hitText.id
+                    sketch.selectItem(null, null)
+                    _overlayVersion++
+                }
                 contextMenu._hitAtom = hitAtom
                 contextMenu._hitBond = hitBond
+                contextMenu._hitText = hitText
                 contextMenu._clickX = m.x
                 contextMenu._clickY = m.y
                 contextMenu.popup(m.x, m.y)
@@ -1038,6 +1466,7 @@ Item {
 
                     if (hitAtom !== null || hitBond !== null || hitRxnArrow !== null || hitRxnPlus !== null || hitMultitailArrow !== null) {
                         selectedImageId = -1
+                        selectedTextId = -1
                     }
 
                     const shiftHeld = (m.modifiers & Qt.ShiftModifier) !== 0
@@ -1141,9 +1570,10 @@ Item {
                         isDragging = true
                         movingSelection = true
                     } else {
-                        // Nothing chemical hit. Check image hit.
+                        // Nothing chemical hit. Check image hit first (images paint above text), then text hit.
                         const hitImg = hitTestImage(m.x, m.y)
-                        if (clipboardPreview && currentTool === "SELECT" && !hitImg) {
+                        const hitText = (hitImg === null) ? hitTestText(m.x, m.y) : null
+                        if (clipboardPreview && currentTool === "SELECT" && !hitText && !hitImg) {
                             // Ghost preview is showing (copy/cut is armed) -- left click
                             // commits the paste exactly where the ghost was drawn, instead
                             // of starting a rubber-band selection. One-shot: clear the
@@ -1159,13 +1589,25 @@ Item {
                             return
                         }
                         if (hitImg) {
+                            selectedTextId = -1
                             selectedImageId = hitImg.id
                             isDragging = true
                             movingImage = true
                             sketch.selectItem(null, null)
                             refresh()
+                        } else if (hitText) {
+                            selectedImageId = -1
+                            selectedTextId = hitText.id
+                            isDragging = true
+                            movingText = true
+                            textPreviewDx = 0
+                            textPreviewDy = 0
+                            sketch.selectItem(null, null)
+                            setOverlayState({ hoverAtomId: null, hoverBondId: null, dragRect: null, bondPreview: null })
+                            _overlayVersion++
                         } else {
                             selectedImageId = -1
+                            selectedTextId = -1
                             sketch.selectItem(null, null)
                             isDragging = true
                             movingSelection = false
@@ -1178,8 +1620,8 @@ Item {
                         }
                     }
                 } else if (currentTool === "ERASE") {
-                    const hitText = hitTestText(m.x, m.y)
-                    const hitImg = (hitText === null) ? hitTestImage(m.x, m.y) : null
+                    const hitImg = hitTestImage(m.x, m.y)
+                    const hitText = (hitImg === null) ? hitTestText(m.x, m.y) : null
                     if (hitAtom !== null) {
                         sketch.deleteAtomById(hitAtom)
                         refresh()
@@ -1195,12 +1637,12 @@ Item {
                     } else if (hitMultitailArrow !== null) {
                         sketch.deleteMultitailArrow(hitMultitailArrow)
                         refresh()
-                    } else if (hitText !== null) {
-                        sketch.deleteText(hitText.id)
-                        refresh()
                     } else if (hitImg !== null) {
                         if (selectedImageId === hitImg.id) selectedImageId = -1
                         sketch.deleteImage(hitImg.id)
+                        refresh()
+                    } else if (hitText !== null) {
+                        sketch.deleteText(hitText.id)
                         refresh()
                     }
                 } else if (currentTool.startsWith("BOND_")) {
@@ -1306,7 +1748,7 @@ Item {
                     const hitText = hitTestText(m.x, m.y)
                     const cP = canvasToChem(m.x, m.y)
                     if (hitText !== null) {
-                        textEditRequested(hitText.id, hitText.content, hitText.x, hitText.y, !!hitText.bold, !!hitText.italic)
+                        root.startInlineTextEdit(hitText)
                     } else {
                         let defaultText = ""
                         let defBold = false
@@ -1314,7 +1756,7 @@ Item {
                             defaultText = computeNextNumbering()
                             defBold = true
                         }
-                        textEditRequested(-1, defaultText, cP.x, cP.y, defBold, false)
+                        root.startNewInlineText(cP.x, cP.y, defaultText, defBold)
                     }
                 } else if (currentTool === "IMAGE") {
                     const cP = canvasToChem(m.x, m.y)
@@ -1487,7 +1929,12 @@ Item {
                 }
 
                 if (currentTool === "SELECT" || currentTool === "SELECT_FRAGMENT" || currentTool === "SELECT_RING" || currentTool === "SELECT_CHAIN") {
-                    if (movingImage) {
+                    if (movingText) {
+                        root.textPreviewDx = m.x - startPressX
+                        root.textPreviewDy = m.y - startPressY
+                        _renderVersion++
+                        _overlayVersion++
+                    } else if (movingImage) {
                         _renderVersion++
                     } else if (movingSelection) {
                         if (!moveThresholdMet) {
@@ -1654,6 +2101,22 @@ Item {
                 } else {
                     currentResizeFactor = 1.0
                     sketch.commitScale()
+                }
+                return
+            }
+            if (movingText) {
+                movingText = false
+                isDragging = false
+                const dx = m.x - startPressX
+                const dy = m.y - startPressY
+                textPreviewDx = 0
+                textPreviewDy = 0
+                if (selectedTextId >= 0 && dx * dx + dy * dy > 4) {
+                    const t = findTextPrim(selectedTextId)
+                    if (t) sketch.moveText(selectedTextId, t.x + dx / root.chemScale, t.y + dy / root.chemScale)
+                } else {
+                    _renderVersion++
+                    _overlayVersion++
                 }
                 return
             }
@@ -1902,6 +2365,17 @@ Item {
                     } else {
                         root.atomPropertiesRequested(hitAtom)
                     }
+                    return
+                }
+                const hitText = (root.hitTestImage(m.x, m.y) === null) ? root.hitTestText(m.x, m.y) : null
+                if (hitText !== null) {
+                    isDragging = false
+                    movingSelection = false
+                    movingImage = false
+                    movingText = false
+                    textPreviewDx = 0
+                    textPreviewDy = 0
+                    root.startInlineTextEdit(hitText)
                 }
             }
         }
@@ -1911,6 +2385,7 @@ Item {
         id: contextMenu
         property var _hitAtom: null
         property var _hitBond: null
+        property var _hitText: null
         property real _clickX: 0
         property real _clickY: 0
 
@@ -1986,25 +2461,58 @@ Item {
             onTriggered: if (contextMenu._hitBond !== null) { sketch.deleteBondById(contextMenu._hitBond); refresh() }
         }
 
-        MenuSeparator { visible: contextMenu._hitAtom === null && contextMenu._hitBond === null }
+        MenuItem {
+            text: "Edit Text"
+            visible: contextMenu._hitText !== null
+            onTriggered: if (contextMenu._hitText !== null) root.startInlineTextEdit(contextMenu._hitText)
+        }
+        MenuItem {
+            text: "Copy Text"
+            visible: contextMenu._hitText !== null
+            onTriggered: if (contextMenu._hitText !== null) {
+                sketch.setOsClipboardText(contextMenu._hitText.content)
+                TextFormatting.setCopiedTextAnnotation(contextMenu._hitText)
+                root.clipboardPreview = null
+            }
+        }
+        MenuItem {
+            text: "Duplicate Text"
+            visible: contextMenu._hitText !== null
+            onTriggered: if (contextMenu._hitText !== null) root.duplicateTextAnnotation(contextMenu._hitText.id)
+        }
+        MenuItem {
+            text: "Delete Text"
+            visible: contextMenu._hitText !== null
+            onTriggered: if (contextMenu._hitText !== null) {
+                const delId = contextMenu._hitText.id
+                sketch.deleteText(delId)
+                if (root.selectedTextId === delId) root.selectedTextId = -1
+            }
+        }
+
+        MenuSeparator { visible: contextMenu._hitAtom === null && contextMenu._hitBond === null && contextMenu._hitText === null }
 
         MenuItem {
             text: "Paste"
-            visible: contextMenu._hitAtom === null && contextMenu._hitBond === null
+            visible: contextMenu._hitAtom === null && contextMenu._hitBond === null && contextMenu._hitText === null
             onTriggered: {
                 const pos = canvasToChem(contextMenu._clickX, contextMenu._clickY)
-                sketch.pasteSelection(pos.x, pos.y)
+                if (root._canPasteCopiedText()) {
+                    root._pasteCopiedTextAt(pos)
+                } else {
+                    sketch.pasteSelection(pos.x, pos.y)
+                }
                 refresh()
             }
         }
         MenuItem {
             text: "Select All"
-            visible: contextMenu._hitAtom === null && contextMenu._hitBond === null
+            visible: contextMenu._hitAtom === null && contextMenu._hitBond === null && contextMenu._hitText === null
             onTriggered: { sketch.selectAll(); refresh() }
         }
         MenuItem {
             text: "Clear Canvas"
-            visible: contextMenu._hitAtom === null && contextMenu._hitBond === null
+            visible: contextMenu._hitAtom === null && contextMenu._hitBond === null && contextMenu._hitText === null
             onTriggered: { sketch.clearCanvas(); refresh() }
         }
     }
@@ -2171,6 +2679,19 @@ Item {
                 }
             }
         }
+    }
+
+    InlineTextEditor {
+        id: inlineTextEditor
+        canvas: root
+        onCommitRequested: root.commitInlineTextEdit()
+        onCancelRequested: root.cancelInlineTextEdit()
+    }
+
+    TextFormatBar {
+        id: textFormatBar
+        canvas: root
+        inlineEditor: inlineTextEditor
     }
 }
 

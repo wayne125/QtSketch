@@ -157,11 +157,35 @@ static void test_stoichiometryMath() {
           "deactivateEntries blocks Pass 3 inheritance for fresh molecules while keeping Undo");
 }
 
+static void test_textFormatting() {
+    QJSEngine js;
+    CHECK(load(js, QStringLiteral("TextFormatting.js")), "TextFormatting.js loads");
+    CHECK(run(js, "toggleSubscript('C9H8O4', 1, 2).text") == QString::fromUtf8("C₉H8O4"),
+          "toggleSubscript converts selected digit to subscript");
+    CHECK(run(js, "toggleSubscript('C₉H8O4', 1, 2).text") == QLatin1String("C9H8O4"),
+          "toggleSubscript toggles subscript digit back to ASCII");
+    CHECK(run(js, "toggleSuperscript('SO42-', 3, 5).text") == QString::fromUtf8("SO4²⁻"),
+          "toggleSuperscript converts charge digits and minus sign");
+    CHECK(run(js, "toggleFormulaSubscripts('Formula: C9H8O4\\nMW: 180.157 g/mol')")
+              == QString::fromUtf8("Formula: C₉H₈O₄\nMW: 180.157 g/mol"),
+          "toggleFormulaSubscripts subscripts formulas without touching numeric properties");
+    CHECK(run(js, "toggleFormulaSubscripts('Formula: C₉H₈O₄\\nMW: 180.157 g/mol')")
+              == QLatin1String("Formula: C9H8O4\nMW: 180.157 g/mol"),
+          "toggleFormulaSubscripts toggles formula subscripts back to ASCII");
+    CHECK(run(js, "insertAtSelection('H2O', 3, 3, ' →').text") == QString::fromUtf8("H2O →"),
+          "insertAtSelection inserts snippet cleanly");
+    CHECK(run(js, "Math.abs(effectivePixelSize(20, 7.6, 1.0, 8.0, 24.0) - 16.0) < 1e-6") == QLatin1String("true"),
+          "effectivePixelSize scales linearly from 10pt baseline");
+    CHECK(run(js, "cssFontString(true, true, 12, 'Times New Roman')") == QLatin1String("italic bold 12px \"Times New Roman\", sans-serif"),
+          "cssFontString quotes multi-word family name");
+}
+
 int main(int argc, char** argv) {
     QCoreApplication app(argc, argv);
     test_pageSizes();
     test_recentFiles();
     test_stoichiometryMath();
+    test_textFormatting();
     std::printf("\nSummary: %d passed, %d failed.\n", g_pass, g_fail);
     return g_fail == 0 ? 0 : 1;
 }

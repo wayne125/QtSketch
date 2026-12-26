@@ -11,6 +11,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QJsonArray>
+#include <QColor>
 #include "indigo.h"
 #include <optional>
 #include "BondAngleSuggester.h"
@@ -1851,17 +1852,39 @@ void DocumentState::removeRGroupMember(int rgroupNumber, int fragId) {
     executeCommand(std::move(cmd));
 }
 
+static bool docTextAnnotationEquals(const TextAnnotation& a, const TextAnnotation& b) {
+    return a.content == b.content &&
+           a.bold == b.bold &&
+           a.italic == b.italic &&
+           a.underline == b.underline &&
+           a.fontFamily == b.fontFamily &&
+           std::abs(a.fontSize - b.fontSize) < 1e-9 &&
+           a.color == b.color &&
+           a.align == b.align;
+}
+
 TextId DocumentState::addText(const QString& plainStr, double x, double y, bool bold, bool italic) {
-    if (plainStr.trimmed().isEmpty() || !std::isfinite(x) || !std::isfinite(y)) return -1;
-    const double cx = std::clamp(x, kPlaceMinX, kPlaceMaxX);
-    const double cy = std::clamp(y, kPlaceMinY, kPlaceMaxY);
+    TextAnnotation ann;
+    ann.x = x;
+    ann.y = y;
+    ann.content = plainStr;
+    ann.bold = bold;
+    ann.italic = italic;
+    return addText(ann);
+}
+
+TextId DocumentState::addText(const TextAnnotation& ann) {
+    if (ann.content.trimmed().isEmpty() || !std::isfinite(ann.x) || !std::isfinite(ann.y)) return -1;
+    TextAnnotation clean = ann;
+    clean.x = std::clamp(ann.x, kPlaceMinX, kPlaceMaxX);
+    clean.y = std::clamp(ann.y, kPlaceMinY, kPlaceMaxY);
 
     auto idBox = std::make_shared<TextId>(-1);
     EditableMolecule& mol = m_molecule;
     EditCommand cmd;
-    cmd.execute = [&mol, idBox, plainStr, cx, cy, bold, italic]() {
-        *idBox = mol.addTextAnnotation(cx, cy, plainStr);
-        mol.setTextAnnotation(*idBox, plainStr, bold, italic);
+    cmd.affectsChemistry = false;
+    cmd.execute = [&mol, idBox, clean]() {
+        *idBox = mol.addTextAnnotation(clean);
     };
     cmd.invert = [&mol, idBox]() { mol.removeTextAnnotation(*idBox); };
     executeCommand(std::move(cmd));
@@ -1869,15 +1892,60 @@ TextId DocumentState::addText(const QString& plainStr, double x, double y, bool 
 }
 
 void DocumentState::updateText(TextId id, const QString& plainStr, bool bold, bool italic) {
+    TextAnnotation cur;
+    if (!m_molecule.textAnnotation(id, cur)) return;
+    cur.content = plainStr;
+    cur.bold = bold;
+    cur.italic = italic;
+    updateText(id, cur);
+}
+
+static void normalizeDocTextAnnotationFields(TextAnnotation& ann) {
+    if (!std::isfinite(ann.fontSize) || ann.fontSize <= 0.0) {
+        ann.fontSize = 0.0;
+    } else {
+        ann.fontSize = std::clamp(ann.fontSize, 4.0, 144.0);
+    }
+    if (ann.align != QLatin1String("center") && ann.align != QLatin1String("right")) {
+        ann.align = QStringLiteral("left");
+    }
+    ann.fontFamily = ann.fontFamily.trimmed();
+    ann.color = ann.color.trimmed();
+    if (!ann.color.isEmpty() && !QColor::isValidColorName(ann.color)) {
+        ann.color.clear();
+    }
+}
+
+void DocumentState::updateText(TextId id, const TextAnnotation& updated) {
     EditableMolecule& mol = m_molecule;
-    double x = 0, y = 0; QString oldContent; bool oldBold = false, oldItalic = false;
-    if (!mol.textAnnotationContent(id, x, y, oldContent, oldBold, oldItalic)) return;
-    if (oldContent == plainStr && oldBold == bold && oldItalic == italic) return;
+    TextAnnotation oldAnn;
+    if (!mol.textAnnotation(id, oldAnn)) return;
+    normalizeDocTextAnnotationFields(oldAnn);
+    TextAnnotation nextAnn = updated;
+    nextAnn.x = oldAnn.x;
+    nextAnn.y = oldAnn.y;
+    normalizeDocTextAnnotationFields(nextAnn);
+    if (docTextAnnotationEquals(oldAnn, nextAnn)) return;
 
     EditCommand cmd;
-    cmd.execute = [&mol, id, plainStr, bold, italic]() { mol.setTextAnnotation(id, plainStr, bold, italic); };
-    cmd.invert = [&mol, id, oldContent, oldBold, oldItalic]() { mol.setTextAnnotation(id, oldContent, oldBold, oldItalic); };
+    cmd.affectsChemistry = false;
+    cmd.execute = [&mol, id, nextAnn]() { mol.setTextAnnotation(id, nextAnn); };
+    cmd.invert = [&mol, id, oldAnn]() { mol.setTextAnnotation(id, oldAnn); };
     executeCommand(std::move(cmd));
+}
+
+void DocumentState::setTextStyle(TextId id, const QVariantMap& patch) {
+    if (patch.isEmpty()) return;
+    TextAnnotation cur;
+    if (!m_molecule.textAnnotation(id, cur)) return;
+    if (patch.contains(QStringLiteral("bold"))) cur.bold = patch.value(QStringLiteral("bold")).toBool();
+    if (patch.contains(QStringLiteral("italic"))) cur.italic = patch.value(QStringLiteral("italic")).toBool();
+    if (patch.contains(QStringLiteral("underline"))) cur.underline = patch.value(QStringLiteral("underline")).toBool();
+    if (patch.contains(QStringLiteral("fontFamily"))) cur.fontFamily = patch.value(QStringLiteral("fontFamily")).toString();
+    if (patch.contains(QStringLiteral("fontSize"))) cur.fontSize = patch.value(QStringLiteral("fontSize")).toDouble();
+    if (patch.contains(QStringLiteral("color"))) cur.color = patch.value(QStringLiteral("color")).toString();
+    if (patch.contains(QStringLiteral("align"))) cur.align = patch.value(QStringLiteral("align")).toString();
+    updateText(id, cur);
 }
 
 void DocumentState::moveText(TextId id, double x, double y) {
@@ -1936,9 +2004,7 @@ QList<TextId> DocumentState::placeStructureAnnotations(AnnotationKind kind, cons
     };
     struct UpdateOp {
         TextId textId = -1;
-        QString oldContent;
-        bool oldBold = false;
-        bool oldItalic = false;
+        TextAnnotation oldAnn;
         QString newContent;
     };
     struct MoveOp {
@@ -2042,10 +2108,10 @@ QList<TextId> DocumentState::placeStructureAnnotations(AnnotationKind kind, cons
         if (matchIdx >= 0) {
             claimedSameKind.insert(matchIdx);
             AnnotationLink& link = nextLinks[matchIdx];
-            double curX = 0.0, curY = 0.0;
-            QString curContent;
-            bool curBold = false, curItalic = false;
-            m_molecule.textAnnotationContent(link.textId, curX, curY, curContent, curBold, curItalic);
+            TextAnnotation curAnn;
+            m_molecule.textAnnotation(link.textId, curAnn);
+            const double curX = curAnn.x;
+            const double curY = curAnn.y;
 
             itemUserMoved = std::hypot(curX - link.placedAt.x(), curY - link.placedAt.y()) > kUserMovedTol;
             if (itemUserMoved) {
@@ -2054,8 +2120,8 @@ QList<TextId> DocumentState::placeStructureAnnotations(AnnotationKind kind, cons
             } else if (std::abs(curX - slotX) > 1e-9 || std::abs(curY - slotY) > 1e-9) {
                 moves.append({link.textId, curX, curY, slotX, slotY});
             }
-            if (curContent != item.text) {
-                updates.append({link.textId, curContent, curBold, curItalic, item.text});
+            if (curAnn.content != item.text) {
+                updates.append({link.textId, curAnn, item.text});
             }
             link.lastAtomIds = sortedAtoms;
             if (!itemUserMoved) link.placedAt = QPointF(slotX, slotY);
@@ -2133,7 +2199,9 @@ QList<TextId> DocumentState::placeStructureAnnotations(AnnotationKind kind, cons
             updatedLinks[op.linkIndex].textId = tid;
         }
         for (const UpdateOp& op : updates) {
-            mol.setTextAnnotation(op.textId, op.newContent, op.oldBold, op.oldItalic);
+            TextAnnotation nextAnn = op.oldAnn;
+            nextAnn.content = op.newContent;
+            mol.setTextAnnotation(op.textId, nextAnn);
         }
         for (const MoveOp& op : moves) {
             mol.setTextAnnotationPos(op.textId, op.newX, op.newY);
@@ -2145,7 +2213,7 @@ QList<TextId> DocumentState::placeStructureAnnotations(AnnotationKind kind, cons
             mol.setTextAnnotationPos(moves[i].textId, moves[i].oldX, moves[i].oldY);
         }
         for (int i = updates.size() - 1; i >= 0; --i) {
-            mol.setTextAnnotation(updates[i].textId, updates[i].oldContent, updates[i].oldBold, updates[i].oldItalic);
+            mol.setTextAnnotation(updates[i].textId, updates[i].oldAnn);
         }
         for (int c = creates.size() - 1; c >= 0; --c) {
             if ((*createdIds)[c] >= 0) mol.removeTextAnnotation((*createdIds)[c]);
@@ -2696,13 +2764,27 @@ bool DocumentState::applyCoordinateJob(const CoordinateJob& job, const QString& 
 
 void DocumentState::deleteText(TextId id) {
     EditableMolecule& mol = m_molecule;
-    double x = 0, y = 0; QString content; bool bold = false, italic = false;
-    if (!mol.textAnnotationContent(id, x, y, content, bold, italic)) return;
+    TextAnnotation oldAnn;
+    if (!mol.textAnnotation(id, oldAnn)) return;
 
     auto before = std::make_shared<MoleculeSnapshot>(mol.snapshot()); // see deleteAtom
+    const QList<AnnotationLink> beforeLinks = m_annotationLinks;
+    QList<AnnotationLink> afterLinks;
+    afterLinks.reserve(beforeLinks.size());
+    for (const AnnotationLink& link : beforeLinks) {
+        if (link.textId != id) afterLinks.append(link);
+    }
+
     EditCommand cmd;
-    cmd.execute = [&mol, id]() { mol.removeTextAnnotation(id); };
-    cmd.invert = [&mol, before]() { mol.restore(*before); };
+    cmd.affectsChemistry = false;
+    cmd.execute = [this, &mol, id, afterLinks]() {
+        mol.removeTextAnnotation(id);
+        m_annotationLinks = afterLinks;
+    };
+    cmd.invert = [this, before, beforeLinks]() {
+        m_molecule.restore(*before);
+        m_annotationLinks = beforeLinks;
+    };
     executeCommand(std::move(cmd));
 }
 

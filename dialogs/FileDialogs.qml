@@ -52,6 +52,10 @@ Item {
         fileMode: FileDialog.SaveFile
         nameFilters: ["QtSketch Project (*.qtsketch)", "Molfile (*.mol)", "Reaction (*.rxn)", "SDF (*.sdf)", "Ketcher JSON (*.ket)", "PNG image (*.png)", "SVG image (*.svg)", "All files (*)"]
         onAccepted: {
+            if (win.activeCanvas) {
+                win.activeCanvas.commitInlineTextEdit()
+                win.activeCanvas._commitNudge()
+            }
             // A name typed without a known extension takes the extension of the chosen
             // file type; without this it was written as a MOL file whatever the type.
             let selectedFile = saveDialog.selectedFile
@@ -129,6 +133,10 @@ Item {
         defaultSuffix: "pdf"
         nameFilters: ["PDF document (*.pdf)"]
         onAccepted: {
+            if (win.activeCanvas) {
+                win.activeCanvas.commitInlineTextEdit()
+                win.activeCanvas._commitNudge()
+            }
             let targetUrl = selectedFile.toString()
             if (!targetUrl.toLowerCase().endsWith(".pdf")) targetUrl += ".pdf"
             win.pendingRenderUrl = targetUrl
@@ -143,6 +151,10 @@ Item {
         defaultSuffix: "svg"
         nameFilters: ["SVG image (*.svg)"]
         onAccepted: {
+            if (win.activeCanvas) {
+                win.activeCanvas.commitInlineTextEdit()
+                win.activeCanvas._commitNudge()
+            }
             let targetUrl = selectedFile.toString()
             if (!targetUrl.toLowerCase().endsWith(".svg")) targetUrl += ".svg"
             win.pendingRenderUrl = targetUrl
@@ -157,6 +169,10 @@ Item {
         defaultSuffix: "pdf"
         nameFilters: ["PDF document (*.pdf)"]
         onAccepted: {
+            if (win.activeCanvas) {
+                win.activeCanvas.commitInlineTextEdit()
+                win.activeCanvas._commitNudge()
+            }
             let targetUrl = selectedFile.toString()
             if (!targetUrl.toLowerCase().endsWith(".pdf")) targetUrl += ".pdf"
             win.pendingRenderUrl = targetUrl

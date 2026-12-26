@@ -4,6 +4,7 @@
 #include <QPolygonF>
 #include <QPainterPath>
 #include <QStringList>
+#include <QColor>
 #include <QFontDatabase>
 #include <QDebug>
 #include <QFile>
@@ -13,6 +14,19 @@
 #include "molecule/RenderPrimitives.h"
 
 namespace {
+    QFont resolveTextPrimFont(const TextPrim& text, const DrawingStyle& style) {
+        const QString family = !text.fontFamily.isEmpty() ? text.fontFamily : style.fontFamily;
+        const double pt = (std::isfinite(text.fontSize) && text.fontSize > 0.0)
+            ? text.fontSize
+            : static_cast<double>(style.fontSize > 0 ? style.fontSize : 10);
+        QFont font(family);
+        font.setPointSizeF(pt);
+        font.setBold(text.bold);
+        font.setItalic(text.italic);
+        font.setUnderline(text.underline);
+        return font;
+    }
+
     // Constants for rendering
     const double kMmPerInch = 25.4;
     const double kPtsPerInch = 72.0;
@@ -316,20 +330,33 @@ bool RenderScene::build(const RenderPrimitives& prims,
         // Left/top anchored, one line per '\n' at 1.25x the font size (matches LabelLayer.qml).
         const QStringList lines = text.content.split(QLatin1Char('\n'));
         double maxWidthPt = 0.0;
-        // Measured with the face that paintTexts uses, so a wide italic line is not clipped.
-        QFont italicFont = text.bold ? m_boldFont : m_regularFont;
-        italicFont.setItalic(true);
-        const QFontMetricsF italicMetrics(italicFont, &pointDevice);
+        const QFont textFont = resolveTextPrimFont(text, m_drawingStyle);
+        const QFontMetricsF fm(textFont, &pointDevice);
         for (const QString& line : lines) {
-            const double widthPt = text.italic ? italicMetrics.size(Qt::TextSingleLine, line).width()
-                                               : measureText(line, text.bold).width();
+            const double widthPt = std::max(fm.horizontalAdvance(line),
+                                            fm.size(Qt::TextSingleLine, line).width());
             maxWidthPt = std::max(maxWidthPt, widthPt);
         }
-        const double lineStepPt = m_regularFont.pointSizeF() * 1.25;
-        const double heightPt = (lines.size() - 1) * lineStepPt + m_regularFontMetrics.height();
-        // Extra 2 pt of width covers italic overhang.
-        includeRect(text.x, text.y,
-                    text.x + (maxWidthPt + 2.0) * ptToModelUnits,
+        double minLeftPt = 0.0;
+        double maxRightPt = maxWidthPt;
+        for (const QString& line : lines) {
+            if (line.isEmpty()) continue;
+            const double advPt = fm.horizontalAdvance(line);
+            double lineOriginXPt = 0.0;
+            if (text.align == QLatin1String("center")) {
+                lineOriginXPt = (maxWidthPt - advPt) * 0.5;
+            } else if (text.align == QLatin1String("right")) {
+                lineOriginXPt = maxWidthPt - advPt;
+            }
+            const QRectF br = fm.boundingRect(line);
+            minLeftPt = std::min(minLeftPt, lineOriginXPt + br.left());
+            maxRightPt = std::max(maxRightPt, lineOriginXPt + std::max(advPt, br.right()));
+        }
+        const double lineStepPt = textFont.pointSizeF() * 1.25;
+        const double heightPt = (lines.size() - 1) * lineStepPt + fm.height();
+        // Include negative left bearing and right overhang (accounting for alignment).
+        includeRect(text.x + minLeftPt * ptToModelUnits, text.y,
+                    text.x + (maxRightPt + 2.0) * ptToModelUnits,
                     text.y + heightPt * ptToModelUnits);
     }
     for (const ImagePrim& img : m_prims.images) {
@@ -976,23 +1003,46 @@ void RenderScene::paintSGroups(QPainter* painter, double ptToModel) const {
 
 void RenderScene::paintTexts(QPainter* painter) const {
     if (m_prims.texts.isEmpty()) return;
-    
+
+    QImage pointDevice(1, 1, QImage::Format_ARGB32);
+    pointDevice.setDotsPerMeterX(qRound(kPtsPerInch / 0.0254));
+    pointDevice.setDotsPerMeterY(qRound(kPtsPerInch / 0.0254));
+
     for (const TextPrim& text : m_prims.texts) {
         painter->save();
-        
-        QFont font = text.bold ? m_boldFont : m_regularFont;
-        if (text.italic) {
-            font.setItalic(true);
+
+        const QFont font = resolveTextPrimFont(text, m_drawingStyle);
+        QColor penColor = Qt::black;
+        if (!m_drawingStyle.monochrome && !text.color.isEmpty()) {
+            const QColor custom(text.color);
+            if (custom.isValid()) penColor = custom;
         }
-        painter->setPen(Qt::black);
-        // Left/top anchored like the canvas; lines are 1.25x the font size apart.
+        painter->setPen(penColor);
+
         const QStringList lines = text.content.split(QLatin1Char('\n'));
+        const QFontMetricsF ptFm(font, &pointDevice);
+        double maxWidthPt = 0.0;
+        for (const QString& line : lines) {
+            const double widthPt = std::max(ptFm.horizontalAdvance(line),
+                                            ptFm.size(Qt::TextSingleLine, line).width());
+            maxWidthPt = std::max(maxWidthPt, widthPt);
+        }
+        // Top-left box anchored at (text.x, text.y); lines are 1.25x the font size apart.
         const double lineStepPt = font.pointSizeF() * 1.25;
+        Qt::Alignment hAlign = Qt::AlignLeft;
+        double alignOffsetXPt = 0.0;
+        if (text.align == QLatin1String("center")) {
+            hAlign = Qt::AlignHCenter;
+            alignOffsetXPt = maxWidthPt * 0.5;
+        } else if (text.align == QLatin1String("right")) {
+            hAlign = Qt::AlignRight;
+            alignOffsetXPt = maxWidthPt;
+        }
         for (int i = 0; i < lines.size(); ++i) {
             drawLabel(painter, font, QPointF(text.x, text.y), lines[i],
-                      Qt::AlignLeft | Qt::AlignTop, QPointF(0, i * lineStepPt));
+                      hAlign | Qt::AlignTop, QPointF(alignOffsetXPt, i * lineStepPt));
         }
-        
+
         painter->restore();
     }
 }

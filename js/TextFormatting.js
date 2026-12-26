@@ -1,0 +1,197 @@
+.pragma library
+
+var _SUB_MAP = {
+    "0": "\u2080", "1": "\u2081", "2": "\u2082", "3": "\u2083", "4": "\u2084",
+    "5": "\u2085", "6": "\u2086", "7": "\u2087", "8": "\u2088", "9": "\u2089",
+    "+": "\u208A", "-": "\u208B", "=": "\u208C", "(": "\u208D", ")": "\u208E",
+    "a": "\u2090", "e": "\u2091", "h": "\u2095", "i": "\u1D62", "j": "\u2C7C",
+    "k": "\u2096", "l": "\u2097", "m": "\u2098", "n": "\u2099", "o": "\u2092",
+    "p": "\u209A", "r": "\u1D63", "s": "\u209B", "t": "\u209C", "u": "\u1D64",
+    "v": "\u1D65", "x": "\u2093"
+}
+
+var _SUP_MAP = {
+    "0": "\u2070", "1": "\u00B9", "2": "\u00B2", "3": "\u00B3", "4": "\u2074",
+    "5": "\u2075", "6": "\u2076", "7": "\u2077", "8": "\u2078", "9": "\u2079",
+    "+": "\u207A", "-": "\u207B", "=": "\u207C", "(": "\u207D", ")": "\u207E",
+    "n": "\u207F", "i": "\u2071"
+}
+
+var _SUB_TO_ASCII = {}
+var _SUP_TO_ASCII = {}
+;(function() {
+    for (var k in _SUB_MAP) _SUB_TO_ASCII[_SUB_MAP[k]] = k
+    for (var k2 in _SUP_MAP) _SUP_TO_ASCII[_SUP_MAP[k2]] = k2
+})()
+
+function effectiveFontFamily(t, docFontFamily, themeFontFamily) {
+    if (t && t.fontFamily && t.fontFamily.length > 0) return t.fontFamily
+    if (docFontFamily && docFontFamily.length > 0) return docFontFamily
+    return themeFontFamily || "Arial"
+}
+
+function effectiveFontSizePt(t, docFontSize) {
+    if (t && t.fontSize > 0) return t.fontSize
+    if (docFontSize && docFontSize > 0) return docFontSize
+    return 10
+}
+
+function effectivePixelSize(pt, baseFontSize, scale, fontSizeMin, fontSizeMax) {
+    var effPt = (pt && pt > 0) ? pt : 10
+    var minPx = (fontSizeMin !== undefined) ? fontSizeMin : 8.0
+    var maxPx = (fontSizeMax !== undefined) ? fontSizeMax : 24.0
+    var clamped10 = Math.max(minPx, Math.min(maxPx, baseFontSize * scale))
+    return Math.max(5.0, clamped10 * (effPt / 10.0))
+}
+
+function cssFontString(bold, italic, px, family) {
+    var cleanFamily = String(family || "sans-serif").replace(/["\\]/g, "")
+    return (italic ? "italic " : "") + (bold ? "bold " : "") + px + 'px "' + cleanFamily + '", sans-serif'
+}
+
+function _toggleScript(text, selStart, selEnd, targetMap, targetReverse, otherReverse) {
+    var str = String(text || "")
+    var s = Math.max(0, Math.min(str.length, selStart || 0))
+    var e = Math.max(s, Math.min(str.length, selEnd !== undefined ? selEnd : s))
+    if (s === e) {
+        return { text: str, selStart: s, selEnd: e }
+    }
+    var seg = str.slice(s, e)
+    var hasConvertible = false
+    var allTarget = true
+    for (var i = 0; i < seg.length; i++) {
+        var ch = seg.charAt(i)
+        if (targetReverse[ch] !== undefined) {
+            hasConvertible = true
+        } else if (otherReverse[ch] !== undefined || targetMap[ch] !== undefined) {
+            hasConvertible = true
+            allTarget = false
+        }
+    }
+    if (!hasConvertible) {
+        return { text: str, selStart: s, selEnd: e }
+    }
+    var out = ""
+    for (var j = 0; j < seg.length; j++) {
+        var c = seg.charAt(j)
+        if (allTarget) {
+            out += (targetReverse[c] !== undefined) ? targetReverse[c] : c
+        } else {
+            var base = (otherReverse[c] !== undefined) ? otherReverse[c] : c
+            out += (targetMap[base] !== undefined) ? targetMap[base] : c
+        }
+    }
+    return {
+        text: str.slice(0, s) + out + str.slice(e),
+        selStart: s,
+        selEnd: s + out.length
+    }
+}
+
+function toggleSubscript(text, selStart, selEnd) {
+    return _toggleScript(text, selStart, selEnd, _SUB_MAP, _SUB_TO_ASCII, _SUP_TO_ASCII)
+}
+
+function toggleSuperscript(text, selStart, selEnd) {
+    return _toggleScript(text, selStart, selEnd, _SUP_MAP, _SUP_TO_ASCII, _SUB_TO_ASCII)
+}
+
+function toggleFormulaSubscripts(text) {
+    var str = String(text || "")
+    var plainFormulaRe = /([A-Za-z)\]])([0-9]+)/g
+    if (plainFormulaRe.test(str)) {
+        return str.replace(/([A-Za-z)\]])([0-9]+)/g, function(match, prefix, digits) {
+            var conv = ""
+            for (var i = 0; i < digits.length; i++) {
+                conv += _SUB_MAP[digits.charAt(i)] || digits.charAt(i)
+            }
+            return prefix + conv
+        })
+    }
+    return str.replace(/([A-Za-z)\]])([\u2080-\u2089]+)/g, function(match, prefix, subs) {
+        var conv = ""
+        for (var i = 0; i < subs.length; i++) {
+            conv += _SUB_TO_ASCII[subs.charAt(i)] || subs.charAt(i)
+        }
+        return prefix + conv
+    })
+}
+
+function insertAtSelection(text, selStart, selEnd, snippet) {
+    var str = String(text || "")
+    var ins = String(snippet || "")
+    var s = Math.max(0, Math.min(str.length, selStart || 0))
+    var e = Math.max(s, Math.min(str.length, selEnd !== undefined ? selEnd : s))
+    return {
+        text: str.slice(0, s) + ins + str.slice(e),
+        cursor: s + ins.length
+    }
+}
+
+function curatedFontList(systemFonts) {
+    var preferred = [
+        "Arial", "Helvetica", "Times New Roman", "Calibri", "Segoe UI",
+        "Consolas", "Courier New", "Georgia", "Verdana", "Cambria"
+    ]
+    var out = []
+    var seen = {}
+    var sysList = systemFonts || []
+    var sysSet = {}
+    for (var i = 0; i < sysList.length; i++) {
+        var sf = String(sysList[i])
+        sysSet[sf.toLowerCase()] = sf
+    }
+    for (var p = 0; p < preferred.length; p++) {
+        var pf = preferred[p]
+        var key = pf.toLowerCase()
+        if (sysList.length === 0 || sysSet[key] !== undefined) {
+            var actual = (sysSet[key] !== undefined) ? sysSet[key] : pf
+            if (!seen[key]) {
+                seen[key] = true
+                out.push(actual)
+            }
+        }
+    }
+    for (var j = 0; j < sysList.length; j++) {
+        var f = String(sysList[j])
+        var fk = f.toLowerCase()
+        if (!seen[fk]) {
+            seen[fk] = true
+            out.push(f)
+        }
+    }
+    return out
+}
+
+function fontSizePresets() {
+    return [6, 8, 9, 10, 11, 12, 14, 16, 18, 20, 24, 28, 36, 48, 72]
+}
+
+function colorSwatches() {
+    return [
+        { label: "Default", hex: "" },
+        { label: "Black", hex: "#000000" },
+        { label: "Dark Gray", hex: "#5D5D5D" },
+        { label: "Red", hex: "#C42B1C" },
+        { label: "Blue", hex: "#0067C0" },
+        { label: "Green", hex: "#0F7B0F" },
+        { label: "Orange", hex: "#D83B01" },
+        { label: "Purple", hex: "#8764B8" },
+        { label: "Teal", hex: "#008272" },
+        { label: "Brown", hex: "#7E562E" }
+    ]
+}
+
+function chemSymbols() {
+    return ["\u00B0", "\u00B1", "\u00B7", "\u2192", "\u21CC", "\u0394", "\u03B1", "\u03B2", "\u03B3", "\u03B4", "\u03BC", "\u03BB", "\u00C5", "\u207A", "\u207B"]
+}
+
+var _sharedCopiedTextAnnotation = null
+
+function setCopiedTextAnnotation(t) {
+    _sharedCopiedTextAnnotation = t ? Object.assign({}, t) : null
+}
+
+function getCopiedTextAnnotation() {
+    return _sharedCopiedTextAnnotation
+}

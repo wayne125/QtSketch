@@ -28,6 +28,9 @@ class V8Process : public QObject {
     // changes, undo, redo, or a project load -- every one of those already funnels
     // through applyLocalState(), which emits bondLengthChanged().
     Q_PROPERTY(double bondLength READ bondLength NOTIFY bondLengthChanged)
+    Q_PROPERTY(QString docFontFamily READ docFontFamily NOTIFY drawingStyleChanged)
+    Q_PROPERTY(int docFontSize READ docFontSize NOTIFY drawingStyleChanged)
+    Q_PROPERTY(bool docMonochrome READ docMonochrome NOTIFY drawingStyleChanged)
     Q_PROPERTY(MSFacade* ms READ ms CONSTANT)
 
 public:
@@ -44,6 +47,9 @@ public:
     QVariantMap overlayState() const { return m_overlayState; }
     void setOverlayState(const QVariantMap& state);
     double bondLength() const;
+    QString docFontFamily() const;
+    int docFontSize() const;
+    bool docMonochrome() const;
     MSFacade* ms() const;
 
     Q_INVOKABLE void init();
@@ -146,8 +152,13 @@ public:
     Q_INVOKABLE void transformSelection(const QString& mode);
     Q_INVOKABLE void addChain(double x1, double y1, double x2, double y2);
     Q_INVOKABLE void addText(const QString& content, double x, double y, bool bold = false, bool italic = false);
+    Q_INVOKABLE int addTextStyled(const QString& content, double x, double y, const QVariantMap& style = QVariantMap());
     Q_INVOKABLE void updateText(int id, const QString& content, bool bold = false, bool italic = false);
+    Q_INVOKABLE void updateTextStyled(int id, const QString& content, const QVariantMap& style);
+    Q_INVOKABLE void setTextStyle(int id, const QVariantMap& stylePatch);
+    Q_INVOKABLE void moveText(int id, double x, double y);
     Q_INVOKABLE void deleteText(int id);
+    Q_INVOKABLE void setDefaultFontStyle(const QString& fontFamily, int fontSize);
     Q_INVOKABLE void addImage(const QString& base64DataUri, double cx, double cy, double halfW, double halfH);
     Q_INVOKABLE void deleteImage(int id);
 
@@ -205,6 +216,7 @@ signals:
     void selectionChanged();
     void overlayStateChanged();
     void bondLengthChanged();
+    void drawingStyleChanged();
     void structureReady(const QString& reqId, const QString& data);
     void statusMessage(const QString& message);
     void errorOccurred(const QString& error);

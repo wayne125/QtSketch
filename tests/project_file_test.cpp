@@ -701,6 +701,48 @@ static void test_wedgeOnNonStereocenterAndBareArrowReload() {
     CHECK(loaded.multitailArrowCount() == 1, "the arrow is kept");
 }
 
+static void test_richTextAnnotationRoundTripAndLegacyCompat() {
+    std::printf("--- Test: rich text annotation .qtsketch round-trip and legacy load ---\n");
+    DrawingStyle style;
+    PageSettings page;
+    EditableMolecule src("CCO");
+    TextAnnotation ta;
+    ta.x = 1.5; ta.y = 2.5;
+    ta.content = QStringLiteral("Formula: C\u2082H\u2086O");
+    ta.bold = true; ta.italic = true; ta.underline = true;
+    ta.fontFamily = QStringLiteral("Times New Roman");
+    ta.fontSize = 18.0;
+    ta.color = QStringLiteral("#C42B1C");
+    ta.align = QStringLiteral("right");
+    src.addTextAnnotation(ta);
+
+    QJsonObject json = ProjectFile::toJson(src, style, page);
+    EditableMolecule loaded;
+    CHECK(ProjectFile::fromJson(json, loaded, style, page), "rich annotation project loads");
+    CHECK(loaded.textAnnotationCount() == 1, "1 annotation loaded");
+    TextAnnotation out;
+    CHECK(loaded.textAnnotation(loaded.textAnnotationIds().first(), out), "annotation retrieved");
+    CHECK(out.content == ta.content && out.bold && out.italic && out.underline &&
+          out.fontFamily == QStringLiteral("Times New Roman") &&
+          out.fontSize == 18.0 &&
+          out.color == QStringLiteral("#C42B1C") &&
+          out.align == QStringLiteral("right"),
+          "rich annotation fields round-trip in .qtsketch JSON");
+
+    // Legacy annotation without new keys still loads with defaults
+    QJsonObject legacy = ProjectFile::toJson(EditableMolecule("C"), style, page);
+    legacy["annotations"] = QJsonArray{
+        QJsonObject{{"id", 1}, {"x", 2.0}, {"y", 3.0}, {"content", "legacy"}, {"bold", false}, {"italic", true}}
+    };
+    EditableMolecule legacyLoaded;
+    CHECK(ProjectFile::fromJson(legacy, legacyLoaded, style, page), "legacy annotation project loads");
+    CHECK(legacyLoaded.textAnnotation(legacyLoaded.textAnnotationIds().first(), out) &&
+          out.content == QStringLiteral("legacy") && !out.bold && out.italic &&
+          !out.underline && out.fontFamily.isEmpty() && out.fontSize == 0.0 &&
+          out.color.isEmpty() && out.align == QStringLiteral("left"),
+          "legacy annotation defaults underline/fontFamily/fontSize/color/align cleanly");
+}
+
 int main() {
     std::printf("Running ProjectFile tests...\n");
     test_wedgeOnNonStereocenterAndBareArrowReload();
@@ -721,6 +763,7 @@ int main() {
     test_loadRejectsUnsupportedVersion();
     test_loadIgnoresNonPositiveScaleValues();
     test_emptyMolfileClearsPreexistingMoleculeAndRoundTripsMetadata();
+    test_richTextAnnotationRoundTripAndLegacyCompat();
     std::printf("Summary: %d passed, %d failed.\n", g_pass, g_fail);
     return g_fail == 0 ? 0 : 1;
 }

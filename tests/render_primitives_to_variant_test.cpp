@@ -195,8 +195,12 @@ static void test_renderPrimitivesToVariantNonEntityPrims() {
 
     QVariantList texts = v.value("texts").toList();
     CHECK(texts.size() == 1, "1 text");
-    CHECK(texts[0].toMap().value("content").toString() == QStringLiteral("hello"),
+    QVariantMap t0 = texts[0].toMap();
+    CHECK(t0.value("content").toString() == QStringLiteral("hello"),
           "text content converts as plain QVariant(QString), no JSON-unwrapping");
+    CHECK(t0.contains("underline") && t0.contains("fontFamily") && t0.contains("fontSize") &&
+          t0.contains("color") && t0.contains("align"),
+          "text variant carries underline/fontFamily/fontSize/color/align keys");
 
     QVariantList images = v.value("images").toList();
     CHECK(images.size() == 1, "1 image");

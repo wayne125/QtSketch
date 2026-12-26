@@ -58,20 +58,7 @@ IconCell {
         return false
     }
 
-    onPressed: {
-        _suppressNextClick = false
-        const hitCorner = (pressX >= root.width - 8 && pressY >= root.height - 8)
-                          && ((root.width - pressX) + (root.height - pressY) <= 10)
-        if (hitCorner) {
-            _suppressNextClick = true
-            _returnFocusOnClose = false
-            if (flyoutPopup.opened) {
-                flyoutPopup.close()
-            } else {
-                flyoutPopup.open()
-            }
-        }
-    }
+    onPressed: _suppressNextClick = false
     onPressAndHold: {
         _suppressNextClick = true
         _returnFocusOnClose = false
@@ -92,14 +79,40 @@ IconCell {
         flyoutPopup.open()
     }
 
-    // 5x5 bottom-right flyout cue triangle.
+    // Dedicated bottom-right corner hit zone so the entire drawn cue triangle
+    // (plus small padding) opens the flyout without stealing center icon clicks.
+    MouseArea {
+        id: cornerMouse
+        anchors.fill: parent
+        z: 3
+        acceptedButtons: Qt.LeftButton
+        preventStealing: true
+        onPressed: (mouse) => {
+            const dx = width - mouse.x
+            const dy = height - mouse.y
+            const box = Math.max(10, Math.round(Math.min(width, height) * 0.42))
+            if (dx >= 0 && dy >= 0 && dx <= box && dy <= box && (dx + dy) <= Math.round(box * 1.5)) {
+                mouse.accepted = true
+                root._returnFocusOnClose = false
+                if (flyoutPopup.opened) {
+                    flyoutPopup.close()
+                } else {
+                    flyoutPopup.open()
+                }
+            } else {
+                mouse.accepted = false
+            }
+        }
+    }
+
+    // 6x6 bottom-right flyout cue triangle.
     Canvas {
         anchors.right: parent.right
         anchors.bottom: parent.bottom
-        anchors.rightMargin: 2
-        anchors.bottomMargin: 2
-        width: 5
-        height: 5
+        anchors.rightMargin: 1.5
+        anchors.bottomMargin: 1.5
+        width: 6
+        height: 6
         z: 2
         opacity: root.enabled ? 1.0 : Theme.disabledOpacity
         onPaint: {

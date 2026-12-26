@@ -227,6 +227,16 @@ def ribbon_focus_and_popup_accessibility():
 
 
 @rule
+def left_rail_flyouts_not_covered_by_scrollbar():
+    win = read("MainWindow.qml")
+    rail = qml_enclosing_block(win, "id: leftRailScroll")
+    require("leftRailVBar.visible ? leftRailVBar.width : 0" in rail,
+            "leftRailScroll must reserve a right gutter for leftRailVBar when visible")
+    flyout = read("components/FlyoutToolButton.qml")
+    require("id: cornerMouse" in flyout, "FlyoutToolButton.qml must define dedicated cornerMouse hit zone")
+
+
+@rule
 def tool_labels_cover_all_palette_tools():
     labels_js = read("js/ToolLabels.js")
     declared = set(re.findall(r"^\s*([A-Za-z0-9_]+)\s*:", labels_js, flags=re.MULTILINE))
@@ -236,6 +246,32 @@ def tool_labels_cover_all_palette_tools():
             if tool_id.startswith("ATOM_R"):
                 continue
             require(tool_id in declared, f"{qml} tool {tool_id!r} missing from js/ToolLabels.js")
+
+
+@rule
+def canvas_text_editing_and_formatting_wired():
+    cc = read("ChemCanvas.qml")
+    for token in ("InlineTextEditor {", "TextFormatBar {", "selectedTextId", "startInlineTextEdit(", "moveText("):
+        require(token in cc, f"missing {token} in ChemCanvas.qml")
+    rb = read("RibbonBar.qml")
+    for token in ("ribbonFontFamilyCombo", "ribbonFontSizeCombo"):
+        require(token in rb, f"missing {token} in RibbonBar.qml")
+    mw = read("MainWindow.qml")
+    require("isEditingText" in mw and "selectedTextId" in mw, "MainWindow.qml must guard Ctrl+B/Ctrl+I when editing/selecting text")
+
+
+@rule
+def fluent_ribbon_modes_and_split_buttons_wired():
+    rb = read("RibbonBar.qml")
+    for token in ("property string ribbonMode", '"classic"', '"simplified"', '"minimized"', "isSplit: true", '"A+"', '"\\u03A9"'):
+        require(token in rb, f"missing {token} in RibbonBar.qml")
+    require("Layout.preferredHeight: implicitHeight" in rb, "RibbonBar root must bind Layout.preferredHeight to implicitHeight")
+    tab_block = qml_enclosing_block(rb, "id: tabStrip")
+    card_block = qml_enclosing_block(rb, "id: cardWrapper")
+    require("anchors {" in tab_block and "anchors {" in card_block, "tabStrip and cardWrapper must use anchored layout (no ColumnLayout height override)")
+    for rel in all_qml_files():
+        require(not re.search(r"pixelSize\s*:\s*[^;\r\n}]*\b\d+\.\d+\b", read(rel)),
+                f"fractional font.pixelSize literal in {rel} (QML requires int)")
 
 
 def main():

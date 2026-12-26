@@ -60,6 +60,9 @@ namespace {
     const QString kContent = QStringLiteral("content");
     const QString kBold = QStringLiteral("bold");
     const QString kItalic = QStringLiteral("italic");
+    const QString kTextUnderline = QStringLiteral("underline");
+    const QString kTextColor = QStringLiteral("color");
+    const QString kTextAlign = QStringLiteral("align");
     const QString kW = QStringLiteral("w");
     const QString kH = QStringLiteral("h");
     const QString kData = QStringLiteral("data");
@@ -634,17 +637,20 @@ QJsonObject ProjectFile::toJson(const EditableMolecule& molecule,
     // Annotations (text)
     QJsonArray annotations;
     for (TextId textId : molecule.textAnnotationIds()) {
-        double x = 0, y = 0;
-        QString content;
-        bool bold = false, italic = false;
-        if (molecule.textAnnotationContent(textId, x, y, content, bold, italic)) {
+        TextAnnotation ta;
+        if (molecule.textAnnotation(textId, ta)) {
             QJsonObject ann;
             ann[kId] = textId;
-            ann[kX] = x;
-            ann[kY] = y;
-            ann[kContent] = content;
-            ann[kBold] = bold;
-            ann[kItalic] = italic;
+            ann[kX] = ta.x;
+            ann[kY] = ta.y;
+            ann[kContent] = ta.content;
+            ann[kBold] = ta.bold;
+            ann[kItalic] = ta.italic;
+            ann[kTextUnderline] = ta.underline;
+            if (!ta.fontFamily.isEmpty()) ann[kFontFamily] = ta.fontFamily;
+            if (ta.fontSize > 0.0) ann[kFontSize] = ta.fontSize;
+            if (!ta.color.isEmpty()) ann[kTextColor] = ta.color;
+            if (!ta.align.isEmpty()) ann[kTextAlign] = ta.align;
             annotations.append(ann);
         }
     }
@@ -1137,13 +1143,18 @@ bool ProjectFile::fromJson(const QJsonObject& json,
             double x = ann[kX].toDouble();
             double y = ann[kY].toDouble();
             if (!std::isfinite(x) || !std::isfinite(y)) continue;
-            QString content = ann[kContent].toString();
-            bool bold = ann[kBold].toBool(false);
-            bool italic = ann[kItalic].toBool(false);
-            int newId = molecule.addTextAnnotation(x, y, content);
-            if (newId >= 0 && (bold || italic)) {
-                molecule.setTextAnnotation(newId, content, bold, italic);
-            }
+            TextAnnotation ta;
+            ta.x = x;
+            ta.y = y;
+            ta.content = ann[kContent].toString();
+            ta.bold = ann[kBold].toBool(false);
+            ta.italic = ann[kItalic].toBool(false);
+            ta.underline = ann[kTextUnderline].toBool(false);
+            ta.fontFamily = ann[kFontFamily].toString();
+            ta.fontSize = ann[kFontSize].toDouble(0.0);
+            ta.color = ann[kTextColor].toString();
+            ta.align = ann[kTextAlign].toString(QStringLiteral("left"));
+            molecule.addTextAnnotation(ta);
         }
     }
     

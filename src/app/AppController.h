@@ -8,6 +8,8 @@
 
 #include "v8_process.h"
 
+#include <QQuickTextDocument>
+
 class AppController : public QObject {
     Q_OBJECT
     QML_NAMED_ELEMENT(AppController)
@@ -49,6 +51,12 @@ public:
     // riskier Widgets migration this late in the session.
     Q_INVOKABLE bool exportPdf(const QUrl &imageUrl, const QUrl &pdfUrl,
                                 double pageWidthMm, double pageHeightMm, double marginMm);
+
+    // Performs a single undo-grouped text replacement on a QML TextArea/TextEdit document
+    // so formatting conversions (subscript/superscript/symbol insert) preserve prior typing
+    // undo history and revert in one Ctrl+Z step.
+    Q_INVOKABLE void replaceTextRange(QQuickTextDocument* quickDoc, int start, int end,
+                                      const QString& replacement) const;
 
 private:
     QPointer<V8Process> m_v8;

@@ -126,13 +126,13 @@ QtObject {
     // Tool button density (left panel, bottom atom bar, toolbar dropdowns)
     readonly property real toolCellSize: compactDensity ? 24 : 32
     readonly property real toolIconSize: 16
-    readonly property real toolGridGap: 4
+    readonly property real toolGridGap: 2
     // One tool cell + margins
     readonly property real toolPanelWidth: compactDensity ? 40 : 48
-    readonly property real leftRailWidth: compactDensity ? 68 : 80
+    readonly property real leftRailWidth: compactDensity ? 62 : 76
     readonly property real propertyPanelWidth: compactDensity ? 248 : 276
-    readonly property real ribbonExpandedHeight: 100
-    readonly property real ribbonSingleLineHeight: 42
+    readonly property real ribbonExpandedHeight: 84
+    readonly property real ribbonSingleLineHeight: 36
 
     // Fluent corner radii: 4px on controls, 8px on cards/dialogs/flyouts.
     readonly property real radiusControl: 4
