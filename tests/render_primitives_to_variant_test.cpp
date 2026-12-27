@@ -182,6 +182,18 @@ static void test_renderPrimitivesToVariantNonEntityPrims() {
     std::printf("--- Test: renderPrimitivesToVariant, text/image/rxnArrow/rxnPlus/multitailArrow ---\n");
     EditableMolecule mol;
     mol.addTextAnnotation(0.0, 0.0, QStringLiteral("hello"));
+    TextAnnotation styled;
+    styled.x = 2.0;
+    styled.y = 3.0;
+    styled.content = QStringLiteral("styled");
+    styled.bold = true;
+    styled.italic = true;
+    styled.underline = true;
+    styled.fontFamily = QStringLiteral("Georgia");
+    styled.fontSize = 16.5;
+    styled.color = QStringLiteral("#123456");
+    styled.align = QStringLiteral("center");
+    mol.addTextAnnotation(styled);
     mol.addImage(0.0, 0.0, 1.0, 1.0, QByteArray("data:image/png;base64,AAAA"));
     int arrowNoCurvature = mol.addRxnArrow(0.0, 0.0, 5.0, 0.0);
     int arrowWithCurvature = mol.addRxnArrow(0.0, 5.0, 5.0, 5.0);
@@ -194,13 +206,23 @@ static void test_renderPrimitivesToVariantNonEntityPrims() {
     QVariantMap v = renderPrimitivesToVariant(prims);
 
     QVariantList texts = v.value("texts").toList();
-    CHECK(texts.size() == 1, "1 text");
+    CHECK(texts.size() == 2, "2 texts (default + styled)");
     QVariantMap t0 = texts[0].toMap();
     CHECK(t0.value("content").toString() == QStringLiteral("hello"),
           "text content converts as plain QVariant(QString), no JSON-unwrapping");
     CHECK(t0.contains("underline") && t0.contains("fontFamily") && t0.contains("fontSize") &&
           t0.contains("color") && t0.contains("align"),
           "text variant carries underline/fontFamily/fontSize/color/align keys");
+    QVariantMap t1 = texts[1].toMap();
+    CHECK(t1.value("content").toString() == QStringLiteral("styled") &&
+          t1.value("bold").toBool() &&
+          t1.value("italic").toBool() &&
+          t1.value("underline").toBool() &&
+          t1.value("fontFamily").toString() == QStringLiteral("Georgia") &&
+          std::abs(t1.value("fontSize").toDouble() - 16.5) < 1e-6 &&
+          t1.value("color").toString() == QStringLiteral("#123456") &&
+          t1.value("align").toString() == QStringLiteral("center"),
+          "styled text annotation preserves all non-default style values through build and convert");
 
     QVariantList images = v.value("images").toList();
     CHECK(images.size() == 1, "1 image");

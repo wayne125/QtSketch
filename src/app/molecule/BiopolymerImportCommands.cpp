@@ -22,11 +22,7 @@ ImportAsNewDocumentCommand::ImportAsNewDocumentCommand(const QString& sourceText
     : sourceText(sourceText), format(format), sourceFormat(sourceFormat) {
 }
 
-ImportAsNewDocumentCommand::~ImportAsNewDocumentCommand() {
-    if (owned) {
-        delete previousBiopolymerState;
-    }
-}
+ImportAsNewDocumentCommand::~ImportAsNewDocumentCommand() = default;
 
 void ImportAsNewDocumentCommand::perform(EditableMolecule& molecule, BiopolymerState& state) {
     capturePreviousState(molecule, state);
@@ -73,14 +69,8 @@ QString ImportAsNewDocumentCommand::description() const {
 }
 
 void ImportAsNewDocumentCommand::capturePreviousState(EditableMolecule& molecule, BiopolymerState& state) {
-    if (owned) {
-        delete previousBiopolymerState;
-        previousBiopolymerState = nullptr;
-        owned = false;
-    }
     previousMoleculeSnapshot = std::make_shared<MoleculeSnapshot>(molecule.snapshot());
-    previousBiopolymerState = new BiopolymerState(state);
-    owned = true;
+    previousBiopolymerState = std::make_shared<BiopolymerState>(state);
 }
 
 // ========== ReplaceDocumentCommand Implementation ==========
@@ -91,11 +81,7 @@ ReplaceDocumentCommand::ReplaceDocumentCommand(const QString& sourceText,
     : sourceText(sourceText), format(format), sourceFormat(sourceFormat) {
 }
 
-ReplaceDocumentCommand::~ReplaceDocumentCommand() {
-    if (owned) {
-        delete previousBiopolymerState;
-    }
-}
+ReplaceDocumentCommand::~ReplaceDocumentCommand() = default;
 
 void ReplaceDocumentCommand::perform(EditableMolecule& molecule, BiopolymerState& state) {
     capturePreviousState(molecule, state);
@@ -142,14 +128,8 @@ QString ReplaceDocumentCommand::description() const {
 }
 
 void ReplaceDocumentCommand::capturePreviousState(EditableMolecule& molecule, BiopolymerState& state) {
-    if (owned) {
-        delete previousBiopolymerState;
-        previousBiopolymerState = nullptr;
-        owned = false;
-    }
     previousMoleculeSnapshot = std::make_shared<MoleculeSnapshot>(molecule.snapshot());
-    previousBiopolymerState = new BiopolymerState(state);
-    owned = true;
+    previousBiopolymerState = std::make_shared<BiopolymerState>(state);
 }
 
 // ========== BiopolymerImportManager Implementation ==========

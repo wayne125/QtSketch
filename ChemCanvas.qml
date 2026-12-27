@@ -1375,7 +1375,7 @@ Item {
 
         onWheel: (wheel) => {
             if (wheel.angleDelta.y === 0) return
-            if (rotatingSelection || resizingSelection || movingImage) return
+            if (rotatingSelection || resizingSelection || movingImage || movingText) return
             const steps = Math.max(-3, Math.min(3, wheel.angleDelta.y / 120))
             const factor = Math.pow(1.15, steps)
             zoomAt(wheel.x, wheel.y, factor)

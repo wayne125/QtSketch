@@ -58,8 +58,7 @@ public:
     
     // Previous state (for undo) using lossless MoleculeSnapshot
     std::shared_ptr<MoleculeSnapshot> previousMoleculeSnapshot;
-    BiopolymerState* previousBiopolymerState = nullptr;
-    bool owned = false;
+    std::shared_ptr<BiopolymerState> previousBiopolymerState;
     
     ImportAsNewDocumentCommand(const QString& sourceText, const QString& format,
                               const QString& sourceFormat);
@@ -86,8 +85,7 @@ public:
     
     // Previous state using lossless MoleculeSnapshot
     std::shared_ptr<MoleculeSnapshot> previousMoleculeSnapshot;
-    BiopolymerState* previousBiopolymerState = nullptr;
-    bool owned = false;
+    std::shared_ptr<BiopolymerState> previousBiopolymerState;
     
     ReplaceDocumentCommand(const QString& sourceText, const QString& format,
                           const QString& sourceFormat);

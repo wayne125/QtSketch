@@ -1412,6 +1412,11 @@ bool ProjectFile::fromJsonWithBiopolymer(const QJsonObject& json,
             QJsonObject chainObj = chainVal.toObject();
 
             const int savedChainId = chainObj[kId].toInt(-1);
+            if (savedChainId >= std::numeric_limits<int>::max()) {
+                rollbackBase();
+                qWarning() << "ProjectFile::fromJsonWithBiopolymer: saved chain id overflows counter" << savedChainId;
+                return false;
+            }
             if (savedChainId >= 0) {
                 if (seenSavedChainIds.contains(savedChainId)) {
                     rollbackBase();
@@ -1464,6 +1469,11 @@ bool ProjectFile::fromJsonWithBiopolymer(const QJsonObject& json,
                     QJsonObject residueObj = residueVal.toObject();
 
                     int savedResidueId = residueObj[kId].toInt(-1);
+                    if (savedResidueId >= std::numeric_limits<int>::max()) {
+                        rollbackBase();
+                        qWarning() << "ProjectFile::fromJsonWithBiopolymer: saved residue id overflows counter" << savedResidueId;
+                        return false;
+                    }
                     if (savedResidueId >= 0) {
                         if (seenSavedResidueIds.contains(savedResidueId)) {
                             rollbackBase();
@@ -1544,6 +1554,11 @@ bool ProjectFile::fromJsonWithBiopolymer(const QJsonObject& json,
             QJsonObject connObj = connVal.toObject();
 
             const int savedConnId = connObj[kId].toInt(-1);
+            if (savedConnId >= std::numeric_limits<int>::max()) {
+                rollbackBase();
+                qWarning() << "ProjectFile::fromJsonWithBiopolymer: saved connection id overflows counter" << savedConnId;
+                return false;
+            }
             int fromResidueId = residueIdRemap.value(connObj[kFromResidueId].toInt(), connObj[kFromResidueId].toInt());
             int toResidueId = residueIdRemap.value(connObj[kToResidueId].toInt(), connObj[kToResidueId].toInt());
             BondId bondId = -1;

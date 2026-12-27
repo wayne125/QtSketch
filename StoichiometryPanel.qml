@@ -608,10 +608,12 @@ Rectangle {
                                         horizontalAlignment: Text.AlignRight
                                         font { family: Theme.fontMono; pixelSize: Theme.fontSizeCaption }
                                         readOnly: rowRect.isLimiting
-                                        enabled: rowRect.role !== "Product"
                                         selectByMouse: true
+                                        property bool _edited: false
+                                        onTextEdited: _edited = true
                                         function commit() {
-                                            if (readOnly) return
+                                            if (readOnly || !_edited) return
+                                            _edited = false
                                             const v = Number(text.trim().replace(",", "."))
                                             if (v > 0 && isFinite(v)) {
                                                 root.applyUserState(Stoichiometry.setEquiv(root.analysis.components, root.userState, rowRect.key, v))
@@ -620,8 +622,12 @@ Rectangle {
                                             }
                                         }
                                         onActiveFocusChanged: {
-                                            if (activeFocus) root._activeEditor = equivField
-                                            else if (root._activeEditor === equivField) root._activeEditor = null
+                                            if (activeFocus) {
+                                                _edited = false
+                                                root._activeEditor = equivField
+                                            } else if (root._activeEditor === equivField) {
+                                                root._activeEditor = null
+                                            }
                                         }
                                         Component.onDestruction: if (root._activeEditor === equivField) root._activeEditor = null
                                         Binding on text {
@@ -642,8 +648,11 @@ Rectangle {
                                         font { family: Theme.fontMono; pixelSize: Theme.fontSizeCaption }
                                         readOnly: rowRect.role === "Product"
                                         selectByMouse: true
+                                        property bool _edited: false
+                                        onTextEdited: _edited = true
                                         function commit() {
-                                            if (readOnly) return
+                                            if (readOnly || !_edited) return
+                                            _edited = false
                                             const v = Number(text.trim().replace(",", "."))
                                             if (v > 0 && isFinite(v)) {
                                                 root.applyUserState(Stoichiometry.setMmol(root.analysis.components, root.userState, rowRect.key, v))
@@ -652,8 +661,12 @@ Rectangle {
                                             }
                                         }
                                         onActiveFocusChanged: {
-                                            if (activeFocus) root._activeEditor = mmolField
-                                            else if (root._activeEditor === mmolField) root._activeEditor = null
+                                            if (activeFocus) {
+                                                _edited = false
+                                                root._activeEditor = mmolField
+                                            } else if (root._activeEditor === mmolField) {
+                                                root._activeEditor = null
+                                            }
                                         }
                                         Component.onDestruction: if (root._activeEditor === mmolField) root._activeEditor = null
                                         Binding on text {
@@ -674,8 +687,11 @@ Rectangle {
                                         font { family: Theme.fontMono; pixelSize: Theme.fontSizeCaption }
                                         readOnly: rowRect.role === "Product" || !(rowRect.mw > 0)
                                         selectByMouse: true
+                                        property bool _edited: false
+                                        onTextEdited: _edited = true
                                         function commit() {
-                                            if (readOnly) return
+                                            if (readOnly || !_edited) return
+                                            _edited = false
                                             const v = Number(text.trim().replace(",", "."))
                                             if (v > 0 && isFinite(v)) {
                                                 root.applyUserState(Stoichiometry.setMassMg(root.analysis.components, root.userState, rowRect.key, rowRect.mw, v))
@@ -684,8 +700,12 @@ Rectangle {
                                             }
                                         }
                                         onActiveFocusChanged: {
-                                            if (activeFocus) root._activeEditor = massField
-                                            else if (root._activeEditor === massField) root._activeEditor = null
+                                            if (activeFocus) {
+                                                _edited = false
+                                                root._activeEditor = massField
+                                            } else if (root._activeEditor === massField) {
+                                                root._activeEditor = null
+                                            }
                                         }
                                         Component.onDestruction: if (root._activeEditor === massField) root._activeEditor = null
                                         Binding on text {

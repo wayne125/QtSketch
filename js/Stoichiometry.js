@@ -222,35 +222,50 @@ function reconcileState(components, state) {
         ++pass2Matches
     }
 
-    // Pass 3: whole-document Indigo reload migration (e.g. Standardize/Aromatize minting new AtomIds).
-    // Guarded strictly on zero Pass 1 + Pass 2 matches so deleting one of two identical-formula
-    // molecules never transfers the deleted molecule's values to the survivor.
-    if (pass1Matches === 0 && pass2Matches === 0) {
-        const oldKeys = Object.keys(st.entries)
-        for (let i = 0; i < list.length; ++i) {
-            if (claimedComp[i]) continue
-            const c = list[i]
-            const cRole = String(c.role || "Reactant")
-            const cFormula = String(c.formula || "")
-            for (let j = 0; j < oldKeys.length; ++j) {
-                const oldKey = oldKeys[j]
-                if (claimedEntry[oldKey]) continue
-                const e = st.entries[oldKey]
-                if (!e || e.active === false) continue
-                if (e.role === cRole && e.formula === cFormula) {
-                    const newKey = keys[i]
-                    const migrated = _cloneEntry(e)
-                    _setEntryMeta(migrated, c)
-                    migrated.active = true
-                    delete st.entries[oldKey]
-                    st.entries[newKey] = migrated
-                    if (st.limitingKey === oldKey) st.limitingKey = newKey
-                    claimedComp[i] = true
-                    claimedEntry[newKey] = true
-                    claimedEntry[oldKey] = true
-                    break
-                }
-            }
+    // Pass 3: unambiguous bucketed (role, formula) migration for fresh-AtomId replacements
+    // (selection-scoped spliceStructures or whole-document Indigo reload).
+    // Only buckets with equal counts of unclaimed components and unclaimed active entries
+    // migrate 1-to-1, so deleting one of two same-formula molecules never steals values
+    // from the deleted molecule (its bucket has 0 unclaimed components) or an ambiguous
+    // unmatched replacement.
+    const compBuckets = {}
+    for (let i = 0; i < list.length; ++i) {
+        if (claimedComp[i]) continue
+        const c = list[i]
+        const bucket = String(c.role || "Reactant") + "\0" + String(c.formula || "")
+        if (!compBuckets[bucket]) compBuckets[bucket] = []
+        compBuckets[bucket].push(i)
+    }
+    const entryBuckets = {}
+    const oldKeys = Object.keys(st.entries)
+    for (let j = 0; j < oldKeys.length; ++j) {
+        const oldKey = oldKeys[j]
+        if (claimedEntry[oldKey]) continue
+        const e = st.entries[oldKey]
+        if (!e || e.active === false) continue
+        const bucket = String(e.role || "Reactant") + "\0" + String(e.formula || "")
+        if (!entryBuckets[bucket]) entryBuckets[bucket] = []
+        entryBuckets[bucket].push(oldKey)
+    }
+    const bucketNames = Object.keys(compBuckets)
+    for (let b = 0; b < bucketNames.length; ++b) {
+        const name = bucketNames[b]
+        const compIdxs = compBuckets[name]
+        const entryKeys = entryBuckets[name]
+        if (!entryKeys || compIdxs.length === 0 || compIdxs.length !== entryKeys.length) continue
+        for (let m = 0; m < compIdxs.length; ++m) {
+            const ci = compIdxs[m]
+            const oldKey = entryKeys[m]
+            const newKey = keys[ci]
+            const migrated = _cloneEntry(st.entries[oldKey])
+            _setEntryMeta(migrated, list[ci])
+            migrated.active = true
+            if (oldKey !== newKey) delete st.entries[oldKey]
+            st.entries[newKey] = migrated
+            if (st.limitingKey === oldKey) st.limitingKey = newKey
+            claimedComp[ci] = true
+            claimedEntry[newKey] = true
+            claimedEntry[oldKey] = true
         }
     }
 

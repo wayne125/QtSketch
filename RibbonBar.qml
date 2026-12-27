@@ -1355,7 +1355,11 @@ Rectangle {
                                             root.win.selectTool("SELECT")
                                         } else {
                                             root.win.activeCanvas.currentArrowMode = "curved-mechanism"
-                                            root.win.selectTool("RXN_ARROW")
+                                            if (root.win.activeCanvas.currentTool !== "RXN_ARROW") {
+                                                root.win.selectTool("RXN_ARROW")
+                                            } else {
+                                                root.win.activeCanvas.forceActiveFocus()
+                                            }
                                         }
                                         root._afterCommand()
                                     }

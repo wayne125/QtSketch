@@ -661,14 +661,7 @@ const QList<TerminalGroupTemplate> IndigoMonomerAdapter::s_nucleotideTerminalGro
 
 // ========== IndigoMonomerAdapter Implementation ==========
 
-IndigoMonomerAdapter::IndigoMonomerAdapter() {
-    m_fullPeptideTemplateMap = buildFullTemplateMap(PolymerType::Peptide);
-    m_fullDnaTemplateMap = buildFullTemplateMap(PolymerType::DNA);
-    m_fullRnaTemplateMap = buildFullTemplateMap(PolymerType::RNA);
-    m_peptideTemplateMap = m_fullPeptideTemplateMap;
-    m_dnaTemplateMap = m_fullDnaTemplateMap;
-    m_rnaTemplateMap = m_fullRnaTemplateMap;
-}
+IndigoMonomerAdapter::IndigoMonomerAdapter() = default;
 
 IndigoMonomerAdapter::~IndigoMonomerAdapter() = default;
 
@@ -2167,18 +2160,16 @@ ConnectionResult IndigoMonomerAdapter::connectResidues(EditableMolecule& molecul
                                                        const QString& fromSymbol, PolymerType fromType,
                                                        const QString& toSymbol, PolymerType toType,
                                                        AtomId fromAtomId, AtomId toAtomId) const {
-    return connectByAttachmentPoints(molecule, fromSymbol, fromType, toSymbol, toType,
-                                     1, 0, fromAtomId, toAtomId);
+    return connectByAttachmentPoints(molecule,
+                                     {fromSymbol, fromType, 1, fromAtomId},
+                                     {toSymbol, toType, 0, toAtomId});
 }
 
 ConnectionResult IndigoMonomerAdapter::connectByAttachmentPoints(EditableMolecule& molecule,
-                                                                 const QString& fromSymbol, PolymerType fromType,
-                                                                 const QString& toSymbol, PolymerType toType,
-                                                                 int fromAttachmentIndex,
-                                                                 int toAttachmentIndex,
-                                                                 AtomId fromAtomId, AtomId toAtomId) const {
-    const MonomerTemplate* fromTpl = templateForSymbol(fromSymbol, fromType);
-    const MonomerTemplate* toTpl = templateForSymbol(toSymbol, toType);
+                                                                 const AttachmentEndpoint& from,
+                                                                 const AttachmentEndpoint& to) const {
+    const MonomerTemplate* fromTpl = templateForSymbol(from.symbol, from.type);
+    const MonomerTemplate* toTpl = templateForSymbol(to.symbol, to.type);
 
     if (!fromTpl || !toTpl) {
         return ConnectionResult{false, QStringLiteral("Unknown monomer template"), -1, -1, -1};
@@ -2186,19 +2177,19 @@ ConnectionResult IndigoMonomerAdapter::connectByAttachmentPoints(EditableMolecul
     if (fromTpl->ambiguous || toTpl->ambiguous) {
         return ConnectionResult{false, QStringLiteral("Cannot connect ambiguous monomers"), -1, -1, -1};
     }
-    if (fromAttachmentIndex < 0 || toAttachmentIndex < 0 ||
-        fromAttachmentIndex >= fromTpl->attachmentPoints.size() ||
-        toAttachmentIndex >= toTpl->attachmentPoints.size()) {
+    if (from.attachmentIndex < 0 || to.attachmentIndex < 0 ||
+        from.attachmentIndex >= fromTpl->attachmentPoints.size() ||
+        to.attachmentIndex >= toTpl->attachmentPoints.size()) {
         return ConnectionResult{false, QStringLiteral("Invalid attachment point index"), -1, -1, -1};
     }
 
-    const BondId bondId = molecule.addBond(fromAtomId, toAtomId, 1);
+    const BondId bondId = molecule.addBond(from.atomId, to.atomId, 1);
     ConnectionResult result;
     result.success = (bondId != -1);
     result.errorMessage = (bondId != -1) ? QString() : QStringLiteral("Failed to create bond");
     result.createdBondId = bondId;
-    result.fromAtomId = fromAtomId;
-    result.toAtomId = toAtomId;
+    result.fromAtomId = from.atomId;
+    result.toAtomId = to.atomId;
     return result;
 }
 
@@ -2245,6 +2236,82 @@ bool IndigoMonomerAdapter::validateExpansion(const EditableMolecule& molecule,
         }
     }
 
+    return true;
+}
+
+bool IndigoMonomerAdapter::validateResidueAtomsForTemplate(const EditableMolecule& molecule,
+                                                           PolymerType type,
+                                                           const QString& symbol,
+                                                           const QList<AtomId>& atomIds) const {
+    if (atomIds.isEmpty()) return false;
+    const MonomerTemplate* tpl = templateForSymbol(symbol, type);
+    if (!tpl || tpl->ambiguous) return false;
+
+    QSet<AtomId> seen;
+    for (AtomId aid : atomIds) {
+        if (!atomExists(molecule, aid) || seen.contains(aid)) return false;
+        seen.insert(aid);
+    }
+
+    const QHash<QString, int> actual = elementCountsOf(molecule, atomIds);
+    QList<QHash<QString, int>> allowed;
+    allowed.append(expectedElementCounts(*tpl, {}));
+    if (type == PolymerType::Peptide) {
+        QSet<int> r2;
+        for (int d : tpl->r2LeavingIndices) r2.insert(d);
+        if (!r2.isEmpty()) allowed.append(expectedElementCounts(*tpl, r2));
+    } else if (type == PolymerType::DNA || type == PolymerType::RNA) {
+        QSet<int> no5P;
+        for (int d : tpl->no5PrimePhosphateDropIndices) no5P.insert(d);
+        QSet<int> r1;
+        for (int d : tpl->r1LeavingIndices) r1.insert(d);
+        const QList<QSet<int>> baseDrops = {{}, no5P, r1};
+        for (const QSet<int>& drop : baseDrops) {
+            const QHash<QString, int> base = expectedElementCounts(*tpl, drop);
+            allowed.append(base);
+            QHash<QString, int> with3P = base;
+            with3P[QStringLiteral("P")] += 1;
+            with3P[QStringLiteral("O")] += 3;
+            allowed.append(with3P);
+        }
+    }
+
+    bool countsOk = false;
+    for (const QHash<QString, int>& exp : allowed) {
+        if (actual == exp) { countsOk = true; break; }
+    }
+    if (!countsOk) return false;
+
+    if (!tpl->expectedCipByIndex.isEmpty()) {
+        const QHash<AtomId, int> cips = molecule.allAtomCipDescriptors();
+        BiopolymerResidue dummy;
+        dummy.identity.symbol = tpl->symbol;
+        dummy.ownedAtomIds = atomIds;
+        if (type == PolymerType::Peptide) {
+            const PeptideLandmarks lm = findPeptideLandmarks(molecule, dummy, -1, -1);
+            if (lm.cAlpha < 0) return false;
+            const int alphaIdx = (tpl->symbol == QLatin1String("P")) ? 4 : 1;
+            if (cips.value(lm.cAlpha, kIndigoCipNone) != tpl->expectedCipByIndex.value(alphaIdx, kIndigoCipNone)) {
+                return false;
+            }
+            if (tpl->expectedCipByIndex.contains(2) &&
+                (lm.cBeta < 0 || cips.value(lm.cBeta, kIndigoCipNone) != tpl->expectedCipByIndex.value(2))) {
+                return false;
+            }
+        } else {
+            const NucleotideLandmarks lm = findNucleotideLandmarks(molecule, dummy);
+            if (lm.c4Prime < 0 || lm.c1Prime < 0 || lm.c3Prime < 0) return false;
+            if (cips.value(lm.c4Prime, kIndigoCipNone) != kIndigoCipR ||
+                cips.value(lm.c1Prime, kIndigoCipNone) != kIndigoCipR ||
+                cips.value(lm.c3Prime, kIndigoCipNone) != kIndigoCipS) {
+                return false;
+            }
+            if (type == PolymerType::RNA &&
+                (lm.c2Prime < 0 || cips.value(lm.c2Prime, kIndigoCipNone) != kIndigoCipR)) {
+                return false;
+            }
+        }
+    }
     return true;
 }
 
@@ -2539,11 +2606,14 @@ QHash<QString, MonomerTemplate> IndigoMonomerAdapter::buildFullTemplateMap(Polym
 }
 
 const QHash<QString, MonomerTemplate>& IndigoMonomerAdapter::getTemplateMap(PolymerType type) const {
+    static const QHash<QString, MonomerTemplate> s_peptideMap = buildFullTemplateMap(PolymerType::Peptide);
+    static const QHash<QString, MonomerTemplate> s_dnaMap = buildFullTemplateMap(PolymerType::DNA);
+    static const QHash<QString, MonomerTemplate> s_rnaMap = buildFullTemplateMap(PolymerType::RNA);
     switch (type) {
-    case PolymerType::Peptide: return m_fullPeptideTemplateMap;
-    case PolymerType::DNA: return m_fullDnaTemplateMap;
-    case PolymerType::RNA: return m_fullRnaTemplateMap;
-    default: return m_fullPeptideTemplateMap;
+    case PolymerType::Peptide: return s_peptideMap;
+    case PolymerType::DNA: return s_dnaMap;
+    case PolymerType::RNA: return s_rnaMap;
+    default: return s_peptideMap;
     }
 }
 

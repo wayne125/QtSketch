@@ -193,17 +193,21 @@ public:
 
     // ========== Residue Connection ==========
 
+    struct AttachmentEndpoint {
+        QString symbol;
+        PolymerType type = PolymerType::Unknown;
+        int attachmentIndex = 0;
+        AtomId atomId = -1;
+    };
+
     ConnectionResult connectResidues(EditableMolecule& molecule,
                                      const QString& fromSymbol, PolymerType fromType,
                                      const QString& toSymbol, PolymerType toType,
                                      AtomId fromAtomId, AtomId toAtomId) const;
 
     ConnectionResult connectByAttachmentPoints(EditableMolecule& molecule,
-                                               const QString& fromSymbol, PolymerType fromType,
-                                               const QString& toSymbol, PolymerType toType,
-                                               int fromAttachmentIndex,
-                                               int toAttachmentIndex,
-                                               AtomId fromAtomId, AtomId toAtomId) const;
+                                               const AttachmentEndpoint& from,
+                                               const AttachmentEndpoint& to) const;
 
     // ========== Validation ==========
 
@@ -211,6 +215,11 @@ public:
                            const ExpansionResult& result,
                            const QString& symbol,
                            PolymerType type) const;
+
+    bool validateResidueAtomsForTemplate(const EditableMolecule& molecule,
+                                         PolymerType type,
+                                         const QString& symbol,
+                                         const QList<AtomId>& atomIds) const;
 
     bool validateChainExpansion(const EditableMolecule& molecule,
                                 const BiopolymerState& state,
@@ -257,14 +266,6 @@ private:
     const QList<MonomerTemplate>& templatesForType(PolymerType type) const;
     const QList<MonomerTemplate>& ambiguousTemplatesForType(PolymerType type) const;
     const QHash<QString, MonomerTemplate>& getTemplateMap(PolymerType type) const;
-
-    QHash<QString, MonomerTemplate> m_peptideTemplateMap;
-    QHash<QString, MonomerTemplate> m_dnaTemplateMap;
-    QHash<QString, MonomerTemplate> m_rnaTemplateMap;
-
-    QHash<QString, MonomerTemplate> m_fullPeptideTemplateMap;
-    QHash<QString, MonomerTemplate> m_fullDnaTemplateMap;
-    QHash<QString, MonomerTemplate> m_fullRnaTemplateMap;
 };
 
 #endif // INDIGOMONOMERADAPTER_H

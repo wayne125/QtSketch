@@ -229,6 +229,17 @@ bool ExportCapability::formatRequiresConversion(ExportFormat format, const Biopo
         }
     }
     
+    // Check for terminal phosphates that Sequence and FASTA cannot represent losslessly
+    if (format == ExportFormat::Sequence || format == ExportFormat::Fasta) {
+        for (int chainId : state.chainIds()) {
+            const BiopolymerChain* chain = state.chain(chainId);
+            if (chain && (chain->polymerType == PolymerType::DNA || chain->polymerType == PolymerType::RNA) &&
+                (has5PrimePhos(*chain) || has3PrimePhos(*chain))) {
+                return true;
+            }
+        }
+    }
+
     return false;
 }
 

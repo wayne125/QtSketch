@@ -155,6 +155,49 @@ static void test_stoichiometryMath() {
         "var cRestored = recalculate(rComps, clearedSt);");
     CHECK(run(js, "cFresh.rows[0].spec === '' && cRestored.rows[0].spec === '1.0 M'") == QLatin1String("true"),
           "deactivateEntries blocks Pass 3 inheritance for fresh molecules while keeping Undo");
+
+    // Regression: selection-scoped spliceStructures replacement keeps entered values
+    // even when untouched components match in Pass 1.
+    run(js,
+        "var selBase = ["
+        "  { index: 0, role: 'Reactant', name: 'Lim', formula: 'C7H6O3', mw: 138.121, atomIds: [1, 2, 3] },"
+        "  { index: 1, role: 'Reactant', name: 'Reag', formula: 'C4H6O3', mw: 102.089, atomIds: [4, 5, 6] },"
+        "  { index: 2, role: 'Product',  name: 'Prod', formula: 'C9H8O4', mw: 180.157, atomIds: [7, 8, 9] }"
+        "];"
+        "var selSt = reconcileState(selBase, createDefaultState());"
+        "selSt = setEquiv(selBase, selSt, 'comp:4', 2.0);"
+        "selSt = setSpec(selSt, 'comp:4', '2.0 M');"
+        "var selReplaced = ["
+        "  selBase[0],"
+        "  { index: 1, role: 'Reactant', name: 'Reag', formula: 'C4H6O3', mw: 102.089, atomIds: [50, 51, 52] },"
+        "  selBase[2]"
+        "];"
+        "var cSel = recalculate(selReplaced, selSt);");
+    CHECK(run(js, "cSel.rows[1].key === 'comp:50' && Math.abs(cSel.rows[1].equiv - 2.0) < 1e-6 && cSel.rows[1].spec === '2.0 M'") == QLatin1String("true"),
+          "selection-scoped replacement migrates equiv and spec when other components match in Pass 1");
+
+    // Regression: ambiguous 1-vs-2 unmatched bucket refuses stealing values.
+    run(js,
+        "var ambSt = reconcileState(rComps, createDefaultState());"
+        "ambSt = setSpec(ambSt, 'comp:1', '1.0 M');"
+        "ambSt = setSpec(ambSt, 'comp:4', '2.0 M');"
+        "var ambNext = [{ index: 0, role: 'Reactant', name: 'Only', formula: 'C4H8O', mw: 72.107, atomIds: [90, 91, 92] }];"
+        "var cAmb = recalculate(ambNext, ambSt);");
+    CHECK(run(js, "cAmb.rows[0].spec === ''") == QLatin1String("true"),
+          "ambiguous 1-vs-2 unmatched bucket does not steal deleted entry values");
+
+    // Regression: product equivalents scale theoretical yield (N2O4 -> 2 NO2).
+    run(js,
+        "var prodComps = ["
+        "  { index: 0, role: 'Reactant', name: 'N2O4', formula: 'N2O4', mw: 92.011, atomIds: [1, 2] },"
+        "  { index: 1, role: 'Product',  name: 'NO2',  formula: 'NO2',  mw: 46.0055, atomIds: [3, 4] }"
+        "];"
+        "var pSt = reconcileState(prodComps, createDefaultState());"
+        "pSt = setEquiv(prodComps, pSt, 'comp:3', 2.0);"
+        "pSt = setActualMg(pSt, 'comp:3', '920.11');"
+        "var cProd = recalculate(prodComps, pSt);");
+    CHECK(run(js, "Math.abs(cProd.rows[1].mmol - 20.0) < 1e-6 && Math.abs(cProd.rows[1].yieldPct - 100.0) < 0.05") == QLatin1String("true"),
+          "product equiv 2.0 gives 20.0 mmol theoretical and 100.0% yield");
 }
 
 static void test_textFormatting() {

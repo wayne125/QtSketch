@@ -758,6 +758,16 @@ ApplicationWindow {
         continueAfterSave()
     }
 
+    function flushPendingCanvasEdits(targetDocId) {
+        for (var i = 0; i < canvasRepeater.count; i++) {
+            var c = canvasRepeater.itemAt(i)
+            if (!c) continue
+            if (targetDocId !== undefined && targetDocId >= 0 && c.modelData !== targetDocId) continue
+            c.commitInlineTextEdit()
+            c._commitNudge()
+        }
+    }
+
     function saveActive(forceDialog) {
         if (activeCanvas) {
             activeCanvas.commitInlineTextEdit()
@@ -1114,6 +1124,7 @@ ApplicationWindow {
 
     onClosing: function(close_event) {
         if (window._forceQuit) return
+        window.flushPendingCanvasEdits(-1)
         // Check ALL tabs for unsaved changes, not just the active one
         var anyDirty = false
         for (var i = 0; i < canvasRepeater.count; i++) {
@@ -2029,6 +2040,7 @@ ApplicationWindow {
                                     hoverEnabled: true
                                     onClicked: {
                                         if (DocumentManager.docIds.length <= 1) return
+                                        window.flushPendingCanvasEdits(tabBtn.modelData)
                                         if (window.dirtyDocs[tabBtn.modelData]) {
                                             // Switch to the tab being closed first: fileDialogsGroup.saveDialog/the
                                             // structureReady Connections below only ever operate on
@@ -3516,6 +3528,7 @@ ApplicationWindow {
     property int _tabBeforeOpen: -1
     function freshTabIfUnsaved() {
         const curId = DocumentManager.activeDocId
+        window.flushPendingCanvasEdits(curId)
         if (dirtyDocs[curId] || (!docFilePaths[curId] && canvasHasAnyContent(activeSketch))) {
             _tabBeforeOpen = curId
             return DocumentManager.addDocument()
@@ -3782,6 +3795,7 @@ ApplicationWindow {
         sequence: "Ctrl+W"
         onActivated: {
             if (DocumentManager.docIds.length > 1) {
+                window.flushPendingCanvasEdits(DocumentManager.activeDocId)
                 if (window.dirtyDocs[DocumentManager.activeDocId]) {
                     window._pendingCloseDocId = DocumentManager.activeDocId
                     messageDialogsGroup.unsavedChangesDialog.open()

@@ -475,6 +475,23 @@ void test_failedOpsTokensQuarantineAndExportGuards() {
               "rejected setResidueAtoms leaves doc clean with no undo entry");
         CHECK(connDoc.biopolymerState().validateChain(e.chainId).isValid,
               "chain remains valid after rejected setResidueAtoms");
+
+        // Partial atom subset on standalone residue must also be rejected by setResidueAtoms and addResidue
+        DocumentState standaloneDoc;
+        const int scid = standaloneDoc.addBiopolymerChain(QStringLiteral("S"), PolymerType::Peptide);
+        const int srid = standaloneDoc.addBiopolymerResidue(scid, QStringLiteral("A"));
+        const QList<AtomId> fullAla = standaloneDoc.biopolymerState().atomsOwnedByResidue(srid);
+        CHECK(srid >= 0 && fullAla.size() > 1, "standalone alanine expanded with multiple heavy atoms");
+        standaloneDoc.setBiopolymerResidueAtoms(srid, {fullAla.first()});
+        CHECK(standaloneDoc.biopolymerState().atomsOwnedByResidue(srid) == fullAla,
+              "setResidueAtoms rejects partial 1-atom set on standalone alanine");
+        standaloneDoc.setBiopolymerResidueAtoms(srid, {});
+        CHECK(standaloneDoc.biopolymerState().atomsOwnedByResidue(srid) == fullAla,
+              "setResidueAtoms rejects empty atom set on standalone alanine");
+        const AtomId strayC = standaloneDoc.molecule().addAtom("C", 30.0, 30.0);
+        BiopolymerStateMutator mutator(standaloneDoc);
+        const auto [badCmd, badRid] = mutator.addResidue(scid, QStringLiteral("A"), {strayC});
+        CHECK(badRid == -1 && !badCmd.execute, "addResidue rejects partial 1-carbon atom set for alanine");
     }
 
     // 5. Export guards: multi-chain Sequence blocked (Unsupported), valid single chain succeeds (Success)

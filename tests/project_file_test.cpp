@@ -797,6 +797,25 @@ static void test_biopolymerM2PersistenceAndRecovery() {
           "residue invalidity preserved");
     CHECK(loadedBio.biopolymerIdCounters() == floor, "all 6 monotonic counters preserved");
 
+    // 1b. Reject saved chainId == INT_MAX (prevents signed overflow in counter bump)
+    {
+        QJsonObject maxIdJson = ProjectFile::toJsonWithBiopolymer(EditableMolecule("C"), style, page, loadedBio);
+        QJsonObject bioObj = maxIdJson[QStringLiteral("biopolymer")].toObject();
+        QJsonArray chainsArr = bioObj[QStringLiteral("chains")].toArray();
+        if (!chainsArr.isEmpty()) {
+            QJsonObject c0 = chainsArr[0].toObject();
+            c0[QStringLiteral("id")] = std::numeric_limits<int>::max();
+            chainsArr[0] = c0;
+            bioObj[QStringLiteral("chains")] = chainsArr;
+            maxIdJson[QStringLiteral("biopolymer")] = bioObj;
+        }
+        EditableMolecule guardMol("CC");
+        BiopolymerState guardBio;
+        const bool okMax = ProjectFile::fromJsonWithBiopolymer(maxIdJson, guardMol, style, page, guardBio);
+        CHECK(!okMax && guardMol.atomCount() == 2,
+              "fromJsonWithBiopolymer rejects INT_MAX saved chainId without touching live molecule");
+    }
+
     // 2. Loading v1 clears preexisting BiopolymerState
     const QString v1Path = tmp.filePath(QStringLiteral("m2_v1.qtsketch"));
     CHECK(ProjectFile::saveProject(v1Path, EditableMolecule("CC"), style, page), "v1 saved");

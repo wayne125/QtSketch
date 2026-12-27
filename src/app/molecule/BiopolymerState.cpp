@@ -48,15 +48,20 @@ BiopolymerState::~BiopolymerState() = default;
 
 // ========== Chain Management ==========
 
+static inline int nextIdAfter(int id) {
+    return id < std::numeric_limits<int>::max() ? id + 1 : std::numeric_limits<int>::max();
+}
+
 int BiopolymerState::addChain(const QString& name, PolymerType type) {
     return addChainWithId(-1, name, type);
 }
 
 int BiopolymerState::addChainWithId(int requestedChainId, const QString& name, PolymerType type) {
+    if (requestedChainId == std::numeric_limits<int>::max()) return -1;
     int chainId = -1;
     if (requestedChainId > 0 && !m_chains.contains(requestedChainId)) {
         chainId = requestedChainId;
-        m_nextChainId = std::max(m_nextChainId, requestedChainId + 1);
+        m_nextChainId = std::max(m_nextChainId, nextIdAfter(requestedChainId));
     } else {
         chainId = allocateChainId();
     }
@@ -135,6 +140,7 @@ int BiopolymerState::addResidue(int chainId, const MonomerIdentity& identity, in
 }
 
 int BiopolymerState::addResidueWithId(int requestedResidueId, int chainId, const MonomerIdentity& identity, int position) {
+    if (requestedResidueId == std::numeric_limits<int>::max()) return -1;
     auto chain = findChain(chainId);
     if (!chain) {
         return -1;
@@ -143,7 +149,7 @@ int BiopolymerState::addResidueWithId(int requestedResidueId, int chainId, const
     int residueId = -1;
     if (requestedResidueId > 0 && !m_residues.contains(requestedResidueId)) {
         residueId = requestedResidueId;
-        m_nextResidueId = std::max(m_nextResidueId, requestedResidueId + 1);
+        m_nextResidueId = std::max(m_nextResidueId, nextIdAfter(requestedResidueId));
     } else {
         residueId = allocateResidueId();
     }
@@ -370,38 +376,33 @@ void BiopolymerState::setResidueConnection(int fromResidueId, int toResidueId, B
 }
 
 void BiopolymerState::setResidueConnectionWithId(int requestedConnectionId, int fromResidueId, int toResidueId, BondId bondId, const QString& type) {
+    const auto canReuseConnectionId = [&](int reqId, const BiopolymerConnection* exclude) {
+        if (reqId <= 0 || reqId >= std::numeric_limits<int>::max()) return false;
+        for (const auto& other : m_connections) {
+            if (&other != exclude && other.id == reqId) return false;
+        }
+        return true;
+    };
+
     // Check if connection already exists
     for (auto& conn : m_connections) {
         if (conn.fromResidueId == fromResidueId && conn.toResidueId == toResidueId) {
             conn.bondId = bondId;
             conn.type = type;
-            if (requestedConnectionId > 0) {
-                bool idUsed = false;
-                for (const auto& other : m_connections) {
-                    if (&other != &conn && other.id == requestedConnectionId) { idUsed = true; break; }
-                }
-                if (!idUsed) {
-                    conn.id = requestedConnectionId;
-                    m_nextConnectionId = std::max(m_nextConnectionId, requestedConnectionId + 1);
-                }
+            if (canReuseConnectionId(requestedConnectionId, &conn)) {
+                conn.id = requestedConnectionId;
+                m_nextConnectionId = std::max(m_nextConnectionId, nextIdAfter(requestedConnectionId));
             }
             invalidateValidationCache();
             return;
         }
     }
 
-    int connId = -1;
-    if (requestedConnectionId > 0) {
-        bool idUsed = false;
-        for (const auto& other : m_connections) {
-            if (other.id == requestedConnectionId) { idUsed = true; break; }
-        }
-        if (!idUsed) {
-            connId = requestedConnectionId;
-            m_nextConnectionId = std::max(m_nextConnectionId, requestedConnectionId + 1);
-        }
-    }
-    if (connId <= 0) {
+    int connId = 0;
+    if (canReuseConnectionId(requestedConnectionId, nullptr)) {
+        connId = requestedConnectionId;
+        m_nextConnectionId = std::max(m_nextConnectionId, nextIdAfter(requestedConnectionId));
+    } else {
         connId = allocateConnectionId();
     }
 
@@ -550,8 +551,8 @@ bool BiopolymerState::addTerminal(const BiopolymerTerminal& terminal) {
         return false;
     }
     
-    // Check if terminal with same ID already exists
-    if (m_terminals.contains(terminal.terminalId)) {
+    // Check if terminal with same ID already exists or overflows counter
+    if (terminal.terminalId >= std::numeric_limits<int>::max() || m_terminals.contains(terminal.terminalId)) {
         return false;
     }
     
@@ -559,7 +560,7 @@ bool BiopolymerState::addTerminal(const BiopolymerTerminal& terminal) {
     m_terminals[terminal.terminalId] = terminal;
     
     // Update next terminal ID if needed
-    m_nextTerminalId = std::max(m_nextTerminalId, terminal.terminalId + 1);
+    m_nextTerminalId = std::max(m_nextTerminalId, nextIdAfter(terminal.terminalId));
     
     invalidateValidationCache();
     return true;
@@ -674,8 +675,8 @@ bool BiopolymerState::addModification(const BiopolymerModification& modification
         return false;
     }
     
-    // Check if modification with same ID already exists
-    if (m_modifications.contains(modification.modificationId)) {
+    // Check if modification with same ID already exists or overflows counter
+    if (modification.modificationId >= std::numeric_limits<int>::max() || m_modifications.contains(modification.modificationId)) {
         return false;
     }
     
@@ -683,7 +684,7 @@ bool BiopolymerState::addModification(const BiopolymerModification& modification
     m_modifications[modification.modificationId] = modification;
     
     // Update next modification ID if needed
-    m_nextModificationId = std::max(m_nextModificationId, modification.modificationId + 1);
+    m_nextModificationId = std::max(m_nextModificationId, nextIdAfter(modification.modificationId));
     
     invalidateValidationCache();
     return true;
@@ -1019,23 +1020,23 @@ void BiopolymerState::resetIdCounters(int nextResidueId, int nextChainId, int ne
                                         int nextExtendedConnectionId) {
     int minRes = 1;
     for (auto it = m_residues.cbegin(); it != m_residues.cend(); ++it) {
-        minRes = std::max(minRes, it.key() + 1);
+        minRes = std::max(minRes, nextIdAfter(it.key()));
     }
     int minChain = 1;
     for (auto it = m_chains.cbegin(); it != m_chains.cend(); ++it) {
-        minChain = std::max(minChain, it.key() + 1);
+        minChain = std::max(minChain, nextIdAfter(it.key()));
     }
     int minConn = 1;
     for (const BiopolymerConnection& conn : m_connections) {
-        minConn = std::max(minConn, conn.id + 1);
+        minConn = std::max(minConn, nextIdAfter(conn.id));
     }
     int minTerm = 1;
     for (auto it = m_terminals.cbegin(); it != m_terminals.cend(); ++it) {
-        minTerm = std::max(minTerm, it.key() + 1);
+        minTerm = std::max(minTerm, nextIdAfter(it.key()));
     }
     int minMod = 1;
     for (auto it = m_modifications.cbegin(); it != m_modifications.cend(); ++it) {
-        minMod = std::max(minMod, it.key() + 1);
+        minMod = std::max(minMod, nextIdAfter(it.key()));
     }
     int minExt = m_extConnStore ? std::max(1, m_extConnStore->nextExtendedConnectionId()) : 1;
     m_nextResidueId = std::max(std::max(1, nextResidueId), minRes);

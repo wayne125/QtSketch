@@ -439,6 +439,27 @@ private slots:
         qInfo("BENCH atomistic n=100: expand=%lldms selectionSync=%lldms atoms=%d",
               expand100Ms, sync100Ms, atomDoc.molecule().atomCount());
     }
+
+    void testFormatRequiresConversionTerminalPhosphates() {
+        DocumentState phosDoc;
+        QString err;
+        QVERIFY2(phosDoc.importBiopolymerReplace(QStringLiteral("/5Phos/ACGT"), QStringLiteral("IDT"), ImportOptions{}, &err),
+                 qPrintable(err));
+        const DocumentState& cPhos = phosDoc;
+        QVERIFY(ExportCapability::formatRequiresConversion(ExportFormat::Sequence, cPhos.biopolymerState()));
+        QVERIFY(ExportCapability::formatRequiresConversion(ExportFormat::Fasta, cPhos.biopolymerState()));
+        QVERIFY(!ExportCapability::formatRequiresConversion(ExportFormat::Idt, cPhos.biopolymerState()));
+
+        DocumentState plainDoc;
+        ImportOptions dnaOpts;
+        dnaOpts.defaultPolymerType = PolymerType::DNA;
+        QVERIFY2(plainDoc.importBiopolymerReplace(QStringLiteral("ACGT"), QStringLiteral("Sequence"),
+                                                  dnaOpts, &err),
+                 qPrintable(err));
+        const DocumentState& cPlain = plainDoc;
+        QVERIFY(!ExportCapability::formatRequiresConversion(ExportFormat::Sequence, cPlain.biopolymerState()));
+        QVERIFY(!ExportCapability::formatRequiresConversion(ExportFormat::Fasta, cPlain.biopolymerState()));
+    }
 };
 
 QTEST_MAIN(BiopolymerExportTest)

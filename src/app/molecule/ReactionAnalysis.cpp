@@ -59,12 +59,19 @@ struct SessionGuard {
     SessionGuard& operator=(const SessionGuard&) = delete;
 };
 
+struct ArrowGeometry {
+    double x1 = 0.0;
+    double y1 = 0.0;
+    double dx = 0.0;
+    double dy = 0.0;
+    double lenSq = 0.0;
+    double len = 0.0;
+    double catalystPerpThreshold = 0.0;
+};
+
 int classifyComponent(const EditableMolecule& mol,
                       const StructureInfo& s,
-                      double ax1, double ay1,
-                      double adx, double ady,
-                      double alenSq, double alen,
-                      double catalystPerpThreshold) {
+                      const ArrowGeometry& arrow) {
     int explicitRole = s.atomIds.isEmpty() ? -1 : mol.atomRxnRole(s.atomIds.first());
     if (explicitRole >= 0 && explicitRole <= 2) {
         for (AtomId aid : s.atomIds) {
@@ -78,26 +85,29 @@ int classifyComponent(const EditableMolecule& mol,
         return explicitRole;
     }
 
-    double sx = 0.0, sy = 0.0;
-    int n = 0;
-    for (AtomId aid : s.atomIds) {
-        double px = 0.0, py = 0.0;
-        if (mol.atomPos(aid, px, py)) {
-            sx += px;
-            sy += py;
-            ++n;
-        }
-    }
-    const double cx = n > 0 ? sx / n : 0.0;
-    const double cy = n > 0 ? sy / n : 0.0;
-    if (alenSq > 1e-9) {
-        const double t = ((cx - ax1) * adx + (cy - ay1) * ady) / alenSq;
-        const double perp = std::abs((cx - ax1) * (-ady) + (cy - ay1) * adx) / alen;
-        if (t >= 0.0 && t <= 1.0 && perp > catalystPerpThreshold) return 2;
+    const QPointF center = StructureScope::visibleAtomCentroid(mol, s.atomIds);
+    const double cx = center.x();
+    const double cy = center.y();
+    if (arrow.lenSq > 1e-9) {
+        const double t = ((cx - arrow.x1) * arrow.dx + (cy - arrow.y1) * arrow.dy) / arrow.lenSq;
+        const double perp = std::abs((cx - arrow.x1) * (-arrow.dy) + (cy - arrow.y1) * arrow.dx) / arrow.len;
+        if (t >= 0.0 && t <= 1.0 && perp > arrow.catalystPerpThreshold) return 2;
         if (t < 0.5) return 0;
         return 1;
     }
-    return (cx <= ax1) ? 0 : 1;
+    return (cx <= arrow.x1) ? 0 : 1;
+}
+
+double atomListJaccard(const QList<AtomId>& a, const QList<AtomId>& b) {
+    if (a.isEmpty() || b.isEmpty()) return 0.0;
+    QSet<AtomId> setA(a.begin(), a.end());
+    QSet<AtomId> setB(b.begin(), b.end());
+    int inter = 0;
+    for (AtomId id : setA) {
+        if (setB.contains(id)) ++inter;
+    }
+    const int uni = setA.size() + setB.size() - inter;
+    return uni > 0 ? static_cast<double>(inter) / static_cast<double>(uni) : 0.0;
 }
 
 QJsonObject countsToJson(const QMap<QString, int>& counts) {
@@ -209,6 +219,22 @@ QJsonObject ReactionAnalysisResult::toJson() const {
 ReactionAnalysisResult ReactionAnalysis::analyze(const EditableMolecule& mol,
                                                  double bondLength,
                                                  const QHash<int, QString>& linkedNamesByStructIdx) {
+    QList<ReactionNameLink> links;
+    if (!linkedNamesByStructIdx.isEmpty()) {
+        const double safeBL = (std::isfinite(bondLength) && bondLength > 0.0) ? bondLength : 1.5;
+        const QList<StructureInfo> legacyStructs = StructureScope::structures(mol, safeBL);
+        for (auto it = linkedNamesByStructIdx.constBegin(); it != linkedNamesByStructIdx.constEnd(); ++it) {
+            if (it.key() >= 0 && it.key() < legacyStructs.size() && !it.value().trimmed().isEmpty()) {
+                links.append({legacyStructs[it.key()].atomIds, it.value()});
+            }
+        }
+    }
+    return analyzeWithLinks(mol, bondLength, links);
+}
+
+ReactionAnalysisResult ReactionAnalysis::analyzeWithLinks(const EditableMolecule& mol,
+                                                          double bondLength,
+                                                          const QList<ReactionNameLink>& nameLinks) {
     ReactionAnalysisResult result;
     if (!mol.isValid() || mol.atomCount() == 0) {
         result.error = QStringLiteral("The canvas is empty.");
@@ -240,19 +266,61 @@ ReactionAnalysisResult ReactionAnalysis::analyze(const EditableMolecule& mol,
 
     double ax1 = 0.0, ay1 = 0.0, ax2 = 0.0, ay2 = 0.0;
     mol.rxnArrowEndpoints(chosenArrowId, ax1, ay1, ax2, ay2);
-    const double adx = ax2 - ax1;
-    const double ady = ay2 - ay1;
-    const double alenSq = adx * adx + ady * ady;
-    const double alen = std::sqrt(alenSq);
-
     const double safeBL = (std::isfinite(bondLength) && bondLength > 0.0) ? bondLength : 1.5;
     const double effBL = StructureScope::effectiveBondLength(mol, safeBL);
-    const double catalystPerpThreshold = 0.4 * effBL;
+    ReactionAnalysisDetail::ArrowGeometry arrow;
+    arrow.x1 = ax1;
+    arrow.y1 = ay1;
+    arrow.dx = ax2 - ax1;
+    arrow.dy = ay2 - ay1;
+    arrow.lenSq = arrow.dx * arrow.dx + arrow.dy * arrow.dy;
+    arrow.len = std::sqrt(arrow.lenSq);
+    arrow.catalystPerpThreshold = 0.4 * effBL;
 
-    const QList<StructureInfo> structs = StructureScope::structures(mol, safeBL);
-    if (structs.isEmpty()) {
+    // Classify connected components first so opposite-charge ions are never merged across
+    // a reaction arrow or across conflicting explicit atomRxnRole assignments.
+    const QList<StructureInfo> rawComps = StructureScope::rawComponents(mol);
+    if (rawComps.isEmpty()) {
         result.error = QStringLiteral("No chemical structures on canvas.");
         return result;
+    }
+
+    QSet<AtomId> roleAtomSets[3];
+    for (const StructureInfo& rcInfo : rawComps) {
+        const int rc = ReactionAnalysisDetail::classifyComponent(mol, rcInfo, arrow);
+        if (rc != 2) {
+            for (AtomId aid : rcInfo.atomIds) {
+                if (mol.hasAtomQueryList(aid)) {
+                    result.error = QStringLiteral("Cannot check reaction balance on query atom lists, R-groups, or pseudoatoms.");
+                    return result;
+                }
+            }
+        }
+        const int bucket = std::clamp(rc, 0, 2);
+        for (AtomId aid : rcInfo.atomIds) {
+            roleAtomSets[bucket].insert(aid);
+        }
+    }
+
+    struct TaggedComponent {
+        int origIdx = 0;
+        ReactionComponentInfo info;
+    };
+    QList<StructureInfo> structs;
+    QList<TaggedComponent> tagged;
+    for (int rc : {0, 2, 1}) {
+        if (roleAtomSets[rc].isEmpty()) continue;
+        const QList<StructureInfo> merged = StructureScope::structuresForAtoms(mol, roleAtomSets[rc], safeBL);
+        for (const StructureInfo& s : merged) {
+            TaggedComponent tc;
+            tc.origIdx = structs.size();
+            tc.info.roleCode = rc;
+            tc.info.role = ReactionAnalysisDetail::roleName(rc);
+            tc.info.atomIds = s.atomIds;
+            tc.info.bbox = s.bbox;
+            structs.append(s);
+            tagged.append(tc);
+        }
     }
 
     double minX = std::min(ax1, ax2);
@@ -271,34 +339,6 @@ ReactionAnalysisResult ReactionAnalysis::analyze(const EditableMolecule& mol,
         }
     }
     result.reactionBBox = QRectF(QPointF(minX, minY), QPointF(maxX, maxY));
-
-    struct TaggedComponent {
-        int origIdx = 0;
-        ReactionComponentInfo info;
-    };
-    QList<TaggedComponent> tagged;
-    tagged.reserve(structs.size());
-
-    for (int i = 0; i < structs.size(); ++i) {
-        const StructureInfo& s = structs[i];
-        const int rc = ReactionAnalysisDetail::classifyComponent(
-            mol, s, ax1, ay1, adx, ady, alenSq, alen, catalystPerpThreshold);
-        if (rc != 2) {
-            for (AtomId aid : s.atomIds) {
-                if (mol.hasAtomQueryList(aid)) {
-                    result.error = QStringLiteral("Cannot check reaction balance on query atom lists, R-groups, or pseudoatoms.");
-                    return result;
-                }
-            }
-        }
-        TaggedComponent tc;
-        tc.origIdx = i;
-        tc.info.roleCode = rc;
-        tc.info.role = ReactionAnalysisDetail::roleName(rc);
-        tc.info.atomIds = s.atomIds;
-        tc.info.bbox = s.bbox;
-        tagged.append(tc);
-    }
 
     // Pre-extract component molfiles before constructing SessionGuard because
     // StructureScope::structureMolfile calls mol.activateSession(), which would
@@ -433,8 +473,16 @@ ReactionAnalysisResult ReactionAnalysis::analyze(const EditableMolecule& mol,
     for (int i = 0; i < tagged.size(); ++i) {
         ReactionComponentInfo& info = tagged[i].info;
         info.index = i;
-        const int origIdx = tagged[i].origIdx;
-        const QString linked = ReactionAnalysisDetail::firstNonEmptyLine(linkedNamesByStructIdx.value(origIdx));
+        double bestScore = 0.0;
+        QString bestLinked;
+        for (const ReactionNameLink& nl : nameLinks) {
+            const double score = ReactionAnalysisDetail::atomListJaccard(nl.atomIds, info.atomIds);
+            if (score >= 0.5 && score > bestScore) {
+                bestScore = score;
+                bestLinked = nl.name;
+            }
+        }
+        const QString linked = ReactionAnalysisDetail::firstNonEmptyLine(bestLinked);
 
         if (info.roleCode == 0) {
             ++rSeq;

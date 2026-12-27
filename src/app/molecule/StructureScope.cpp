@@ -301,6 +301,21 @@ QRectF visibleAtomBBox(const EditableMolecule& mol, const QList<AtomId>& atomIds
     return detail::computeExplicitBBox(mol, atomIds, &contracted);
 }
 
+QPointF visibleAtomCentroid(const EditableMolecule& mol, const QList<AtomId>& atomIds) {
+    const detail::ContractedInfo contracted = detail::buildContractedInfo(mol);
+    double sx = 0.0, sy = 0.0;
+    int n = 0;
+    for (AtomId aid : atomIds) {
+        QPointF pt;
+        if (detail::atomVisiblePos(mol, contracted, aid, pt)) {
+            sx += pt.x();
+            sy += pt.y();
+            ++n;
+        }
+    }
+    return n > 0 ? QPointF(sx / n, sy / n) : QPointF(0.0, 0.0);
+}
+
 QRectF rawAtomBBox(const EditableMolecule& mol, const QList<AtomId>& atomIds) {
     return detail::computeExplicitBBox(mol, atomIds, nullptr);
 }

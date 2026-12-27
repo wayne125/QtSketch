@@ -48,8 +48,16 @@ struct ReactionAnalysisResult {
     QJsonObject toJson() const;
 };
 
+struct ReactionNameLink {
+    QList<AtomId> atomIds;
+    QString name;
+};
+
 namespace ReactionAnalysis {
     QString formatHillFormula(const QMap<QString, int>& counts);
+    ReactionAnalysisResult analyzeWithLinks(const EditableMolecule& mol,
+                                            double bondLength,
+                                            const QList<ReactionNameLink>& nameLinks);
     ReactionAnalysisResult analyze(const EditableMolecule& mol,
                                    double bondLength,
                                    const QHash<int, QString>& linkedNamesByStructIdx = {});

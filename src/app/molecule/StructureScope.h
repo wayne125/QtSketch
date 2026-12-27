@@ -23,6 +23,9 @@ namespace StructureScope {
     // Explicit min/max bbox over visible positions (contracted S-group members map to pill anchor).
     QRectF visibleAtomBBox(const EditableMolecule& mol, const QList<AtomId>& atomIds);
 
+    // Mean visible position (contracted S-group members map to pill anchor).
+    QPointF visibleAtomCentroid(const EditableMolecule& mol, const QList<AtomId>& atomIds);
+
     // Explicit min/max bbox over raw atom positions (used by CoordinateJob re-centring).
     QRectF rawAtomBBox(const EditableMolecule& mol, const QList<AtomId>& atomIds);
 

@@ -84,7 +84,7 @@ Popup {
             Theme.cpkColorsEnabled = window.uiSettings.cpkColorsEnabled
         } },
         { name: "View: Toggle Single-Line Ribbon", action: function() {
-            window.uiSettings.ribbonCollapsed = !window.uiSettings.ribbonCollapsed
+            window.setRibbonMode(window.uiSettings.ribbonMode === "simplified" ? "classic" : "simplified")
         } },
 
         { name: "Tools: Compare Similarity…", action: function() { window.similarityDialog.open() } },

@@ -298,6 +298,18 @@ def biopolymer_m4_workspace_and_m6_quarantine():
         require(token in drawer, f"missing {token} in components/BiopolymerImportExportDrawer.qml")
     for token in ("Theme.effectiveDurationFast", "Theme.selectionFeedbackDuration"):
         require(token in pane, f"missing {token} in BiopolymerWorkspacePane.qml")
+    mw = read("MainWindow.qml")
+    require("flushPendingCanvasEdits(" in mw, "MainWindow.qml missing flushPendingCanvasEdits")
+    cp = read("CommandPalette.qml")
+    require("window.setRibbonMode(" in cp, "CommandPalette.qml must use window.setRibbonMode")
+    cc = read("ChemCanvas.qml")
+    require(re.search(r"if\s*\([^)]*movingImage\s*\|\|\s*movingText\s*\)\s*return", cc),
+            "ChemCanvas.qml onWheel must block zoom during movingText")
+    sp = read("StoichiometryPanel.qml")
+    require(sp.count("property bool _edited: false") >= 3,
+            "StoichiometryPanel.qml numeric editors must track _edited before committing")
+    require('enabled: rowRect.role !== "Product"\n' not in sp.split("// mmol")[0],
+            "StoichiometryPanel.qml Product equivField must remain enabled")
 
 
 def main():
@@ -306,7 +318,7 @@ def main():
         try:
             fn()
             print(f"PASS {fn.__name__}")
-        except Exception as e:
+        except (AssertionError, OSError, ValueError, re.error) as e:
             print(f"FAIL {fn.__name__} - {e}")
             failed += 1
     return 1 if failed else 0

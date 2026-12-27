@@ -419,7 +419,7 @@ void DocumentState::applyDrawingStyleWithRescale(const DrawingStyle& style) {
         // We need to capture old state for undo
         DrawingStyle oldStyle = m_drawingStyle;
         
-        // Save old atom positions
+        // Save old atom positions and annotation placement anchors
         QHash<AtomId, QPointF> oldPositions;
         for (AtomId id : m_molecule.atomIds()) {
             double x, y;
@@ -427,12 +427,18 @@ void DocumentState::applyDrawingStyleWithRescale(const DrawingStyle& style) {
                 oldPositions[id] = QPointF(x, y);
             }
         }
+        const QList<AnnotationLink> oldLinks = m_annotationLinks;
         
         // Create the command
         EditCommand cmd;
         cmd.execute = [this, style, scaleFactor, centroid]() {
             // Rescale all coordinates
             m_molecule.scaleAllCoordinates(scaleFactor, centroid.x(), centroid.y());
+            for (AnnotationLink& link : m_annotationLinks) {
+                link.placedAt = QPointF(
+                    centroid.x() + (link.placedAt.x() - centroid.x()) * scaleFactor,
+                    centroid.y() + (link.placedAt.y() - centroid.y()) * scaleFactor);
+            }
 
             // modelToMmScale is fixed for the document's lifetime (style already
             // carries the document's true scale, seeded via SettingsService's
@@ -442,13 +448,14 @@ void DocumentState::applyDrawingStyleWithRescale(const DrawingStyle& style) {
             // re-capture a legacy scale here, that would cancel the rescale out.
             m_drawingStyle = style;
         };
-        cmd.invert = [this, oldStyle, oldPositions, scaleFactor, centroid]() {
+        cmd.invert = [this, oldStyle, oldPositions, oldLinks, scaleFactor, centroid]() {
             // Restore old positions
             for (auto it = oldPositions.constBegin(); it != oldPositions.constEnd(); ++it) {
                 m_molecule.setAtomPos(it.key(), it.value().x(), it.value().y());
             }
             // Arrows, pluses, texts, images and brackets were scaled with the atoms.
             m_molecule.scaleExtensionGeometry(1.0 / scaleFactor, centroid.x(), centroid.y());
+            m_annotationLinks = oldLinks;
             
             // Restore old style
             m_drawingStyle = oldStyle;
@@ -5864,32 +5871,18 @@ QList<AtomId> DocumentState::biopolymerAtomsInResidue(int residueId) const {
 }
 
 QString DocumentState::analyzeReactionJson() const {
-    const QList<StructureInfo> structs = StructureScope::structures(m_molecule, m_drawingStyle.bondLength);
-    QHash<int, QString> linkedNames;
-    if (!m_annotationLinks.isEmpty() && !structs.isEmpty()) {
-        for (int i = 0; i < structs.size(); ++i) {
-            double bestScore = 0.0;
-            QString bestName;
-            for (const AnnotationLink& link : m_annotationLinks) {
-                if (link.kind != AnnotationKind::Name) continue;
-                const double score = annotationJaccard(link.lastAtomIds, structs[i].atomIds);
-                if (score >= 0.5 && score > bestScore) {
-                    double tx = 0.0, ty = 0.0;
-                    QString content;
-                    bool bold = false, italic = false;
-                    if (m_molecule.textAnnotationContent(link.textId, tx, ty, content, bold, italic) &&
-                        !content.trimmed().isEmpty()) {
-                        bestScore = score;
-                        bestName = content;
-                    }
-                }
-            }
-            if (!bestName.isEmpty()) {
-                linkedNames.insert(i, bestName);
-            }
+    QList<ReactionNameLink> nameLinks;
+    for (const AnnotationLink& link : m_annotationLinks) {
+        if (link.kind != AnnotationKind::Name) continue;
+        double tx = 0.0, ty = 0.0;
+        QString content;
+        bool bold = false, italic = false;
+        if (m_molecule.textAnnotationContent(link.textId, tx, ty, content, bold, italic) &&
+            !content.trimmed().isEmpty()) {
+            nameLinks.append({link.lastAtomIds, content});
         }
     }
-    const ReactionAnalysisResult res = ReactionAnalysis::analyze(m_molecule, m_drawingStyle.bondLength, linkedNames);
+    const ReactionAnalysisResult res = ReactionAnalysis::analyzeWithLinks(m_molecule, m_drawingStyle.bondLength, nameLinks);
     return QString::fromUtf8(QJsonDocument(res.toJson()).toJson(QJsonDocument::Compact));
 }
 

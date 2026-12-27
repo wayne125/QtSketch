@@ -7238,7 +7238,126 @@ static void test_biopolymerM1InvalidationAndHighWaterIds() {
     }
 }
 
+static void test_pr31ChemistryAndAnnotationRegressions() {
+    std::printf("--- Test: PR #31 rescale anchors, contracted S-group & role-scoped salt merge ---\n");
+    // 1. applyDrawingStyleWithRescale scales AnnotationLink::placedAt (and undo restores it)
+    {
+        DocumentState doc;
+        const AtomId a = doc.addAtom(QStringLiteral("C"), 0.0, 0.0);
+        const AtomId b = doc.addAtom(QStringLiteral("O"), 1.5, 0.0);
+        doc.addBond(a, b, 1);
+        const QList<AtomId> atoms = doc.molecule().atomIds();
+        DocumentState::AnnotationItem item;
+        item.atomIds = atoms;
+        item.text = QStringLiteral("methanol");
+        item.width = 2.0;
+        item.lineHeight = 0.5;
+        const QList<TextId> placed = doc.placeStructureAnnotations(DocumentState::AnnotationKind::Name, {item});
+        CHECK(placed.size() == 1 && placed[0] >= 0, "placed 1 linked name annotation");
+        const TextId tid = placed[0];
+        double x0 = 0.0, y0 = 0.0;
+        QString txt;
+        bool bold = false, italic = false;
+        CHECK(doc.molecule().textAnnotationContent(tid, x0, y0, txt, bold, italic), "read initial annotation pos");
+
+        DrawingStyle doubled = doc.drawingStyle();
+        doubled.bondLength = doc.drawingStyle().bondLength * 2.0;
+        doc.applyDrawingStyleWithRescale(doubled);
+
+        double x1 = 0.0, y1 = 0.0;
+        CHECK(doc.molecule().textAnnotationContent(tid, x1, y1, txt, bold, italic), "read rescaled annotation pos");
+        CHECK(std::abs(y1 - y0) > 0.1, "rescale moved annotation away from original y0");
+
+        // Move ONLY the atoms by (0.0, 5.0)
+        doc.clearSelection();
+        doc.addAtomToSelection(a);
+        doc.addAtomToSelection(b);
+        doc.moveSelectionLive(0.0, 5.0);
+        doc.commitMove();
+
+        // Regenerate with updated name -> must still auto-position (NOT treated as user-moved!)
+        item.text = QStringLiteral("methanol-renamed");
+        const QList<TextId> placed2 = doc.placeStructureAnnotations(DocumentState::AnnotationKind::Name, {item});
+        double x2 = 0.0, y2 = 0.0;
+        CHECK(placed2.size() == 1 && placed2[0] == tid, "re-placed annotation reuses linked TextId after rescale");
+        doc.molecule().textAnnotationContent(tid, x2, y2, txt, bold, italic);
+        CHECK(txt == QStringLiteral("methanol-renamed"), "name text updated after rescale");
+        CHECK(y2 > y1 + 4.0, "rescaled annotation remains linked and tracks moved atoms");
+
+        // Verify undo restores original coords and anchor
+        doc.undo(); // undo placeStructureAnnotations
+        doc.undo(); // undo commitMove
+        doc.undo(); // undo applyDrawingStyleWithRescale
+        double x3 = 0.0, y3 = 0.0;
+        doc.molecule().textAnnotationContent(tid, x3, y3, txt, bold, italic);
+        CHECK(std::abs(x3 - x0) < 1e-4 && std::abs(y3 - y0) < 1e-4, "undo rescale restores annotation coordinates");
+
+        // Verify undone link anchor is also restored to (x0, y0)
+        doc.clearSelection();
+        doc.addAtomToSelection(a);
+        doc.addAtomToSelection(b);
+        doc.moveSelectionLive(0.0, -5.0);
+        doc.commitMove();
+        const QList<TextId> placed3 = doc.placeStructureAnnotations(DocumentState::AnnotationKind::Name, {item});
+        double x4 = 0.0, y4 = 0.0;
+        doc.molecule().textAnnotationContent(tid, x4, y4, txt, bold, italic);
+        CHECK(placed3.size() == 1 && placed3[0] == tid && y4 < y0 - 4.0,
+              "undo rescale also restores AnnotationLink anchor");
+    }
+
+    // 2. Contracted S-group reactant whose hidden members lie right of arrow stays Reactant
+    {
+        TemplateLibrary lib(
+            QStringLiteral(SKETCH_SOURCE_DIR "/templates/fg.sdf"),
+            QStringLiteral(SKETCH_SOURCE_DIR "/templates/library.sdf"),
+            QStringLiteral(SKETCH_SOURCE_DIR "/templates/salts-and-solvents.sdf"));
+        DocumentState doc;
+        doc.molecule().addRxnArrow(0.0, 0.0, 3.0, 0.0);
+        const AtomId c0 = doc.molecule().addAtom(QStringLiteral("C"), -3.0, 0.0);
+        doc.insertFunctionalGroup(lib, QStringLiteral("Boc"), -1.5, 0.0, c0, /*fullStructure=*/false);
+        const QList<SGroupId> sgs = doc.molecule().sgroupIds();
+        CHECK(sgs.size() == 1 && !doc.molecule().sgroupExpanded(sgs[0]),
+              "contracted Boc S-group exists");
+        if (sgs.size() == 1) {
+            AtomId attach = -1;
+            CHECK(doc.molecule().superatomAttachAtom(sgs[0], attach) && attach >= 0,
+                  "contracted Boc S-group has attachment atom");
+            doc.molecule().setAtomPos(attach, -1.5, 0.0);
+            for (AtomId mid : doc.molecule().sgroupMemberAtomIds(sgs[0])) {
+                if (mid != attach) doc.molecule().setAtomPos(mid, 10.0, 0.0);
+            }
+        }
+        doc.molecule().addAtom(QStringLiteral("C"), 5.0, 0.0);
+        const QJsonObject rx = QJsonDocument::fromJson(doc.analyzeReactionJson().toUtf8()).object();
+        CHECK(rx.value(QStringLiteral("valid")).toBool(), "contracted S-group reaction analysis valid");
+        CHECK(rx.value(QStringLiteral("reactantCount")).toInt() == 1 &&
+                  rx.value(QStringLiteral("productCount")).toInt() == 1,
+              "contracted S-group classified by visible anchor left of arrow, not hidden members");
+    }
+
+    // 3. Opposite-charge ions across short arrow do NOT salt-merge across reaction roles
+    {
+        DocumentState doc;
+        doc.molecule().addRxnArrow(-1.0, 0.0, 1.0, 0.0);
+        const AtomId rCl = doc.molecule().addAtom("Cl", -8.0, 0.0);
+        const AtomId rNa = doc.molecule().addAtom("Na", -2.0, 0.0);
+        const AtomId pCl = doc.molecule().addAtom("Cl", 2.0, 0.0);
+        const AtomId pNa = doc.molecule().addAtom("Na", 8.0, 0.0);
+        doc.molecule().setAtomCharge(rCl, -1);
+        doc.molecule().setAtomCharge(rNa, 1);
+        doc.molecule().setAtomCharge(pCl, -1);
+        doc.molecule().setAtomCharge(pNa, 1);
+        const QJsonObject rx = QJsonDocument::fromJson(doc.analyzeReactionJson().toUtf8()).object();
+        CHECK(rx.value(QStringLiteral("valid")).toBool() && rx.value(QStringLiteral("balanced")).toBool(),
+              "Na+/Cl- across short arrow remain in separate roles and stay balanced");
+        CHECK(rx.value(QStringLiteral("reactantCount")).toInt() == 2 &&
+                  rx.value(QStringLiteral("productCount")).toInt() == 2,
+              "middle Na+/Cl- pair at distance 4.0 does not merge across the arrow");
+    }
+}
+
 int main() {
+    test_pr31ChemistryAndAnnotationRegressions();
     test_sweep7Regressions();
     test_biopolymerImportReachesDocumentAtoms();
     test_deleteSelectionWithNothingSelectedIsNoOp();

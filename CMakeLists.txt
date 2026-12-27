@@ -746,7 +746,9 @@ add_library(molecule_model STATIC
     src/app/molecule/BiopolymerEditCommands.h
     src/app/molecule/BiopolymerEditCommands.cpp
     src/app/molecule/BiopolymerEditCommandWrapper.h
+    src/app/molecule/BiopolymerEditInternal.h
     src/app/molecule/BiopolymerEditCommandWrapper.cpp
+    src/app/molecule/BiopolymerStateMutatorOps.cpp
     src/app/molecule/BiopolymerImportSession.h
     src/app/molecule/BiopolymerImportSession.cpp
     src/app/molecule/BiopolymerImportCommands.h
@@ -913,7 +915,7 @@ target_include_directories(biopolymer_adapter_test PRIVATE ${CMAKE_CURRENT_SOURC
 target_link_libraries(biopolymer_adapter_test PRIVATE Qt6::Core Qt6::Gui Qt6::Test molecule_model)
 add_test(NAME biopolymer_adapter_test COMMAND biopolymer_adapter_test)
 
-qt_add_executable(biopolymer_import_test tests/biopolymer_import_test.cpp)
+qt_add_executable(biopolymer_import_test tests/biopolymer_import_test.cpp tests/biopolymer_import_tab_test_part.cpp)
 target_include_directories(biopolymer_import_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/app/molecule)
 target_link_libraries(biopolymer_import_test PRIVATE Qt6::Core Qt6::Gui molecule_model)
 add_test(NAME biopolymer_import_test COMMAND biopolymer_import_test)
@@ -954,7 +956,7 @@ target_include_directories(imago_service_stub_test PRIVATE
 target_link_libraries(imago_service_stub_test PRIVATE Qt6::Core Qt6::Gui Qt6::Qml Qt6::Concurrent ${INDIGO_LIB})
 add_test(NAME imago_service_stub_test COMMAND imago_service_stub_test)
 
-qt_add_executable(indigo_service_test tests/indigo_service_test.cpp src/app/IndigoService.h src/app/IndigoServiceInternal.h src/app/IndigoService.cpp src/app/IndigoServiceAnalysis.cpp src/app/IndigoServiceBatch.cpp src/app/IndigoServiceScaffold.cpp src/app/IndigoServiceBio.cpp src/app/NameToStructure.h src/app/NameToStructure.cpp)
+qt_add_executable(indigo_service_test tests/indigo_service_test.cpp tests/indigo_service_tier1_test_part.cpp src/app/IndigoService.h src/app/IndigoServiceInternal.h src/app/IndigoService.cpp src/app/IndigoServiceAnalysis.cpp src/app/IndigoServiceBatch.cpp src/app/IndigoServiceScaffold.cpp src/app/IndigoServiceBio.cpp src/app/NameToStructure.h src/app/NameToStructure.cpp)
 target_include_directories(indigo_service_test PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src
     ${CMAKE_CURRENT_SOURCE_DIR}/src/app

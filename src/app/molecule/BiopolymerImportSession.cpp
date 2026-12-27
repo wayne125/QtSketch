@@ -70,7 +70,7 @@ QString normalizeHelmPeptideToken(const QString& rawToken) {
     if (t.startsWith(QLatin1Char('[')) && t.endsWith(QLatin1Char(']')) && t.size() > 2) {
         t = t.mid(1, t.size() - 2).trimmed();
     }
-    const IndigoMonomerAdapter adapter;
+    static const IndigoMonomerAdapter adapter;
     const MonomerTemplate* tpl = adapter.templateForSymbol(t, PolymerType::Peptide);
     if (tpl && !tpl->ambiguous) return tpl->symbol;
     return QString();
@@ -1294,7 +1294,6 @@ ParseResult BiopolymerImportSession::parseHelmInternal(const QString& text) {
                 chain.monomers.append(pm);
             }
             if (validNucCount == 0 && leadingPhos > 0 && !sawErrorToken) {
-                phosOk = false;
                 result.success = false;
                 chain.isValid = false;
                 chain.invalidityReason = QStringLiteral("Standalone HELM phosphate without nucleotides");
@@ -2558,14 +2557,14 @@ QList<ImportIssue> BiopolymerImportSession::warnings() const {
 
 bool BiopolymerImportSession::isValidMonomerForType(const QString& symbol, PolymerType type) {
     if (!BiopolymerState::isPolymerTypeSupported(type)) return false;
-    const IndigoMonomerAdapter adapter;
+    static const IndigoMonomerAdapter adapter;
     const MonomerTemplate* tpl = adapter.templateForSymbol(symbol, type);
     return tpl != nullptr && !tpl->ambiguous;
 }
 
 bool BiopolymerImportSession::isAmbiguousSymbolForType(const QString& symbol, PolymerType type) {
     if (!BiopolymerState::isPolymerTypeSupported(type)) return false;
-    const IndigoMonomerAdapter adapter;
+    static const IndigoMonomerAdapter adapter;
     const MonomerTemplate* tpl = adapter.templateForSymbol(symbol, type);
     return tpl != nullptr && tpl->ambiguous;
 }
