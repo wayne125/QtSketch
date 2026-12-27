@@ -11,20 +11,61 @@
 #include "indigo.h"
 #include "indigo-renderer.h"
 #include <QFile>
+#include <QFileInfo>
+#include <QSaveFile>
+#include <QMutex>
+#include <QMutexLocker>
+#include <QThreadPool>
 #include <QDebug>
 #include <QtConcurrent>
 #include <QPointer>
 #include <QCoreApplication>
+#include <QFontDatabase>
 #include <QJsonObject>
 #include <cmath>
 
 // Forward declaration
 static void emitOnGuiThread(QPointer<ExportManager> self, std::function<void(ExportManager*)> fn);
+static QMutex& exportRenderMutex() { static QMutex m; return m; }
+static bool writeExportBytes(const QString& path, const QByteArray& data, QString& err) {
+    QSaveFile out(path);
+    if (!out.open(QIODevice::WriteOnly) || out.write(data) != data.size() || !out.flush() || !out.commit() || QFileInfo(path).size() <= 0) {
+        err = out.errorString().isEmpty() ? QStringLiteral("Failed to write export file") : out.errorString();
+        out.cancelWriting();
+        return false;
+    }
+    return true;
+}
+static bool finishExportWrite(bool rendered, const QString& path, const QByteArray& data, QString& error) {
+    if (!rendered) return false;
+    QString writeErr;
+    if (!writeExportBytes(path, data, writeErr)) {
+        error = writeErr;
+        return false;
+    }
+    return true;
+}
+static bool renderIndigoGridBytes(int arr, int cols, QByteArray& out, QString& err) {
+    int buf = indigoWriteBuffer(); char* raw = nullptr; int sz = 0;
+    const bool ok = buf >= 0 && indigoRenderGrid(arr, nullptr, cols, buf) >= 0 && indigoToBuffer(buf, &raw, &sz) >= 0 && sz > 0;
+    if (ok) out = QByteArray(raw, sz); else err = QString::fromUtf8(indigoGetLastError());
+    if (buf >= 0) indigoFree(buf);
+    return ok;
+}
 
-ExportManager::ExportManager(QObject* parent) : QObject(parent) {
+ExportManager::ExportManager(QObject* parent) : QObject(parent), m_cancelEpoch(std::make_shared<std::atomic<quint64>>(0)) {
+    if (QThreadPool::globalInstance()->maxThreadCount() < 4) QThreadPool::globalInstance()->setMaxThreadCount(4);
+    // Warm the platform font database on the GUI thread before any worker
+    // thread measures or renders text (avoids DirectWrite/GDI lazy-init races on Windows).
+    (void)QFontDatabase::families();
 }
 
 ExportManager::~ExportManager() {
+    m_cancelEpoch->fetch_add(1, std::memory_order_acq_rel);
+}
+
+void ExportManager::cancelPendingExports() {
+    m_cancelEpoch->fetch_add(1, std::memory_order_acq_rel);
 }
 
 QStringList ExportManager::availableFormats() const {
@@ -224,9 +265,14 @@ void ExportManager::exportProjectToFile(const QString& projectJson, const QUrl& 
     }
 
     QPointer<ExportManager> self = this;
-    (void)QtConcurrent::run([self, projectJson, path, format, options]() {
+    const auto cancel = m_cancelEpoch;
+    const quint64 ep = cancel->load(std::memory_order_acquire);
+    (void)QtConcurrent::run([self, cancel, ep, projectJson, path, format, options]() {
+        if (cancel->load(std::memory_order_acquire) != ep) return;
+        QMutexLocker renderLock(&exportRenderMutex());
         bool success = false;
         QString error;
+        QByteArray bytes;
 
         QString actualFormat = format.trimmed().toLower();
         if (actualFormat.isEmpty()) {
@@ -259,12 +305,12 @@ void ExportManager::exportProjectToFile(const QString& projectJson, const QUrl& 
                        << scene.requestedFontFamily() << "->" << scene.resolvedFontFamily();
         }
 
-        success = exporter->exportToFile(scene, path);
-        if (!success) {
-            error = exporter->lastError();
-        }
-
+        const bool rendered = exporter->exportToBuffer(scene, bytes);
+        if (!rendered) error = exporter->lastError();
         delete exporter;
+        renderLock.unlock();
+        if (cancel->load(std::memory_order_acquire) != ep) return;
+        success = finishExportWrite(rendered, path, bytes, error);
 
         emitOnGuiThread(self, [success, error](ExportManager* m) {
             emit m->exportFinished(success, error);
@@ -281,9 +327,14 @@ void ExportManager::exportToFile(const QString& molfile, const QUrl& fileUrl,
     }
 
     QPointer<ExportManager> self = this;
-    (void)QtConcurrent::run([self, molfile, path, format, options]() {
+    const auto cancel = m_cancelEpoch;
+    const quint64 ep = cancel->load(std::memory_order_acquire);
+    (void)QtConcurrent::run([self, cancel, ep, molfile, path, format, options]() {
+        if (cancel->load(std::memory_order_acquire) != ep) return;
+        QMutexLocker renderLock(&exportRenderMutex());
         bool success = false;
         QString error;
+        QByteArray bytes;
 
         // Detect format from path if not specified
         QString actualFormat = format.trimmed().toLower();
@@ -322,12 +373,12 @@ void ExportManager::exportToFile(const QString& molfile, const QUrl& fileUrl,
         }
 
         // Export
-        success = exporter->exportToFile(scene, path);
-        if (!success) {
-            error = exporter->lastError();
-        }
-
+        const bool rendered = exporter->exportToBuffer(scene, bytes);
+        if (!rendered) error = exporter->lastError();
         delete exporter;
+        renderLock.unlock();
+        if (cancel->load(std::memory_order_acquire) != ep) return;
+        success = finishExportWrite(rendered, path, bytes, error);
 
         emitOnGuiThread(self, [success, error](ExportManager* m) {
             emit m->exportFinished(success, error);
@@ -346,9 +397,14 @@ void ExportManager::exportReactionGridToFile(const QString& molfile, const QUrl&
     }
 
     QPointer<ExportManager> self = this;
-    (void)QtConcurrent::run([self, molfile, path, format, options]() {
+    const auto cancel = m_cancelEpoch;
+    const quint64 ep = cancel->load(std::memory_order_acquire);
+    (void)QtConcurrent::run([self, cancel, ep, molfile, path, format, options]() {
+        if (cancel->load(std::memory_order_acquire) != ep) return;
+        QMutexLocker renderLock(&exportRenderMutex());
         bool success = false;
         QString error;
+        QByteArray bytes;
 
         unsigned long long sid = indigoAllocSessionId();
         indigoSetSessionId(sid);
@@ -366,11 +422,7 @@ void ExportManager::exportReactionGridToFile(const QString& molfile, const QUrl&
                     QString actualFormat = format.trimmed().toLower();
                     if (actualFormat.isEmpty()) actualFormat = ExportManager::detectFormatFromPath(path);
                     indigoSetOption("render-output-format", actualFormat.toUtf8().constData());
-                    int res = indigoRenderGridToFile(arr, nullptr, count, path.toUtf8().constData());
-                    success = (res >= 0);
-                    if (!success) {
-                        error = QString::fromUtf8(indigoGetLastError());
-                    }
+                    success = renderIndigoGridBytes(arr, count, bytes, error);
                 } else {
                     error = "Reaction has no reactants or products to render";
                 }
@@ -389,6 +441,9 @@ void ExportManager::exportReactionGridToFile(const QString& molfile, const QUrl&
 
         indigoRendererDispose(sid);
         indigoReleaseSessionId(sid);
+        renderLock.unlock();
+        if (cancel->load(std::memory_order_acquire) != ep) return;
+        success = finishExportWrite(success, path, bytes, error);
 
         emitOnGuiThread(self, [success, error](ExportManager* m) {
             emit m->exportFinished(success, error);
@@ -396,82 +451,88 @@ void ExportManager::exportReactionGridToFile(const QString& molfile, const QUrl&
     });
 }
 
+static bool renderBatchGridToBuffer(const QStringList& molfiles, const QString& actualFormat,
+                                    QByteArray& bytes, QString& error) {
+    bool rendered = false;
+    unsigned long long sid = indigoAllocSessionId();
+    indigoSetSessionId(sid);
+    indigoRendererInit(sid);
+    try {
+        int arr = indigoCreateArray();
+        QList<int> loadedMols;
+        int loadedCount = 0, totalStructures = 0, renderedStructures = 0;
+        for (int i = 0; i < molfiles.size(); ++i) {
+            const QString& molfile = molfiles.at(i);
+            if (molfile.trimmed().isEmpty()) continue;
+            ++totalStructures;
+            if (isReactionPayload(molfile)) {
+                int rx = loadReactionTolerant(molfile.toUtf8().constData());
+                if (rx >= 0) {
+                    int added = 0;
+                    appendReactionComponentsToArray(rx, arr, loadedMols, &added);
+                    loadedCount += added;
+                    if (added > 0) ++renderedStructures;
+                    indigoFree(rx);
+                }
+            } else {
+                int mol = loadMoleculeTolerant(molfile.toUtf8().constData());
+                if (mol >= 0) {
+                    if (needs2dLayout(mol)) indigoLayout(mol);
+                    indigoArrayAdd(arr, mol);
+                    loadedMols.append(mol);
+                    ++loadedCount;
+                    ++renderedStructures;
+                }
+            }
+        }
+        if (loadedCount > 0) {
+            const int nColumns = std::max(1, static_cast<int>(std::ceil(std::sqrt(static_cast<double>(loadedCount)))));
+            indigoSetOption("render-output-format", actualFormat.toUtf8().constData());
+            rendered = renderIndigoGridBytes(arr, nColumns, bytes, error);
+            if (rendered && renderedStructures < totalStructures) {
+                error = QStringLiteral("Exported %1 of %2 structures; %3 could not be rendered")
+                            .arg(renderedStructures).arg(totalStructures)
+                            .arg(totalStructures - renderedStructures);
+            }
+        } else {
+            error = "Failed to load any molecules";
+        }
+        indigoFree(arr);
+        for (int mol : loadedMols) indigoFree(mol);
+    } catch (const std::exception& e) {
+        error = QString::fromUtf8(e.what());
+    } catch (...) {
+        error = "Unknown exception during batch grid render";
+    }
+    indigoRendererDispose(sid);
+    indigoReleaseSessionId(sid);
+    return rendered;
+}
+
 void ExportManager::exportBatchGridToFile(const QStringList& molfiles, const QUrl& fileUrl,
                                           const QString& format, const QVariantMap& options) {
+    Q_UNUSED(options);
     QString path = fileUrl.toLocalFile();
     if (path.isEmpty() || molfiles.isEmpty()) {
         emit exportFinished(false, molfiles.isEmpty() ? "No structures to export" : "Invalid file path");
         return;
     }
 
+    QString actualFormat = format.trimmed().toLower();
+    if (actualFormat.isEmpty()) actualFormat = ExportManager::detectFormatFromPath(path);
     QPointer<ExportManager> self = this;
-    (void)QtConcurrent::run([self, molfiles, path, format, options]() {
-        bool success = false;
+    const auto batch = std::make_shared<QStringList>(molfiles);
+    const auto cancel = m_cancelEpoch;
+    const quint64 ep = cancel->load(std::memory_order_acquire);
+    (void)QtConcurrent::run([self, cancel, ep, batch, path, actualFormat]() {
+        if (cancel->load(std::memory_order_acquire) != ep) return;
+        QMutexLocker renderLock(&exportRenderMutex());
         QString error;
-
-        unsigned long long sid = indigoAllocSessionId();
-        indigoSetSessionId(sid);
-        indigoRendererInit(sid);
-
-        try {
-            int arr = indigoCreateArray();
-            QList<int> loadedMols;
-            int totalStructures = 0;
-            int renderedStructures = 0;
-
-            for (const QString& molfile : molfiles) {
-                if (molfile.trimmed().isEmpty()) continue;
-                ++totalStructures;
-                if (isReactionPayload(molfile)) {
-                    int rx = loadReactionTolerant(molfile.toUtf8().constData());
-                    if (rx >= 0) {
-                        const int before = loadedMols.size();
-                        appendReactionComponentsToArray(rx, arr, loadedMols);
-                        if (loadedMols.size() > before) ++renderedStructures;
-                        indigoFree(rx);
-                    }
-                } else {
-                    int mol = loadMoleculeTolerant(molfile.toUtf8().constData());
-                    if (mol >= 0) {
-                        if (needs2dLayout(mol)) indigoLayout(mol);
-                        indigoArrayAdd(arr, mol);
-                        loadedMols.append(mol);
-                        ++renderedStructures;
-                    }
-                }
-            }
-
-            if (!loadedMols.isEmpty()) {
-                const int nColumns = std::max(1, static_cast<int>(std::ceil(std::sqrt(static_cast<double>(loadedMols.size())))));
-                QString actualFormat = format.trimmed().toLower();
-                if (actualFormat.isEmpty()) actualFormat = ExportManager::detectFormatFromPath(path);
-                indigoSetOption("render-output-format", actualFormat.toUtf8().constData());
-                int res = indigoRenderGridToFile(arr, nullptr, nColumns, path.toUtf8().constData());
-                success = (res >= 0);
-                if (!success) {
-                    error = QString::fromUtf8(indigoGetLastError());
-                } else if (renderedStructures < totalStructures) {
-                    // Success with a note: the caller shows `error` only when success is false.
-                    error = QStringLiteral("Exported %1 of %2 structures; %3 could not be rendered")
-                                .arg(renderedStructures).arg(totalStructures)
-                                .arg(totalStructures - renderedStructures);
-                }
-            } else {
-                error = "Failed to load any molecules";
-            }
-
-            indigoFree(arr);
-            for (int mol : loadedMols) {
-                indigoFree(mol);
-            }
-        } catch (const std::exception& e) {
-            error = QString::fromUtf8(e.what());
-        } catch (...) {
-            error = "Unknown exception during batch grid render";
-        }
-
-        indigoRendererDispose(sid);
-        indigoReleaseSessionId(sid);
+        QByteArray bytes;
+        const bool rendered = renderBatchGridToBuffer(*batch, actualFormat, bytes, error);
+        renderLock.unlock();
+        if (cancel->load(std::memory_order_acquire) != ep) return;
+        const bool success = finishExportWrite(rendered, path, bytes, error);
 
         emitOnGuiThread(self, [success, error](ExportManager* m) {
             emit m->exportFinished(success, error);

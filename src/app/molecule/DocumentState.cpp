@@ -34,6 +34,42 @@ public:
 private:
     bool& m_flag;
 };
+
+// Coordinates are stored in single precision, so a smaller shift than this is rounding, not a move.
+bool isMove(double dx, double dy) { return std::abs(dx) > 1e-4 || std::abs(dy) > 1e-4; }
+
+// How far the atoms must shift to have the middle of their bounding box at the origin.
+QPointF offsetToOrigin(const EditableMolecule& mol) {
+    double minX = 0, minY = 0, maxX = 0, maxY = 0;
+    bool first = true;
+    for (AtomId id : mol.atomIds()) {
+        double x = 0, y = 0;
+        if (!mol.atomPos(id, x, y)) continue;
+        if (first) { minX = maxX = x; minY = maxY = y; first = false; }
+        else {
+            minX = std::min(minX, x); maxX = std::max(maxX, x);
+            minY = std::min(minY, y); maxY = std::max(maxY, y);
+        }
+    }
+    return QPointF(-(minX + maxX) / 2.0, -(minY + maxY) / 2.0);
+}
+
+// Atoms with their positions and bonds with their orders, to tell whether an edit changed them.
+struct Skeleton {
+    QMap<AtomId, QPair<double, double>> atoms;
+    QMap<BondId, int> bonds;
+    bool operator!=(const Skeleton& o) const { return atoms != o.atoms || bonds != o.bonds; }
+};
+Skeleton skeletonOf(const EditableMolecule& mol) {
+    Skeleton s;
+    for (AtomId id : mol.atomIds()) {
+        double x = 0, y = 0;
+        mol.atomPos(id, x, y);
+        s.atoms.insert(id, {x, y});
+    }
+    for (BondId id : mol.bondIds()) s.bonds.insert(id, mol.bondOrder(id));
+    return s;
+}
 } // namespace
 
 // ---- Pure geometry helpers for selectByRect/addSelectionByRect/selectByLasso ------
@@ -167,15 +203,10 @@ void DocumentState::executeCommand(EditCommand cmd) {
     if (m_inCommand || !cmd.execute || !cmd.invert) return;
     // Record any active live move, rotate, or scale before the next edit mutates objects.
     commitPendingLiveTransform();
-    // Remove any future redo states -- matches executeCommand's
-    // `_history.splice(_historyPointer + 1)` exactly.
-    if (m_historyPointer + 1 < static_cast<int>(m_history.size())) {
-        m_history.resize(m_historyPointer + 1);
-    }
+    const EditableMolecule::IdCounters before = m_molecule.idCounters();
     // Rewind the id counters for the re-run so redo hands out the same ids
     // the later history steps refer to.
     {
-        const EditableMolecule::IdCounters before = m_molecule.idCounters();
         std::function<void()> run = std::move(cmd.execute);
         EditableMolecule* mol = &m_molecule;
         cmd.execute = [mol, before, run]() {
@@ -192,6 +223,16 @@ void DocumentState::executeCommand(EditCommand cmd) {
     {
         InCommandGuard guard(m_inCommand);
         cmd.execute();
+        if (cmd.changed && !cmd.changed()) {
+            cmd.invert();
+            m_molecule.setIdCounters(before);
+            return;
+        }
+    }
+    // Remove any future redo states -- matches executeCommand's
+    // `_history.splice(_historyPointer + 1)` exactly.
+    if (m_historyPointer + 1 < static_cast<int>(m_history.size())) {
+        m_history.resize(m_historyPointer + 1);
     }
     resetAllDragState();
     reconcileSelectionAfterCommand();
@@ -369,10 +410,15 @@ void DocumentState::applyDrawingStyleWithRescale(const DrawingStyle& style) {
     // undo divides by this
     if (!(style.bondLength > 0.0) || !(m_drawingStyle.bondLength > 0.0)) return;
 
+    DrawingStyle newStyle = style;
+    if (newStyle.modelToMmScale <= 0) {
+        newStyle.modelToMmScale = m_drawingStyle.modelToMmScale;
+    }
+
     // Check if bond length is changing
-    if (m_drawingStyle.bondLength != style.bondLength) {
+    if (m_drawingStyle.bondLength != newStyle.bondLength) {
         // Compute scale factor: new/old bond length ratio
-        double scaleFactor = style.bondLength / m_drawingStyle.bondLength;
+        double scaleFactor = newStyle.bondLength / m_drawingStyle.bondLength;
         
         // Compute centroid as the scaling center
         QPointF centroid = m_molecule.computeCentroid();
@@ -392,17 +438,17 @@ void DocumentState::applyDrawingStyleWithRescale(const DrawingStyle& style) {
         
         // Create the command
         EditCommand cmd;
-        cmd.execute = [this, style, scaleFactor, centroid]() {
+        cmd.execute = [this, newStyle, scaleFactor, centroid]() {
             // Rescale all coordinates
             m_molecule.scaleAllCoordinates(scaleFactor, centroid.x(), centroid.y());
 
-            // modelToMmScale is fixed for the document's lifetime (style already
+            // modelToMmScale is fixed for the document's lifetime (newStyle already
             // carries the document's true scale, seeded via SettingsService's
             // draft from the real DrawingStyle). The coordinate rescale above,
             // combined with the unchanged scale, is what makes a bond-length
             // change actually affect the final physical/export size -- do NOT
             // re-capture a legacy scale here, that would cancel the rescale out.
-            m_drawingStyle = style;
+            m_drawingStyle = newStyle;
         };
         cmd.invert = [this, oldStyle, oldPositions, scaleFactor, centroid]() {
             // Restore old positions
@@ -872,6 +918,7 @@ AtomId DocumentState::addAtom(const QString& symbol, double x, double y) {
 }
 
 BondId DocumentState::addBond(AtomId a, AtomId b, int order, int stereo) {
+    commitPendingLiveTransform();
     auto idBox = std::make_shared<BondId>(-1);
     EditableMolecule& mol = m_molecule;
     EditableMolecule::Direction dir;
@@ -888,6 +935,7 @@ BondId DocumentState::addBond(AtomId a, AtomId b, int order, int stereo) {
         if (dir != EditableMolecule::Direction::None) mol.setBondStereo(*idBox, dir);
     };
     cmd.invert = [&mol, before]() { mol.restore(*before); };
+    cmd.changed = [idBox]() { return *idBox >= 0; }; // refused, for example between atoms that are already bonded
     executeCommand(std::move(cmd));
     return *idBox;
 }
@@ -1103,6 +1151,13 @@ void DocumentState::setCheckIssues(const QString& jsonMap) {
 }
 
 void DocumentState::clearCanvas() {
+    const EditableMolecule& mol = m_molecule;
+    const bool blank = mol.atomCount() == 0 && mol.textAnnotationIds().isEmpty() && mol.rxnArrowIds().isEmpty()
+        && mol.rxnPlusIds().isEmpty() && mol.multitailArrowIds().isEmpty() && mol.imageIds().isEmpty()
+        && mol.rgroupNumbers().isEmpty() && mol.bracketCount() == 0 && mol.name().isEmpty()
+        && mol.sdfFields().isEmpty() && mol.stereoFlagsType() == QStringLiteral("abs") && mol.stereoFlagsGroupId() == 0
+        && m_biopolymerState.chainCount() == 0 && m_bioView.monomers().isEmpty();
+    if (blank) return;
     deserializeMol(QString());
 }
 
@@ -1216,8 +1271,8 @@ void DocumentState::changeAtomCharge(AtomId id, int newCharge) {
 }
 
 void DocumentState::setAttachmentPoint(AtomId id, int order) {
-    // NOT guarded -- real 20-edit.js's setAttachmentPoint always executes.
     EditableMolecule& mol = m_molecule;
+    if (mol.atomAttachmentOrder(id) == order) return;
     auto before = std::make_shared<MoleculeSnapshot>(mol.snapshot()); // setting it reloads the structure
     EditCommand cmd;
     cmd.execute = [&mol, id, order]() { mol.setAtomAttachmentOrder(id, order); };
@@ -1226,11 +1281,11 @@ void DocumentState::setAttachmentPoint(AtomId id, int order) {
 }
 
 void DocumentState::changeAtomIsotope(AtomId id, int isotope) {
-    // NOT guarded -- real 20-edit.js's changeAtomIsotope always executes.
     isotope = std::max(0, isotope);
     EditableMolecule& mol = m_molecule;
     if (mol.hasAtomQueryList(id)) return; // a list atom has no isotope (see setAtomQueryListFromNumbers)
     int oldIsotope = mol.atomIsotope(id);
+    if (oldIsotope == isotope) return;
     EditCommand cmd;
     cmd.execute = [&mol, id, isotope]() { mol.setAtomIsotope(id, isotope); };
     cmd.invert = [&mol, id, oldIsotope]() { mol.setAtomIsotope(id, oldIsotope); };
@@ -1238,7 +1293,6 @@ void DocumentState::changeAtomIsotope(AtomId id, int isotope) {
 }
 
 void DocumentState::changeAtomRadical(AtomId id, int radical) {
-    // NOT guarded -- real 20-edit.js's changeAtomRadical always executes.
     // No clamp: unlike charge (-3..3, a real formal-charge range) or isotope
     // (>=0), radical is Indigo's own enum (INDIGO_SINGLET=101/DOUBLET=102/
     // TRIPLET=103, plus 0 for none) -- an [0,3] clamp here (MDL molfile RAD
@@ -1247,7 +1301,9 @@ void DocumentState::changeAtomRadical(AtomId id, int radical) {
     // EditableMolecule::setAtomRadical, which passes the value straight to
     // indigoSetRadical unmodified (Task 1).
     EditableMolecule& mol = m_molecule;
+    if (mol.hasAtomQueryList(id)) return; // a list atom has no radical
     int oldRadical = mol.atomRadical(id);
+    if (oldRadical == radical) return;
     EditCommand cmd;
     cmd.execute = [&mol, id, radical]() { mol.setAtomRadical(id, radical); };
     cmd.invert = [&mol, id, oldRadical]() { mol.setAtomRadical(id, oldRadical); };
@@ -1255,10 +1311,10 @@ void DocumentState::changeAtomRadical(AtomId id, int radical) {
 }
 
 void DocumentState::changeAtomValence(AtomId id, int valence) {
-    // NOT guarded -- real 20-edit.js's changeAtomValence always executes.
     EditableMolecule& mol = m_molecule;
     if (mol.hasAtomQueryList(id)) return; // a list atom has no explicit valence
     int oldValence = mol.atomExplicitValence(id);
+    if (oldValence == std::max(-1, valence)) return; // any negative value means "not set"
     EditCommand cmd;
     cmd.execute = [&mol, id, valence]() { mol.setAtomExplicitValence(id, valence); };
     cmd.invert = [&mol, id, oldValence]() { mol.setAtomExplicitValence(id, oldValence); };
@@ -1329,9 +1385,12 @@ void DocumentState::setAtomQueryList(AtomId id, const QString& labelsCsv, bool n
     EditableMolecule& mol = m_molecule;
     if (mol.atomSymbol(id).isEmpty()) return;
     auto before = std::make_shared<MoleculeSnapshot>(mol.snapshot()); // see changeAtomLabel
+    const bool hadList = mol.hasAtomQueryList(id), oldNotList = mol.atomQueryListIsNotList(id);
+    const QList<int> oldNumbers = mol.atomQueryListNumbers(id);
     const bool accepted = mol.setAtomQueryList(id, labelsCsv, notList);
+    const bool same = hadList && mol.atomQueryListIsNotList(id) == oldNotList && mol.atomQueryListNumbers(id) == oldNumbers;
     mol.restore(*before);
-    if (!accepted) return;
+    if (!accepted || same) return;
     EditCommand cmd;
     cmd.execute = [&mol, id, labelsCsv, notList]() { mol.setAtomQueryList(id, labelsCsv, notList); };
     cmd.invert = [&mol, before]() { mol.restore(*before); };
@@ -1379,20 +1438,25 @@ void DocumentState::applyDiscreteTransform(DiscreteTransform mode) {
                                                                               : EditableMolecule::Direction::Up});
         }
     }
+    QList<SavedPos> newPos;
+    bool moves = false;
+    for (const SavedPos& p : oldPos) {
+        double nx = p.x, ny = p.y;
+        switch (mode) {
+            case DiscreteTransform::RotateCW:  nx = cx + (p.y - cy); ny = cy - (p.x - cx); break;
+            case DiscreteTransform::RotateCCW: nx = cx - (p.y - cy); ny = cy + (p.x - cx); break;
+            case DiscreteTransform::FlipH:     nx = 2 * cx - p.x;    ny = p.y;             break;
+            case DiscreteTransform::FlipV:     nx = p.x;             ny = 2 * cy - p.y;    break;
+        }
+        newPos.append({p.id, nx, ny});
+        moves = moves || isMove(nx - p.x, ny - p.y);
+    }
+    if (!moves && swappedWedges.isEmpty()) return; // for example a horizontal chain of two atoms flipped vertically
     auto before = swappedWedges.isEmpty() ? nullptr : std::make_shared<MoleculeSnapshot>(mol.snapshot());
 
     EditCommand cmd;
-    cmd.execute = [&mol, mode, oldPos, cx, cy, swappedWedges]() {
-        for (const SavedPos& p : oldPos) {
-            double nx = p.x, ny = p.y;
-            switch (mode) {
-                case DiscreteTransform::RotateCW:  nx = cx + (p.y - cy); ny = cy - (p.x - cx); break;
-                case DiscreteTransform::RotateCCW: nx = cx - (p.y - cy); ny = cy + (p.x - cx); break;
-                case DiscreteTransform::FlipH:     nx = 2 * cx - p.x;    ny = p.y;             break;
-                case DiscreteTransform::FlipV:     nx = p.x;             ny = 2 * cy - p.y;    break;
-            }
-            mol.setAtomPos(p.id, nx, ny);
-        }
+    cmd.execute = [&mol, newPos, swappedWedges]() {
+        for (const SavedPos& p : newPos) mol.setAtomPos(p.id, p.x, p.y);
         // After the move: setBondStereos re-reads the stereocenters from the new coordinates.
         if (!swappedWedges.isEmpty()) mol.setBondStereos(swappedWedges);
     };
@@ -2114,10 +2178,17 @@ void DocumentState::rotateSelectionLive(double angleDelta) {
             ++pivotCount;
         }
         if (pivotCount < 2) return;   // matches QML's endpoint/atom pivot guard
+        const double centerX = cx / pivotCount;
+        const double centerY = cy / pivotCount;
+        bool hasRadius = false;
+        for (const TransformPoint& p : pts) {
+            if (p.x != centerX || p.y != centerY) { hasRadius = true; break; }
+        }
+        if (!hasRadius) return;
         m_dirtyBeforeLiveDrag = m_dirty;
         m_rotateOrigPos = pts;
-        m_rotateCenterX = cx / pivotCount;
-        m_rotateCenterY = cy / pivotCount;
+        m_rotateCenterX = centerX;
+        m_rotateCenterY = centerY;
         m_rotateTotalAngle = 0.0;
     }
     const double cx = m_rotateCenterX, cy = m_rotateCenterY;
@@ -2144,11 +2215,56 @@ void DocumentState::rotateSelectionLive(double angleDelta) {
     ++m_chemistryRevision;
 }
 
+namespace {
+template <typename Pt>
+bool readStoredTransformPoint(const EditableMolecule& mol, const Pt& pt, double& x, double& y) {
+    double o1 = 0, o2 = 0;
+    using Kind = decltype(pt.kind);
+    switch (pt.kind) {
+        case Kind::Atom: return mol.atomPos(pt.id, x, y);
+        case Kind::RxnArrowP1: return mol.rxnArrowEndpoints(pt.id, x, y, o1, o2);
+        case Kind::RxnArrowP2: return mol.rxnArrowEndpoints(pt.id, o1, o2, x, y);
+        case Kind::RxnArrowCurvature: return mol.rxnArrowCurvature(pt.id, x, y);
+        case Kind::RxnPlus: return mol.rxnPlusPos(pt.id, x, y);
+    }
+    return false;
+}
+} // namespace
+
 void DocumentState::commitRotate() {
     if (!m_rotateOrigPos.isEmpty() && m_rotateTotalAngle != 0.0) {
+        const double cx = m_rotateCenterX, cy = m_rotateCenterY;
+        const double cosA = std::cos(m_rotateTotalAngle), sinA = std::sin(m_rotateTotalAngle);
+        bool anyMoved = false;
+        for (const TransformPoint& p : m_rotateOrigPos) {
+            const double dx = p.x - cx, dy = p.y - cy;
+            if (isMove(cx + dx * cosA - dy * sinA - p.x, cy + dx * sinA + dy * cosA - p.y)) {
+                anyMoved = true;
+                break;
+            }
+        }
+        if (!anyMoved) {
+            bool restoredAny = false;
+            for (const TransformPoint& p : m_rotateOrigPos) {
+                double bx = p.x, by = p.y, ax = p.x, ay = p.y;
+                const bool hadBefore = readStoredTransformPoint(m_molecule, p, bx, by);
+                writeTransformPoint(m_molecule, p, p.x, p.y);
+                if (hadBefore && readStoredTransformPoint(m_molecule, p, ax, ay) && (bx != ax || by != ay))
+                    restoredAny = true;
+            }
+            if (restoredAny) {
+                ++m_editRevision;
+                ++m_chemistryRevision;
+            }
+            m_dirty = m_dirtyBeforeLiveDrag;
+            m_rotateOrigPos.clear();
+            m_rotateTotalAngle = 0.0;
+            m_rotateCenterX = 0.0;
+            m_rotateCenterY = 0.0;
+            return;
+        }
         QList<TransformPoint> origPos = m_rotateOrigPos;
         const double totalAngle = m_rotateTotalAngle;
-        const double cx = m_rotateCenterX, cy = m_rotateCenterY;
         EditableMolecule& mol = m_molecule;
         auto isFirst = std::make_shared<bool>(true);
 
@@ -2193,6 +2309,11 @@ void DocumentState::scaleSelectionLive(double factor, double anchorX, double anc
     if (m_scaleOrigPos.isEmpty()) {
         QList<TransformPoint> pts = snapshotSelectionPoints();
         if (pts.size() < 2) return;   // matches the real pts.length < 2 guard
+        bool hasDistance = false;
+        for (const TransformPoint& p : pts) {
+            if (p.x != anchorX || p.y != anchorY) { hasDistance = true; break; }
+        }
+        if (!hasDistance) return;
         m_dirtyBeforeLiveDrag = m_dirty;
         m_scaleOrigPos = pts;
         m_scaleAnchorX = anchorX;
@@ -2222,9 +2343,36 @@ void DocumentState::scaleSelectionLive(double factor, double anchorX, double anc
 
 void DocumentState::commitScale() {
     if (!m_scaleOrigPos.isEmpty() && m_scaleTotalFactor != 1.0) {
-        QList<TransformPoint> origPos = m_scaleOrigPos;
-        const double totalFactor = m_scaleTotalFactor;
         const double ax = m_scaleAnchorX, ay = m_scaleAnchorY;
+        const double totalFactor = m_scaleTotalFactor;
+        bool anyMoved = false;
+        for (const TransformPoint& p : m_scaleOrigPos) {
+            if (isMove((p.x - ax) * (totalFactor - 1.0), (p.y - ay) * (totalFactor - 1.0))) {
+                anyMoved = true;
+                break;
+            }
+        }
+        if (!anyMoved) {
+            bool restoredAny = false;
+            for (const TransformPoint& p : m_scaleOrigPos) {
+                double bx = p.x, by = p.y, ax = p.x, ay = p.y;
+                const bool hadBefore = readStoredTransformPoint(m_molecule, p, bx, by);
+                writeTransformPoint(m_molecule, p, p.x, p.y);
+                if (hadBefore && readStoredTransformPoint(m_molecule, p, ax, ay) && (bx != ax || by != ay))
+                    restoredAny = true;
+            }
+            if (restoredAny) {
+                ++m_editRevision;
+                ++m_chemistryRevision;
+            }
+            m_dirty = m_dirtyBeforeLiveDrag;
+            m_scaleOrigPos.clear();
+            m_scaleAnchorX = 0.0;
+            m_scaleAnchorY = 0.0;
+            m_scaleTotalFactor = 1.0;
+            return;
+        }
+        QList<TransformPoint> origPos = m_scaleOrigPos;
         EditableMolecule& mol = m_molecule;
         auto isFirst = std::make_shared<bool>(true);
 
@@ -2289,6 +2437,7 @@ void DocumentState::alignAtoms(const QString& direction) {
     if (direction == QStringLiteral("left") || direction == QStringLiteral("top")) target = minV;
     else if (direction == QStringLiteral("right") || direction == QStringLiteral("bottom")) target = maxV;
     else target = sumV / ids.size();
+    if (!isMove(maxV - target, target - minV)) return; // already in line
 
     EditableMolecule& mol = m_molecule;
     EditCommand cmd;
@@ -2333,11 +2482,14 @@ void DocumentState::distributeAtoms(const QString& direction) {
     QList<AtomId> sortedIds;
     QList<QPointF> sortedOldPos;
     QList<double> newCoord;
+    bool moves = false;
     for (int i = 0; i < order.size(); ++i) {
         sortedIds.append(ids[order[i]]);
         sortedOldPos.append(oldPos[order[i]]);
         newCoord.append(minC + step * i);
+        moves = moves || isMove(newCoord[i] - coordFor[order[i]], 0);
     }
+    if (!moves) return; // already evenly spaced
 
     EditableMolecule& mol = m_molecule;
     EditCommand cmd;
@@ -2566,6 +2718,7 @@ void DocumentState::applyRingAlternation(const QList<AtomId>& ringAtoms, const Q
 
 void DocumentState::addRing(const QList<double>& coords, bool aromatic) {
     if (coords.size() < 6 || coords.size() % 2 != 0) return;   // need >= 3 points, even length
+    commitPendingLiveTransform();
 
     EditableMolecule& mol = m_molecule;
     auto createdAtoms = std::make_shared<QList<AtomId>>();
@@ -2627,11 +2780,14 @@ void DocumentState::addRing(const QList<double>& coords, bool aromatic) {
         for (BondId b : cleanupMerge.createdBonds) createdBonds->append(b);
     };
     cmd.invert = [&mol, before]() { mol.restore(*before); };
+    // Placed exactly on top of the same structure, it merges away completely.
+    cmd.changed = [&mol, was = skeletonOf(mol)]() { return skeletonOf(mol) != was; };
     executeCommand(std::move(cmd));
 }
 
 void DocumentState::addChain(double x1, double y1, double x2, double y2) {
     if (!std::isfinite(x1) || !std::isfinite(y1) || !std::isfinite(x2) || !std::isfinite(y2)) return;
+    commitPendingLiveTransform();
     // Page-boundary clamp of the two INPUT endpoints, before any geometry is
     // derived -- matches the real addChain's _clampToPage(x1,y1)/_clampToPage(x2,y2).
     x1 = std::max(kPlaceMinX, std::min(kPlaceMaxX, x1));
@@ -2698,6 +2854,8 @@ void DocumentState::addChain(double x1, double y1, double x2, double y2) {
         for (BondId b : cleanupMerge.createdBonds) createdBonds->append(b);
     };
     cmd.invert = [&mol, before]() { mol.restore(*before); };
+    // Placed exactly on top of the same structure, it merges away completely.
+    cmd.changed = [&mol, was = skeletonOf(mol)]() { return skeletonOf(mol) != was; };
     executeCommand(std::move(cmd));
 }
 
@@ -3989,7 +4147,8 @@ bool DocumentState::applyReactionResult(const QString& rxnfile) {
 }
 
 void DocumentState::centerStructure() {
-    if (m_molecule.atomCount() == 0) return;
+    const QPointF offset = offsetToOrigin(m_molecule);
+    if (!isMove(offset.x(), offset.y())) return; // no atoms, or centered already
     EditableMolecule& mol = m_molecule;
     auto before = std::make_shared<MoleculeSnapshot>(mol.snapshot());
     EditCommand cmd;
@@ -3999,20 +4158,9 @@ void DocumentState::centerStructure() {
 }
 
 void DocumentState::centerMoleculeOnOrigin() {
-    double minX = 0, minY = 0, maxX = 0, maxY = 0;
-    bool first = true;
-    for (AtomId id : m_molecule.atomIds()) {
-        double x = 0, y = 0;
-        if (!m_molecule.atomPos(id, x, y)) continue;
-        if (first) { minX = maxX = x; minY = maxY = y; first = false; }
-        else {
-            minX = std::min(minX, x); maxX = std::max(maxX, x);
-            minY = std::min(minY, y); maxY = std::max(maxY, y);
-        }
-    }
-    if (first) return;
-    double cdx = -(minX + maxX) / 2.0;
-    double cdy = -(minY + maxY) / 2.0;
+    const QPointF offset = offsetToOrigin(m_molecule);
+    const double cdx = offset.x(), cdy = offset.y();
+    if (cdx == 0 && cdy == 0) return;
     for (AtomId id : m_molecule.atomIds()) {
         double x = 0, y = 0;
         if (m_molecule.atomPos(id, x, y)) m_molecule.setAtomPos(id, x + cdx, y + cdy);
