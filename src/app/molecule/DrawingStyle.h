@@ -100,6 +100,7 @@ public:
     // to the editable bond-length range; an equal scale or invalid targetScale leaves
     // bondLength untouched.
     DrawingStyle rebasedToScale(double targetScale) const;
+    void adaptToModelToMmScale(double targetScale);
     static constexpr double kMinBondLength = 0.2;
     static constexpr double kMaxBondLength = 10.0;
 

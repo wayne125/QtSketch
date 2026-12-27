@@ -333,6 +333,10 @@ DrawingStyle DrawingStyle::fromJson(const QJsonObject& obj, const DrawingStyle& 
     return ds;
 }
 
+void DrawingStyle::adaptToModelToMmScale(double targetScale) {
+    *this = rebasedToScale(targetScale);
+}
+
 bool DrawingStyle::operator==(const DrawingStyle& other) const {
     return bondLength == other.bondLength &&
            preferredLengthUnit == other.preferredLengthUnit &&

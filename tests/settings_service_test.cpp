@@ -556,7 +556,6 @@ int main() {
               "changing colorMode clears preset match");
     }
 
-
     // PR #32 review: presets / imported styles keep their PHYSICAL bond length when the
     // document's modelToMmScale differs from the one they were saved under.
     std::printf("--- Test PR32: preset/import bond length is physical across modelToMmScale ---\n");
@@ -624,6 +623,97 @@ int main() {
         CHECK(std::abs(svc.getDraftDrawingStyle().bondLengthInUnit("mm") - 5.08) < 1e-6 &&
               std::abs(svc.getDraftDrawingStyle().modelToMmScale - legacyScale) < 1e-12,
               "resetDraftToDefaults gives the default physical bond length under the doc scale");
+    }
+
+    // Test 19: Phase 1b importChemDrawStyleFromFile integration
+    std::printf("--- Test 19: importChemDrawStyleFromFile ---\n");
+    {
+        const QString jcePath = QStringLiteral(SKETCH_SOURCE_DIR "/Journal Templates/JCE_2018_ChemDraw.cdx");
+        service.initializeDraft(DrawingStyle::defaults(), PageSettings::defaults());
+        CHECK(service.importChemDrawStyleFromFile(QUrl::fromLocalFile(jcePath), true),
+              "importChemDrawStyleFromFile imports JCE_2018_ChemDraw.cdx");
+        const QVariantList presetsAfterJce = service.getPresets();
+        const QVariantMap jceMap = presetsAfterJce.last().toMap();
+        CHECK(jceMap.value("provenance").toString().startsWith(QLatin1String("Imported ChemDraw style")),
+              "imported ChemDraw preset records provenance");
+        CHECK(std::abs(jceMap.value("captionFontSizePt").toDouble() - 11.4) < 0.05,
+              "imported JCE preset keeps 11.4 pt caption font size");
+        CHECK(service.deletePreset(presetsAfterJce.size() - 1), "cleanup imported JCE preset");
+
+        // Built-in collision disambiguation: "RSC" -> "RSC (ChemDraw)"
+        QTemporaryDir tmp;
+        const QString rscXml = tmp.filePath("RSC.cdxml");
+        QFile xf(rscXml);
+        if (xf.open(QIODevice::WriteOnly)) {
+            xf.write("<CDXML Name=\"RSC\" BondLength=\"12.15\" BondSpacing=\"20\" LineWidth=\"0.40\"/>");
+            xf.close();
+        }
+        CHECK(service.importChemDrawStyleFromFile(QUrl::fromLocalFile(rscXml), true),
+              "importChemDrawStyleFromFile disambiguates built-in collision RSC -> RSC (ChemDraw)");
+        CHECK(service.hasPreset("RSC (ChemDraw)"), "RSC (ChemDraw) preset created");
+
+        // Custom collision emits overwrite prompt instead of overwriting
+        QSignalSpy owSpy(&service, &SettingsService::presetOverwritePrompt);
+        CHECK(!service.importChemDrawStyleFromFile(QUrl::fromLocalFile(rscXml), true) && owSpy.count() == 1,
+              "re-importing colliding ChemDraw custom preset prompts for overwrite");
+        CHECK(service.deletePreset(service.getPresets().size() - 1), "cleanup RSC (ChemDraw) preset");
+
+        // Invalid file emits presetError
+        const QString badCdx = tmp.filePath("invalid.cdx");
+        QFile bf(badCdx);
+        if (bf.open(QIODevice::WriteOnly)) { bf.write("not chemdraw"); bf.close(); }
+        QSignalSpy errSpy(&service, &SettingsService::presetError);
+        CHECK(!service.importChemDrawStyleFromFile(QUrl::fromLocalFile(badCdx), true) && errSpy.count() == 1,
+              "invalid ChemDraw file emits presetError");
+
+        // Scale preservation: importing BondLength=14.40 pt into a 2x scale doc keeps physical length 14.40 pt
+        DrawingStyle doubleScale = DrawingStyle::defaults();
+        doubleScale.modelToMmScale = 2.0 * (5.08 / 1.5);
+        service.initializeDraft(doubleScale, PageSettings::defaults());
+        const QString scaleXml = tmp.filePath("ScaleCheck.cdxml");
+        QFile sf(scaleXml);
+        if (sf.open(QIODevice::WriteOnly)) {
+            sf.write("<CDXML Name=\"ScaleCheck\" BondLength=\"14.40\" LineWidth=\"0.60\"/>");
+            sf.close();
+        }
+        CHECK(service.importChemDrawStyleFromFile(QUrl::fromLocalFile(scaleXml), true),
+              "importChemDrawStyleFromFile imports ScaleCheck into 2x scale doc");
+        CHECK(std::abs(service.draftBondLengthInUnit("pt") - 14.40) < 0.05 &&
+              std::abs(service.draftBondLength() - 0.75) < 0.01 &&
+              std::abs(service.getDraftDrawingStyleJson()["modelToMmScale"].toDouble() - doubleScale.modelToMmScale) < 1e-6,
+              "imported bondLength adapts to 2x document scale while preserving 14.40 pt");
+        service.initializeDraft(DrawingStyle::defaults(), PageSettings::defaults());
+        CHECK(service.loadPresetByName("ScaleCheck") &&
+              std::abs(service.draftBondLengthInUnit("pt") - 14.40) < 0.05 &&
+              std::abs(service.draftBondLength() - 1.5) < 0.01,
+              "loadPresetByName adapts ScaleCheck back to 1x scale while preserving 14.40 pt");
+        CHECK(service.deletePreset(service.getPresets().size() - 1), "cleanup ScaleCheck preset");
+
+        // Stale provenance isolation: declined ChemDraw overwrite followed by JSON overwrite prompt
+        service.initializeDraft(DrawingStyle::defaults(), PageSettings::defaults());
+        CHECK(service.savePreset("ProvLeak", true), "create ProvLeak custom preset");
+        const QString leakCdx = tmp.filePath("ProvLeak.cdxml");
+        QFile lf(leakCdx);
+        if (lf.open(QIODevice::WriteOnly)) {
+            lf.write("<CDXML Name=\"ProvLeak\" BondLength=\"15.00\" LineWidth=\"0.60\"/>");
+            lf.close();
+        }
+        QSignalSpy leakSpy(&service, &SettingsService::presetOverwritePrompt);
+        CHECK(!service.importChemDrawStyleFromFile(QUrl::fromLocalFile(leakCdx), true) && leakSpy.count() == 1,
+              "ChemDraw import prompts overwrite on ProvLeak");
+        // Decline implicitly and export/import a native .qtsstyle.json with the same name
+        const QString leakJson = tmp.filePath("ProvLeak.qtsstyle.json");
+        service.initializeDraft(DrawingStyle::defaults(), PageSettings::defaults());
+        service.setDraftBondLength(1.9);
+        CHECK(service.exportStyleToFile(QUrl::fromLocalFile(leakJson), QString()), "export ProvLeak.qtsstyle.json");
+        CHECK(!service.importStyleFromFile(QUrl::fromLocalFile(leakJson), true) && leakSpy.count() == 2,
+              "JSON import prompts overwrite on ProvLeak");
+        CHECK(service.savePreset("ProvLeak", true), "confirm JSON overwrite on ProvLeak");
+        const QVariantMap leakMap = service.getPresets().last().toMap();
+        CHECK(leakMap.value("name").toString() == QLatin1String("ProvLeak") &&
+              leakMap.value("provenance").toString() == QLatin1String("Custom user preset"),
+              "JSON overwrite does not inherit stale ChemDraw provenance");
+        CHECK(service.deletePreset(service.getPresets().size() - 1), "cleanup ProvLeak preset");
     }
 
     std::printf("\nSummary: %d passed, %d failed.\n", g_pass, g_fail);

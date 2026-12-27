@@ -109,9 +109,10 @@ public:
     Q_INVOKABLE QJsonObject presetPageSettingsJson(const QString& name) const;
     Q_INVOKABLE QStringList getAvailableFonts() const;
 
-    // Native style export/import (.qtsstyle.json)
+    // Native style export/import (.qtsstyle.json) & ChemDraw style import (.cdxml/.cds/.cdx)
     Q_INVOKABLE bool exportStyleToFile(const QUrl& fileUrl, const QString& presetName = QString());
     Q_INVOKABLE bool importStyleFromFile(const QUrl& fileUrl, bool saveAsCustomPreset = true);
+    Q_INVOKABLE bool importChemDrawStyleFromFile(const QUrl& fileUrl, bool saveAsCustomPreset = true);
 
     Q_INVOKABLE void applyToDocument(int docId);
     Q_INVOKABLE void cancel();
@@ -138,6 +139,7 @@ private:
     QString getPresetsPath() const;
     void ensureBuiltInPresets();
     int findPresetIndex(const QString& name) const;
+    bool savePresetWithProvenance(const QString& name, const QString& provenance, bool allowOverwrite);
     StylePreset resolvePresetByName(const QString& name) const;
 
     static SettingsService* s_instance;
@@ -149,6 +151,8 @@ private:
 
     QList<StylePreset> m_presets;
     QString m_defaultPresetName = QStringLiteral("ACD/ChemSketch");
+    QString m_pendingImportName;
+    QString m_pendingImportProvenance;
     bool m_presetsLoaded = false;
     bool m_presetsDirty = false;
 };

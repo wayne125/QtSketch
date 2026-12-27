@@ -1,5 +1,6 @@
 // src/app/molecule/SettingsServicePresets.cpp
 #include "SettingsService.h"
+#include "ChemDrawStyleImporter.h"
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -352,6 +353,37 @@ bool SettingsService::importStyleFromFile(const QUrl& fileUrl, bool saveAsCustom
             name = QStringLiteral("%1 %2").arg(baseName).arg(suffix++);
         }
         return savePreset(name, false);
+    }
+    return true;
+}
+
+bool SettingsService::importChemDrawStyleFromFile(const QUrl& fileUrl, bool saveAsCustomPreset) {
+    const QString path = fileUrl.isLocalFile() ? fileUrl.toLocalFile() : fileUrl.toString();
+    const ChemDrawStyleImporter::ImportResult imported =
+        ChemDrawStyleImporter::importFromFile(path, DrawingStyle::defaults());
+    if (!imported.ok) {
+        emit presetError(imported.errorMessage);
+        return false;
+    }
+
+    DrawingStyle ds = imported.drawingStyle;
+    ds.adaptToModelToMmScale(m_originalDrawingStyle.modelToMmScale);
+    m_draftDrawingStyle = ds;
+    emit draftChanged();
+
+    if (saveAsCustomPreset) {
+        QString name = imported.name.trimmed();
+        if (name.isEmpty()) name = QStringLiteral("Imported ChemDraw Style");
+        const int firstIdx = findPresetIndex(name);
+        if (firstIdx >= 0 && m_presets[firstIdx].isBuiltIn) {
+            const QString baseName = name + QStringLiteral(" (ChemDraw)");
+            name = baseName;
+            int suffix = 2;
+            while (findPresetIndex(name) >= 0 && m_presets[findPresetIndex(name)].isBuiltIn) {
+                name = QStringLiteral("%1 %2").arg(baseName).arg(suffix++);
+            }
+        }
+        return savePresetWithProvenance(name, imported.provenance, false);
     }
     return true;
 }

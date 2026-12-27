@@ -267,6 +267,20 @@ bool SettingsService::loadPresetByName(const QString& name) {
 }
 
 bool SettingsService::savePreset(const QString& name, bool allowOverwrite) {
+    QString provenance;
+    const QString trimmed = name.trimmed();
+    if (allowOverwrite && !m_pendingImportName.isEmpty() &&
+        m_pendingImportName.compare(trimmed, Qt::CaseInsensitive) == 0) {
+        provenance = m_pendingImportProvenance;
+        m_pendingImportName.clear();
+        m_pendingImportProvenance.clear();
+    }
+    return savePresetWithProvenance(trimmed, provenance, allowOverwrite);
+}
+
+bool SettingsService::savePresetWithProvenance(const QString& name,
+                                               const QString& provenance,
+                                               bool allowOverwrite) {
     const QString trimmed = name.trimmed();
     if (trimmed.isEmpty()) return false;
 
@@ -277,11 +291,14 @@ bool SettingsService::savePreset(const QString& name, bool allowOverwrite) {
             return false;
         }
         if (!allowOverwrite) {
+            m_pendingImportName = provenance.isEmpty() ? QString() : m_presets[existingIdx].name;
+            m_pendingImportProvenance = provenance;
             emit presetOverwritePrompt(m_presets[existingIdx].name);
             return false;
         }
         m_presets[existingIdx].drawingStyle = m_draftDrawingStyle;
         m_presets[existingIdx].pageSettings = m_draftPageSettings;
+        if (!provenance.isEmpty()) m_presets[existingIdx].provenance = provenance;
         m_presetsDirty = !savePresetsToStorage();
         if (m_presetsDirty) emit presetError(QStringLiteral("Could not save preset '%1' to disk").arg(trimmed));
         emit presetsChanged();
@@ -290,7 +307,7 @@ bool SettingsService::savePreset(const QString& name, bool allowOverwrite) {
 
     StylePreset preset;
     preset.name = trimmed;
-    preset.provenance = QStringLiteral("Custom user preset");
+    preset.provenance = provenance.isEmpty() ? QStringLiteral("Custom user preset") : provenance;
     preset.isBuiltIn = false;
     preset.drawingStyle = m_draftDrawingStyle;
     preset.pageSettings = m_draftPageSettings;
