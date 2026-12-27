@@ -20,6 +20,8 @@
 #include "app/PlacementEngines.h"
 #include "app/BondAngleSuggester.h"
 #include "app/ms/MSFacade.h"
+#include "app/molecule/BiopolymerWorkspace.h"
+#include "app/molecule/BiopolymerTabHost.h"
 #include "app/IndigoService.h"
 #define _USE_MATH_DEFINES
 #include <cmath>
@@ -33,6 +35,10 @@ V8Process::V8Process(QObject *parent, TemplateLibrary* templateLibrary)
     : QObject(parent), m_templateLibrary(templateLibrary) {
     m_docState = std::make_unique<DocumentState>();
     m_ms = new MSFacade(this);
+    m_bio = new BiopolymerWorkspace(*m_docState, this);
+    m_bio->setHostSyncCallback([this](const QString& tag) {
+        applyLocalState(tag);
+    });
 }
 
 V8Process::~V8Process() = default;
@@ -57,6 +63,10 @@ MSFacade* V8Process::ms() const {
     return m_ms;
 }
 
+BiopolymerWorkspace* V8Process::bio() const {
+    return m_bio;
+}
+
 void V8Process::applyLocalState(const QString &resultTag) {
     RenderPrimitives prims = RenderPrimitiveBuilder::build(
         m_docState->molecule(),
@@ -64,6 +74,7 @@ void V8Process::applyLocalState(const QString &resultTag) {
         m_docState->drawingStyle().bondLength);
     m_primitives = renderPrimitivesToVariant(prims);
     m_selection = selectionStateToVariant(m_docState->selection());
+    if (m_bio) m_bio->onDocumentChanged();
     emit primitivesChanged();
     emit selectionChanged();
     // resultTag lets a caller mark this update as not a structural edit (e.g.
@@ -120,37 +131,6 @@ QString V8Process::buildSdfBatchListJson() const {
 void V8Process::takeBatch(QObject* indigoService) {
     if (auto* service = qobject_cast<IndigoService*>(indigoService)) m_sdfBatch.setRecords(service->takeParsedBatch());
     emit structureReady(QStringLiteral("sdf_batch_list"), buildSdfBatchListJson());
-}
-
-// Mirrors 70-biopolymer.js's bioGetSequenceViewSnapshot(): the JS worker calls this
-// after every bio mutation to push {monomers,bonds,seqType} back to
-// BiopolymerSequenceView.qml's openSnapshot(). The C++ port's bio command handlers below
-// were missing this emit entirely, leaving "Preview as Sequence View" a silent no-op.
-static QString buildBioSequenceViewJson(const DocumentState& docState) {
-    QJsonArray monomersArr;
-    for (const BioMonomer& m : docState.bioMonomers()) {
-        QJsonObject o;
-        o["id"] = m.id;
-        o["label"] = m.label;
-        o["alias"] = m.alias;
-        o["x"] = m.x;
-        o["y"] = m.y;
-        o["monomerClass"] = m.monomerClass;
-        o["ambiguous"] = m.ambiguous;
-        monomersArr.append(o);
-    }
-    QJsonArray bondsArr;
-    for (const BioBond& b : docState.bioBonds()) {
-        QJsonObject o;
-        o["fromId"] = b.fromId;
-        o["toId"] = b.toId;
-        bondsArr.append(o);
-    }
-    QJsonObject root;
-    root["monomers"] = monomersArr;
-    root["bonds"] = bondsArr;
-    root["seqType"] = docState.bioSeqType();
-    return QString::fromUtf8(QJsonDocument(root).toJson(QJsonDocument::Compact));
 }
 
 void V8Process::sendCommand(const QString& cmd, const QVariantList& args) {
@@ -324,18 +304,6 @@ void V8Process::sendCommand(const QString& cmd, const QVariantList& args) {
             m_docState->insertStructureAt(args[0].toString(), args[1].toDouble(), args[2].toDouble());
         } else if (cmd == "setMoleculeName" && !args.isEmpty()) {
             m_docState->setMoleculeName(args[0].toString());
-        } else if (cmd == "bioBuildSequenceView" && args.size() >= 2) {
-            m_docState->buildBioSequenceView(args[0].toString(), args[1].toString());
-            emit structureReady(QStringLiteral("biopolymer_seq_view"), buildBioSequenceViewJson(*m_docState));
-            return;
-        } else if (cmd == "bioAddMonomer" && args.size() >= 2) {
-            m_docState->addBioMonomer(args[0].toString(), args[1].toString());
-            emit structureReady(QStringLiteral("biopolymer_seq_view"), buildBioSequenceViewJson(*m_docState));
-            return;
-        } else if (cmd == "bioDeleteMonomer" && !args.isEmpty()) {
-            m_docState->deleteBioMonomer(args[0].toInt());
-            emit structureReady(QStringLiteral("biopolymer_seq_view"), buildBioSequenceViewJson(*m_docState));
-            return;
         } else if (cmd == "selectRing") {
             m_docState->selectRing(
                 (!args.isEmpty() && args[0].isValid()) ? args[0].toInt() : -1,
@@ -1587,28 +1555,51 @@ void V8Process::requestProjectSerialization(const QString& reqId) {
 }
 
 bool V8Process::loadProject(const QUrl& fileUrl) {
+    return loadProjectWithDiagnostics(fileUrl).value(QStringLiteral("ok")).toBool();
+}
+
+QVariantMap V8Process::loadProjectWithDiagnostics(const QUrl& fileUrl) {
     const QString filePath = fileUrl.isLocalFile() ? fileUrl.toLocalFile() : fileUrl.toString();
     DrawingStyle style = m_docState->drawingStyle();
     PageSettings page = m_docState->pageSettings();
-    QString error = ProjectFile::loadProjectWithBiopolymer(
+    const ProjectFile::LoadDiagnostics diag = ProjectFile::loadProjectWithDiagnostics(
         filePath,
         m_docState->molecule(),
         style,
         page,
         m_docState->biopolymerState());
-    if (!error.isEmpty()) {
-        emit errorOccurred(QStringLiteral("Failed to load project: ") + error);
-        return false;
+    QVariantMap out;
+    out["ok"] = diag.ok;
+    out["error"] = diag.errorMessage;
+    out["chemistryRecoverable"] = diag.chemistryRecoverable;
+    out["filePath"] = filePath;
+    if (!diag.ok) {
+        if (!diag.chemistryRecoverable) {
+            emit errorOccurred(QStringLiteral("Failed to load project: ") + diag.errorMessage);
+        }
+        return out;
     }
     cancelPendingJobs();
     m_docState->setDrawingStyleDirect(style);
     m_docState->setPageSettingsDirect(page);
+    m_docState->syncAndClampBiopolymerHighWater();
     m_docState->clearSelection();
     m_docState->clearHistory();
-    m_docState->markContentReplaced();   // the molecule was replaced: bump chemistryRevision too
+    m_docState->markContentReplaced();
     m_docState->markClean();
     applyLocalState();
-    return true;
+    return out;
+}
+
+int V8Process::recoverChemistryToNewTab(const QUrl& fileUrl) {
+    if (!m_bio || !m_bio->tabHost()) return -1;
+    const QString filePath = fileUrl.isLocalFile() ? fileUrl.toLocalFile() : fileUrl.toString();
+    QString err;
+    const int tabId = ProjectFile::recoverChemistryIntoFreshTab(*m_bio->tabHost(), filePath, &err);
+    if (tabId < 0 && !err.isEmpty()) {
+        emit errorOccurred(QStringLiteral("Chemistry recovery failed: ") + err);
+    }
+    return tabId;
 }
 
 void V8Process::copySdfBatchFrom(V8Process* other) {

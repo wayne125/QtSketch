@@ -44,7 +44,10 @@ public:
     
     // Check if the command is valid (can be executed)
     virtual bool isValid() const = 0;
-    
+
+    // Quarantine flag for post-Release-1 (M6) metadata-only commands.
+    virtual bool isQuarantinedForRelease1() const { return false; }
+
     // Create a copy of this command (for wrapper use)
     virtual BiopolymerEditCommand* clone() const = 0;
 };

@@ -136,6 +136,8 @@ struct ParsedChain {
     int recordIndex = -1;       // Index in multi-record input
     QString recordId;            // Record identifier (FASTA defline)
     QString description;        // Description from header
+    bool has5PrimePhosphate = false;
+    bool has3PrimePhosphate = false;
     
     // Validation state
     bool isValid = true;
@@ -386,8 +388,19 @@ public:
     
     // Parse simple format (comma-separated chains)
     static ParseResult parseSimple(const QString& text, const ImportOptions& options);
-    
+
+    // Parse linear R1 HELM, IDT, and AxoLabs notations
+    static ParseResult parseHelm(const QString& text, const ImportOptions& options);
+    static ParseResult parseIdt(const QString& text, const ImportOptions& options);
+    static ParseResult parseAxoLabs(const QString& text, const ImportOptions& options);
+
+    quint64 draftRevision() const { return m_draftRevision; }
+
     // ========== Helper Methods ==========
+
+    // Type-aware validation backed by IndigoMonomerAdapter
+    static bool isValidMonomerForType(const QString& symbol, PolymerType type);
+    static bool isAmbiguousSymbolForType(const QString& symbol, PolymerType type);
     
     // Check if a symbol is a valid amino acid
     static bool isValidAminoAcid(const QString& symbol);
@@ -440,9 +453,11 @@ private:
     // Parsing state
     bool m_isParsed = false;
     bool m_parseSuccess = false;
+    quint64 m_draftRevision = 1;
     
     // Helper methods
     void clearParseState();
+    void recomputeParseEligibility();
     FormatDetection detectFormatInternal() const;
     
     // Parse FASTA internally
@@ -453,6 +468,11 @@ private:
     
     // Parse simple format internally
     ParseResult parseSimpleInternal(const QString& text);
+
+    // Parse HELM / IDT / AxoLabs internally (linear unmodified R1 subsets)
+    ParseResult parseHelmInternal(const QString& text);
+    ParseResult parseIdtInternal(const QString& text);
+    ParseResult parseAxoLabsInternal(const QString& text);
     
     // Validate a parsed chain
     QList<ImportIssue> validateChain(const ParsedChain& chain, int chainIndex) const;

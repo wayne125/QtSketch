@@ -20,6 +20,7 @@
 #include "BiopolymerEditCommandWrapper.h"
 #include "BiopolymerWorkspace.h"
 #include "IndigoMonomerAdapter.h"
+#include "ProjectFile.h"
 
 // RAII guard for m_inCommand: execute/undo/redo previously set the flag true, ran an
 // arbitrary EditCommand closure, then set it false -- if that closure ever threw (Indigo
@@ -169,11 +170,24 @@ void DocumentState::executeCommand(EditCommand cmd) {
     if (m_inCommand || !cmd.execute || !cmd.invert) return;
     // Record any active live move, rotate, or scale before the next edit mutates objects.
     commitPendingLiveTransform();
+    auto liveBaseline = std::exchange(m_pendingCommittedLiveDragBio, std::nullopt);
     // Remove any future redo states -- matches executeCommand's
     // `_history.splice(_historyPointer + 1)` exactly.
     if (m_historyPointer + 1 < static_cast<int>(m_history.size())) {
         m_history.resize(m_historyPointer + 1);
     }
+
+    const bool checkBio = hasBiopolymerData() && cmd.affectsChemistry && !cmd.biopolymerAuthoritative;
+    std::optional<LiveDragBioBaseline> localBaseline;
+    if (checkBio && !liveBaseline.has_value()) {
+        localBaseline.emplace(m_biopolymerState,
+                              captureBiopolymerChemSnapshot(),
+                              std::make_shared<MoleculeSnapshot>(m_molecule.snapshot()));
+    }
+    LiveDragBioBaseline* activeBaseline = liveBaseline.has_value()
+                                              ? &(*liveBaseline)
+                                              : (localBaseline.has_value() ? &(*localBaseline) : nullptr);
+
     // Rewind the id counters for the re-run so redo hands out the same ids
     // the later history steps refer to.
     {
@@ -195,6 +209,25 @@ void DocumentState::executeCommand(EditCommand cmd) {
         InCommandGuard guard(m_inCommand);
         cmd.execute();
     }
+    if (checkBio && activeBaseline) {
+        if (reconcileBiopolymerAfterChemicalEdit(activeBaseline->beforeBio,
+                                                 activeBaseline->beforeChem,
+                                                 activeBaseline->beforeMolSnap)) {
+            auto beforeBioSnap = std::make_shared<BiopolymerState>(activeBaseline->beforeBio);
+            auto afterBioSnap = std::make_shared<BiopolymerState>(m_biopolymerState);
+            std::function<void()> origExec = std::move(cmd.execute);
+            std::function<void()> origInv = std::move(cmd.invert);
+            cmd.execute = [this, origExec, afterBioSnap]() {
+                origExec();
+                setBiopolymerStateAuthoritative(*afterBioSnap);
+            };
+            cmd.invert = [this, origInv, beforeBioSnap]() {
+                origInv();
+                setBiopolymerStateAuthoritative(*beforeBioSnap);
+            };
+        }
+    }
+    syncAndClampBiopolymerHighWater();
     resetAllDragState();
     reconcileSelectionAfterCommand();
     const bool affectsChem = cmd.affectsChemistry;
@@ -225,6 +258,7 @@ void DocumentState::undo() {
         InCommandGuard guard(m_inCommand);
         m_history[m_historyPointer].invert();
     }
+    syncAndClampBiopolymerHighWater();
     --m_historyPointer;
     m_selection.clear();
     resetAllDragState();
@@ -249,6 +283,7 @@ void DocumentState::redo() {
         InCommandGuard guard(m_inCommand);
         m_history[m_historyPointer].execute();
     }
+    syncAndClampBiopolymerHighWater();
     m_selection.clear();
     resetAllDragState();
     m_dirty = true;
@@ -1122,31 +1157,473 @@ void DocumentState::loadBenzene() {
     ++m_chemistryRevision;
 }
 
-void DocumentState::buildBioSequenceView(const QString& sequenceText, const QString& seqType) {
-    m_bioView.buildSequenceView(sequenceText, seqType);
-}
-
-void DocumentState::addBioMonomer(const QString& symbol, const QString& seqType) {
-    m_bioView.addMonomer(symbol, seqType);
-}
-
-void DocumentState::deleteBioMonomer(int id) {
-    m_bioView.deleteMonomer(id);
-}
-
-QList<BioMonomer> DocumentState::bioMonomers() const { return m_bioView.monomers(); }
-QList<BioBond> DocumentState::bioBonds() const { return m_bioView.bonds(); }
-QString DocumentState::bioSeqType() const { return m_bioView.seqType(); }
-
 // ========== Biopolymer State (M0-M7) ==========
 
 BiopolymerState& DocumentState::biopolymerState() { return m_biopolymerState; }
 
 const BiopolymerState& DocumentState::biopolymerState() const { return m_biopolymerState; }
 
-BiopolymerSequenceView& DocumentState::bioView() { return m_bioView; }
+void DocumentState::syncAndClampBiopolymerHighWater() {
+    m_bioIdHighWater = BiopolymerIdCounters::maxOf(m_bioIdHighWater, m_biopolymerState.biopolymerIdCounters());
+    m_biopolymerState.clampIdCounters(m_bioIdHighWater);
+}
 
-const BiopolymerSequenceView& DocumentState::bioView() const { return m_bioView; }
+void DocumentState::setBiopolymerStateAuthoritative(const BiopolymerState& state) {
+    m_biopolymerState = state;
+    syncAndClampBiopolymerHighWater();
+}
+
+DocumentState::BiopolymerChemSnapshot DocumentState::captureBiopolymerChemSnapshot() const {
+    BiopolymerChemSnapshot snap;
+    if (!m_biopolymerState.hasBiopolymerData()) return snap;
+
+    // Build atom -> incident bonds index once in O(E).
+    QHash<AtomId, QList<BiopolymerIncidentBond>> adj;
+    for (BondId bid : m_molecule.bondIds()) {
+        AtomId a = -1, b = -1;
+        if (!m_molecule.bondEndpoints(bid, a, b)) continue;
+        const int order = m_molecule.bondOrder(bid);
+        adj[a].append({bid, b, order});
+        adj[b].append({bid, a, order});
+    }
+
+    QSet<int> touchedFragments;
+    const QList<int> allResIds = m_biopolymerState.allResidueIds();
+    for (int rid : allResIds) {
+        const BiopolymerResidue* res = m_biopolymerState.residue(rid);
+        if (!res) continue;
+        for (AtomId aid : res->ownedAtomIds) {
+            double x = 0.0, y = 0.0;
+            if (!m_molecule.atomPos(aid, x, y)) continue;
+            BiopolymerAtomChemRecord rec;
+            rec.symbol = m_molecule.atomSymbol(aid);
+            rec.charge = m_molecule.atomCharge(aid);
+            rec.isotope = m_molecule.atomIsotope(aid);
+            rec.radical = m_molecule.atomRadical(aid);
+            rec.explicitValence = m_molecule.atomExplicitValence(aid);
+            rec.stereoType = m_molecule.stereocenterType(aid);
+            rec.stereoGroup = m_molecule.stereocenterGroup(aid);
+            auto incidents = adj.value(aid);
+            std::sort(incidents.begin(), incidents.end(), [](const BiopolymerIncidentBond& l, const BiopolymerIncidentBond& r) {
+                if (l.bondId != r.bondId) return l.bondId < r.bondId;
+                return l.neighbor < r.neighbor;
+            });
+            rec.incidentBonds = incidents;
+            snap.atoms.insert(aid, rec);
+            if (rec.stereoType > 0) {
+                for (const BiopolymerIncidentBond& ib : incidents) {
+                    if (ib.order == 1) {
+                        snap.stereoBondDirections.insert(ib.bondId, m_molecule.bondStereoDirection(ib.bondId));
+                    }
+                }
+            }
+            const int frag = m_molecule.atomFragmentIndex(aid);
+            if (frag >= 0) touchedFragments.insert(frag);
+        }
+    }
+
+    for (AtomId aid : m_molecule.atomIds()) {
+        const int frag = m_molecule.atomFragmentIndex(aid);
+        if (touchedFragments.contains(frag)) {
+            double x = 0.0, y = 0.0;
+            if (m_molecule.atomPos(aid, x, y)) {
+                snap.positions.insert(aid, QPointF(x, y));
+                snap.fragmentByAtom.insert(aid, frag);
+            }
+            if (snap.atoms.contains(aid)) {
+                snap.fragmentAtoms.insert(aid, snap.atoms.value(aid));
+            } else {
+                BiopolymerAtomChemRecord rec;
+                rec.symbol = m_molecule.atomSymbol(aid);
+                rec.charge = m_molecule.atomCharge(aid);
+                rec.isotope = m_molecule.atomIsotope(aid);
+                rec.radical = m_molecule.atomRadical(aid);
+                rec.explicitValence = m_molecule.atomExplicitValence(aid);
+                rec.stereoType = m_molecule.stereocenterType(aid);
+                rec.stereoGroup = m_molecule.stereocenterGroup(aid);
+                auto incidents = adj.value(aid);
+                std::sort(incidents.begin(), incidents.end(), [](const BiopolymerIncidentBond& l, const BiopolymerIncidentBond& r) {
+                    if (l.bondId != r.bondId) return l.bondId < r.bondId;
+                    return l.neighbor < r.neighbor;
+                });
+                rec.incidentBonds = incidents;
+                snap.fragmentAtoms.insert(aid, rec);
+            }
+        }
+    }
+
+    for (const BiopolymerConnection& conn : m_biopolymerState.allConnections()) {
+        if (conn.bondId < 0) continue;
+        AtomId a = -1, b = -1;
+        if (!m_molecule.bondEndpoints(conn.bondId, a, b)) continue;
+        snap.bonds.insert(conn.bondId, {std::min(a, b), std::max(a, b), m_molecule.bondOrder(conn.bondId)});
+    }
+
+    return snap;
+}
+
+void DocumentState::captureLiveDragBioBaselineIfNeeded() {
+    if (!hasBiopolymerData()) {
+        m_bioBeforeLiveDrag.reset();
+        return;
+    }
+    m_bioBeforeLiveDrag.emplace(m_biopolymerState,
+                                captureBiopolymerChemSnapshot(),
+                                std::make_shared<MoleculeSnapshot>(m_molecule.snapshot()));
+}
+
+bool DocumentState::reconcileBiopolymerAfterChemicalEdit(
+    const BiopolymerState& beforeBio,
+    const BiopolymerChemSnapshot& beforeChem,
+    const std::shared_ptr<MoleculeSnapshot>& beforeMolSnap) {
+    Q_UNUSED(beforeBio);
+    if (!m_biopolymerState.hasBiopolymerData()) return false;
+
+    const BiopolymerChemSnapshot afterChem = captureBiopolymerChemSnapshot();
+    bool changed = false;
+
+    // 1. Per-residue atom existence, chemical properties, and sorted incident-bond checks.
+    const QList<int> allResIds = m_biopolymerState.allResidueIds();
+    for (int rid : allResIds) {
+        const BiopolymerResidue* res = m_biopolymerState.residue(rid);
+        if (!res) continue;
+        const QList<AtomId> ownedCopy = res->ownedAtomIds;
+        const int ownerChainId = res->chainId;
+        QList<AtomId> deletedOwned;
+        bool residueChanged = false;
+        QString reason;
+        for (AtomId aid : ownedCopy) {
+            if (!afterChem.atoms.contains(aid)) {
+                deletedOwned.append(aid);
+                residueChanged = true;
+                reason = QStringLiteral("Mapped atom deleted");
+            } else if (!beforeChem.atoms.contains(aid) ||
+                       beforeChem.atoms.value(aid) != afterChem.atoms.value(aid)) {
+                residueChanged = true;
+                if (reason.isEmpty()) reason = QStringLiteral("Chemical structure of residue modified");
+            }
+        }
+        if (!deletedOwned.isEmpty()) {
+            m_biopolymerState.removeResidueAtoms(rid, deletedOwned);
+            changed = true;
+            if (m_biopolymerState.atomsOwnedByResidue(rid).isEmpty()) {
+                if (m_biopolymerState.invalidateChain(ownerChainId, QStringLiteral("Residue lost all mapped atoms"))) {
+                    changed = true;
+                }
+            }
+        }
+        if (residueChanged) {
+            if (m_biopolymerState.invalidateResidue(rid, reason)) changed = true;
+        }
+    }
+
+    // 2. Backbone connection bond integrity checks.
+    const QList<BiopolymerConnection> connsCopy = m_biopolymerState.allConnections();
+    for (const BiopolymerConnection& conn : connsCopy) {
+        if (conn.bondId < 0) continue;
+        const auto* fromRes = m_biopolymerState.residue(conn.fromResidueId);
+        const auto* toRes = m_biopolymerState.residue(conn.toResidueId);
+        bool ok = false;
+        bool bondGoneOrDetached = false;
+        if (!afterChem.bonds.contains(conn.bondId)) {
+            bondGoneOrDetached = true;
+        } else {
+            const BiopolymerBondChemRecord& afterBond = afterChem.bonds.value(conn.bondId);
+            const bool sameAsBefore = beforeChem.bonds.contains(conn.bondId) &&
+                                      beforeChem.bonds.value(conn.bondId) == afterBond;
+            const bool endsMatch = fromRes && toRes &&
+                                   ((fromRes->ownedAtomIds.contains(afterBond.a) && toRes->ownedAtomIds.contains(afterBond.b)) ||
+                                    (fromRes->ownedAtomIds.contains(afterBond.b) && toRes->ownedAtomIds.contains(afterBond.a)));
+            if (!endsMatch) bondGoneOrDetached = true;
+            ok = sameAsBefore && endsMatch && afterBond.order == 1;
+        }
+        if (!ok) {
+            const QString reason = QStringLiteral("Backbone connection broken or modified");
+            if (m_biopolymerState.invalidateResidue(conn.fromResidueId, reason)) changed = true;
+            if (m_biopolymerState.invalidateResidue(conn.toResidueId, reason)) changed = true;
+            if (fromRes && m_biopolymerState.invalidateChain(fromRes->chainId, reason)) changed = true;
+            if (toRes && m_biopolymerState.invalidateChain(toRes->chainId, reason)) changed = true;
+            if (bondGoneOrDetached) {
+                if (m_biopolymerState.removeResidueConnection(conn.fromResidueId, conn.toResidueId)) changed = true;
+            }
+        }
+    }
+
+    // 3. Stereocenter CIP check with rigid orientation-preserving similarity fast-path.
+    QSet<int> stereoFragments;
+    QList<int> validStereoResidues;
+    for (int rid : allResIds) {
+        const BiopolymerResidue* res = m_biopolymerState.residue(rid);
+        if (!res || !res->isValid) continue;
+        bool hasStereo = false;
+        for (AtomId aid : res->ownedAtomIds) {
+            if (beforeChem.atoms.value(aid).stereoType > 0 || afterChem.atoms.value(aid).stereoType > 0) {
+                hasStereo = true;
+                if (beforeChem.fragmentByAtom.contains(aid)) {
+                    stereoFragments.insert(beforeChem.fragmentByAtom.value(aid));
+                }
+            }
+        }
+        if (hasStereo) validStereoResidues.append(rid);
+    }
+
+    if (!validStereoResidues.isEmpty()) {
+        bool rigidOk = (beforeChem.stereoBondDirections == afterChem.stereoBondDirections);
+        if (rigidOk) {
+            // Confirm fragment chemistry and membership are unchanged before skipping CIP check.
+            for (auto it = beforeChem.fragmentByAtom.constBegin(); it != beforeChem.fragmentByAtom.constEnd(); ++it) {
+                if (!stereoFragments.contains(it.value())) continue;
+                const AtomId aid = it.key();
+                if (!afterChem.fragmentAtoms.contains(aid) ||
+                    !(beforeChem.fragmentAtoms.value(aid) == afterChem.fragmentAtoms.value(aid))) {
+                    rigidOk = false;
+                    break;
+                }
+            }
+        }
+        if (rigidOk) {
+            // Also reject any newly added atom belonging to a stereo fragment.
+            for (auto it = afterChem.fragmentByAtom.constBegin(); it != afterChem.fragmentByAtom.constEnd(); ++it) {
+                if (stereoFragments.contains(it.value()) && !beforeChem.fragmentByAtom.contains(it.key())) {
+                    rigidOk = false;
+                    break;
+                }
+            }
+        }
+        if (rigidOk) {
+            // Group atoms in each stereo fragment and test for orientation-preserving 2D similarity.
+            QHash<int, QList<AtomId>> fragAtoms;
+            for (auto it = beforeChem.fragmentByAtom.constBegin(); it != beforeChem.fragmentByAtom.constEnd(); ++it) {
+                if (stereoFragments.contains(it.value())) fragAtoms[it.value()].append(it.key());
+            }
+            for (auto fit = fragAtoms.constBegin(); fit != fragAtoms.constEnd() && rigidOk; ++fit) {
+                const QList<AtomId>& ids = fit.value();
+                if (ids.size() <= 1) continue;
+                QPointF c0(0.0, 0.0), c1(0.0, 0.0);
+                for (AtomId aid : ids) {
+                    if (!afterChem.positions.contains(aid)) { rigidOk = false; break; }
+                    c0 += beforeChem.positions.value(aid);
+                    c1 += afterChem.positions.value(aid);
+                }
+                if (!rigidOk) break;
+                const double invN = 1.0 / static_cast<double>(ids.size());
+                c0 *= invN;
+                c1 *= invN;
+                double denom = 0.0, sumDot = 0.0, sumCross = 0.0;
+                for (AtomId aid : ids) {
+                    const QPointF p = beforeChem.positions.value(aid) - c0;
+                    const QPointF q = afterChem.positions.value(aid) - c1;
+                    denom += p.x() * p.x() + p.y() * p.y();
+                    sumDot += p.x() * q.x() + p.y() * q.y();
+                    sumCross += p.x() * q.y() - p.y() * q.x();
+                }
+                if (denom <= 1e-12) {
+                    for (AtomId aid : ids) {
+                        const QPointF q = afterChem.positions.value(aid) - c1;
+                        if (std::hypot(q.x(), q.y()) > 1e-3) { rigidOk = false; break; }
+                    }
+                    continue;
+                }
+                const double a = sumDot / denom;
+                const double b = sumCross / denom;
+                const double scale = std::hypot(a, b);
+                if (scale <= 1e-4) { rigidOk = false; break; }
+                const double tol = 1e-3 * std::max(1.0, scale);
+                for (AtomId aid : ids) {
+                    const QPointF p = beforeChem.positions.value(aid) - c0;
+                    const QPointF q = afterChem.positions.value(aid) - c1;
+                    const double rx = a * p.x() - b * p.y();
+                    const double ry = b * p.x() + a * p.y();
+                    if (std::hypot(q.x() - rx, q.y() - ry) > tol) {
+                        rigidOk = false;
+                        break;
+                    }
+                }
+            }
+        }
+
+        if (!rigidOk && beforeMolSnap && beforeMolSnap->isValid()) {
+            const QHash<AtomId, int> afterCips = m_molecule.allAtomCipDescriptors();
+            const MoleculeSnapshot afterSnap = m_molecule.snapshot();
+            const EditableMolecule::IdCounters afterCounters = m_molecule.idCounters();
+            QHash<AtomId, int> beforeCips;
+            if (m_molecule.restore(*beforeMolSnap)) {
+                beforeCips = m_molecule.allAtomCipDescriptors();
+                m_molecule.restore(afterSnap);
+                m_molecule.setIdCounters(afterCounters);
+            }
+            for (int rid : validStereoResidues) {
+                const BiopolymerResidue* res = m_biopolymerState.residue(rid);
+                if (!res) continue;
+                for (AtomId aid : res->ownedAtomIds) {
+                    if (beforeCips.value(aid, 0) != afterCips.value(aid, 0)) {
+                        if (m_biopolymerState.invalidateResidue(rid, QStringLiteral("Stereochemistry altered"))) {
+                            changed = true;
+                        }
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    return changed;
+}
+
+bool DocumentState::importBiopolymerReplace(const BiopolymerImportSession& session, QString* outError) {
+    if (!session.canCommit()) {
+        if (outError) {
+            const auto blocking = session.blockingIssues();
+            *outError = blocking.isEmpty()
+                            ? QStringLiteral("Import draft has blocking validation errors")
+                            : blocking.first().toString();
+        }
+        return false;
+    }
+
+    commitPendingLiveTransform();
+    auto beforeMol = std::make_shared<MoleculeSnapshot>(m_molecule.snapshot());
+    auto beforeBio = std::make_shared<BiopolymerState>(m_biopolymerState);
+    const QList<AnnotationLink> beforeLinks = m_annotationLinks;
+    const EditableMolecule::IdCounters savedMolCounters = m_molecule.idCounters();
+    const BiopolymerIdCounters idFloor = BiopolymerIdCounters::maxOf(m_bioIdHighWater, m_biopolymerState.biopolymerIdCounters());
+
+    m_molecule.loadFrom(QString(), false, false);
+    m_molecule.setIdCounters(savedMolCounters);
+    BiopolymerState candidateBio;
+    candidateBio.clampIdCounters(idFloor);
+
+    if (!session.commitToState(candidateBio, m_molecule)) {
+        m_molecule.restore(*beforeMol);
+        if (outError) *outError = QStringLiteral("Failed to commit biopolymer import");
+        return false;
+    }
+
+    auto afterMol = std::make_shared<MoleculeSnapshot>(m_molecule.snapshot());
+    auto afterBio = std::make_shared<BiopolymerState>(candidateBio);
+    if (!m_molecule.restore(*beforeMol)) {
+        m_molecule.setIdCounters(savedMolCounters);
+        if (outError) *outError = QStringLiteral("Failed to restore pre-import molecule snapshot");
+        return false;
+    }
+
+    auto restoreOk = std::make_shared<bool>(false);
+    EditCommand cmd;
+    cmd.affectsChemistry = true;
+    cmd.biopolymerAuthoritative = true;
+    cmd.execute = [this, afterMol, afterBio, beforeMol, beforeBio, restoreOk]() {
+        *restoreOk = m_molecule.restore(*afterMol);
+        if (!*restoreOk) {
+            m_molecule.restore(*beforeMol);
+            setBiopolymerStateAuthoritative(*beforeBio);
+            return;
+        }
+        setBiopolymerStateAuthoritative(*afterBio);
+        m_annotationLinks.clear();
+        m_selection.clear();
+    };
+    cmd.invert = [this, beforeMol, beforeBio, beforeLinks]() {
+        m_molecule.restore(*beforeMol);
+        setBiopolymerStateAuthoritative(*beforeBio);
+        m_annotationLinks = beforeLinks;
+        m_selection.clear();
+    };
+    executeCommand(std::move(cmd));
+    if (!*restoreOk) {
+        if (!m_history.empty()) {
+            m_history.pop_back();
+            m_historyPointer = static_cast<int>(m_history.size()) - 1;
+        }
+        if (outError) *outError = QStringLiteral("Failed to apply imported molecule snapshot");
+        return false;
+    }
+    return true;
+}
+
+bool DocumentState::applyBiopolymerPayloadReplace(const QJsonObject& payload, QString* outError) {
+    commitPendingLiveTransform();
+    auto beforeMol = std::make_shared<MoleculeSnapshot>(m_molecule.snapshot());
+    auto beforeBio = std::make_shared<BiopolymerState>(m_biopolymerState);
+    const QList<AnnotationLink> beforeLinks = m_annotationLinks;
+    const EditableMolecule::IdCounters savedMolCounters = m_molecule.idCounters();
+    const BiopolymerIdCounters idFloor =
+        BiopolymerIdCounters::maxOf(m_bioIdHighWater, m_biopolymerState.biopolymerIdCounters());
+
+    m_molecule.loadFrom(QString(), false, false);
+    m_molecule.setIdCounters(savedMolCounters);
+    DrawingStyle style = m_drawingStyle;
+    PageSettings page = m_pageSettings;
+    BiopolymerState candidateBio;
+    if (!ProjectFile::fromJsonWithBiopolymer(payload, m_molecule, style, page, candidateBio)) {
+        m_molecule.restore(*beforeMol);
+        m_molecule.setIdCounters(savedMolCounters);
+        if (outError) *outError = QStringLiteral("Failed to deserialize expanded biopolymer");
+        return false;
+    }
+    candidateBio.clampIdCounters(idFloor);
+
+    auto afterMol = std::make_shared<MoleculeSnapshot>(m_molecule.snapshot());
+    auto afterBio = std::make_shared<BiopolymerState>(candidateBio);
+    if (!m_molecule.restore(*beforeMol)) {
+        m_molecule.setIdCounters(savedMolCounters);
+        if (outError) *outError = QStringLiteral("Failed to restore pre-import molecule snapshot");
+        return false;
+    }
+
+    auto restoreOk = std::make_shared<bool>(false);
+    EditCommand cmd;
+    cmd.affectsChemistry = true;
+    cmd.biopolymerAuthoritative = true;
+    cmd.execute = [this, afterMol, afterBio, beforeMol, beforeBio, restoreOk]() {
+        *restoreOk = m_molecule.restore(*afterMol);
+        if (!*restoreOk) {
+            m_molecule.restore(*beforeMol);
+            setBiopolymerStateAuthoritative(*beforeBio);
+            return;
+        }
+        setBiopolymerStateAuthoritative(*afterBio);
+        m_annotationLinks.clear();
+        m_selection.clear();
+    };
+    cmd.invert = [this, beforeMol, beforeBio, beforeLinks]() {
+        m_molecule.restore(*beforeMol);
+        setBiopolymerStateAuthoritative(*beforeBio);
+        m_annotationLinks = beforeLinks;
+        m_selection.clear();
+    };
+    executeCommand(std::move(cmd));
+    if (!*restoreOk) {
+        if (!m_history.empty()) {
+            m_history.pop_back();
+            m_historyPointer = static_cast<int>(m_history.size()) - 1;
+        }
+        if (outError) *outError = QStringLiteral("Failed to apply imported molecule snapshot");
+        return false;
+    }
+    return true;
+}
+
+bool DocumentState::importBiopolymerReplace(const QString& text,
+                                            const QString& format,
+                                            const ImportOptions& options,
+                                            QString* outError) {
+    BiopolymerImportSession session;
+    session.setOptions(options);
+    session.setSourceText(text);
+    if (!format.trimmed().isEmpty()) {
+        const ImportFormat fmt = ImportFormatRegistry::formatByName(format);
+        if (fmt != ImportFormat::Unknown) session.setFormat(fmt);
+    }
+    const ParseResult pr = session.parse();
+    if (!pr.success || !session.canCommit()) {
+        if (outError) {
+            const auto blocking = session.blockingIssues();
+            *outError = !blocking.isEmpty() ? blocking.first().toString() : pr.errorMessage;
+        }
+        return false;
+    }
+    return importBiopolymerReplace(session, outError);
+}
 
 BiopolymerWorkspace* DocumentState::bioWorkspace() {
     return m_bioWorkspace;
@@ -1758,13 +2235,9 @@ bool DocumentState::assignStereoGroup(const QString& groupKind, int groupNumber)
         }
     }
     auto after = std::make_shared<MoleculeSnapshot>(mol.snapshot());
-    auto firstRun = std::make_shared<bool>(true);
+    mol.restore(*before);
     EditCommand cmd;
-    cmd.execute = [&mol, after, firstRun]() {
-        if (*firstRun) {
-            *firstRun = false;
-            return;
-        }
+    cmd.execute = [&mol, after]() {
         mol.restore(*after);
     };
     cmd.invert = [&mol, before]() {
@@ -2906,6 +3379,7 @@ void DocumentState::moveSelectionLive(double dx, double dy) {
         if (!m_scaleOrigPos.isEmpty()) commitScale();
 
         m_dirtyBeforeLiveDrag = m_dirty;
+        captureLiveDragBioBaselineIfNeeded();
         m_moveGestureActive = true;
         m_dragAtomIds = std::move(atomIds);
         m_dragArrowIds = std::move(arrowIds);
@@ -2997,9 +3471,11 @@ void DocumentState::commitMove() {
             self->applyMoveDelta(atomIds, arrowIds, plusIds, mtaIds, -dx, -dy);
         };
         resetMoveDragState();
+        m_pendingCommittedLiveDragBio = std::exchange(m_bioBeforeLiveDrag, std::nullopt);
         executeCommand(std::move(cmd));
     } else {
         if (m_moveGestureActive) m_dirty = m_dirtyBeforeLiveDrag;
+        m_bioBeforeLiveDrag.reset();
         resetMoveDragState();
     }
 }
@@ -3049,6 +3525,8 @@ bool DocumentState::rollbackLiveDrag() {
     if (mv || rt || sc) {
         m_dirty = m_dirtyBeforeLiveDrag;
     }
+    m_bioBeforeLiveDrag.reset();
+    m_pendingCommittedLiveDragBio.reset();
     return mv || rt || sc;
 }
 
@@ -3116,6 +3594,7 @@ void DocumentState::rotateSelectionLive(double angleDelta) {
         }
         if (pivotCount < 2) return;   // matches QML's endpoint/atom pivot guard
         m_dirtyBeforeLiveDrag = m_dirty;
+        captureLiveDragBioBaselineIfNeeded();
         m_rotateOrigPos = pts;
         m_rotateCenterX = cx / pivotCount;
         m_rotateCenterY = cy / pivotCount;
@@ -3177,10 +3656,12 @@ void DocumentState::commitRotate() {
         m_rotateTotalAngle = 0.0;
         m_rotateCenterX = 0.0;
         m_rotateCenterY = 0.0;
+        m_pendingCommittedLiveDragBio = std::exchange(m_bioBeforeLiveDrag, std::nullopt);
         executeCommand(std::move(cmd));
         return;
     }
     if (!m_rotateOrigPos.isEmpty()) m_dirty = m_dirtyBeforeLiveDrag;
+    m_bioBeforeLiveDrag.reset();
     m_rotateOrigPos.clear();
     m_rotateTotalAngle = 0.0;
     m_rotateCenterX = 0.0;
@@ -3195,6 +3676,7 @@ void DocumentState::scaleSelectionLive(double factor, double anchorX, double anc
         QList<TransformPoint> pts = snapshotSelectionPoints();
         if (pts.size() < 2) return;   // matches the real pts.length < 2 guard
         m_dirtyBeforeLiveDrag = m_dirty;
+        captureLiveDragBioBaselineIfNeeded();
         m_scaleOrigPos = pts;
         m_scaleAnchorX = anchorX;
         m_scaleAnchorY = anchorY;
@@ -3249,10 +3731,12 @@ void DocumentState::commitScale() {
         m_scaleAnchorX = 0.0;
         m_scaleAnchorY = 0.0;
         m_scaleTotalFactor = 1.0;
+        m_pendingCommittedLiveDragBio = std::exchange(m_bioBeforeLiveDrag, std::nullopt);
         executeCommand(std::move(cmd));
         return;
     }
     if (!m_scaleOrigPos.isEmpty()) m_dirty = m_dirtyBeforeLiveDrag;
+    m_bioBeforeLiveDrag.reset();
     m_scaleOrigPos.clear();
     m_scaleAnchorX = 0.0;
     m_scaleAnchorY = 0.0;
@@ -4468,24 +4952,22 @@ bool DocumentState::replaceWithReaction(const QString& rxnfile) {
     const ReactionLayoutPlan plan = buildReactionLayoutPlan(mol, rxnfile, m_drawingStyle.bondLength, kReactionLayoutMinX, kReactionLayoutMaxX);
     if (!plan.valid || !planFragmentsLoad(plan)) return false;
 
+    commitPendingLiveTransform();
     auto before = std::make_shared<MoleculeSnapshot>(mol.snapshot());
     auto beforeBio = std::make_shared<BiopolymerState>(m_biopolymerState);
-    const BiopolymerSequenceView beforeView = m_bioView;
     const QList<AnnotationLink> beforeLinks = m_annotationLinks;
     EditCommand cmd;
     cmd.execute = [this, &mol, plan]() {
         mol.loadFrom(QString(), false, false);
         m_annotationLinks.clear();
         m_biopolymerState = BiopolymerState();
-        m_bioView = BiopolymerSequenceView();
         m_selection.clear();
         placeReactionPlan(mol, plan, nullptr, nullptr, nullptr, nullptr, nullptr);
     };
-    cmd.invert = [this, &mol, before, beforeBio, beforeView, beforeLinks]() {
+    cmd.invert = [this, &mol, before, beforeBio, beforeLinks]() {
         mol.restore(*before);
         m_annotationLinks = beforeLinks;
         m_biopolymerState = *beforeBio;
-        m_bioView = beforeView;
     };
     executeCommand(std::move(cmd));
     return true;
@@ -4848,82 +5330,87 @@ bool DocumentState::deserializeMol(const QString& data, bool centerOnPage, bool 
         indigoFree(probe);
     }
 
+    commitPendingLiveTransform();
     auto before = std::make_shared<MoleculeSnapshot>(mol.snapshot());
     auto beforeBio = std::make_shared<BiopolymerState>(m_biopolymerState);
-    const BiopolymerSequenceView beforeView = m_bioView;
     const QList<AnnotationLink> beforeLinks = m_annotationLinks;
     const QList<StructureInfo> oldStructs =
         (preserveExtensions && !beforeLinks.isEmpty())
             ? StructureScope::structures(mol, m_drawingStyle.bondLength)
             : QList<StructureInfo>();
     EditCommand cmd;
+    cmd.biopolymerAuthoritative = true;
     cmd.execute = [this, &mol, data, centerOnPage, preserveExtensions, sdfFields, beforeLinks, oldStructs]() {
         mol.loadFrom(data, preserveExtensions, preserveExtensions);
         if (!preserveExtensions) {
             m_annotationLinks.clear();
             mol.setSdfFields(sdfFields);
             m_biopolymerState = BiopolymerState();
-            m_bioView = BiopolymerSequenceView();
-        } else if (!beforeLinks.isEmpty()) {
-            const QList<StructureInfo> newStructs = StructureScope::structures(mol, m_drawingStyle.bondLength);
-            struct PairCandidate {
-                int oldIdx = 0;
-                int newIdx = 0;
-                double dist = 0.0;
-            };
-            QList<PairCandidate> pairs;
-            pairs.reserve(oldStructs.size() * newStructs.size());
-            for (int i = 0; i < oldStructs.size(); ++i) {
-                for (int j = 0; j < newStructs.size(); ++j) {
-                    const QPointF d = newStructs[j].bbox.center() - oldStructs[i].bbox.center();
-                    pairs.append({i, j, std::hypot(d.x(), d.y())});
-                }
+            syncAndClampBiopolymerHighWater();
+        } else {
+            if (m_biopolymerState.hasBiopolymerData()) {
+                m_biopolymerState.invalidateAllMappingsUnmapped(
+                    QStringLiteral("Structure replaced without 1:1 atom mapping"));
+                syncAndClampBiopolymerHighWater();
             }
-            std::sort(pairs.begin(), pairs.end(), [](const PairCandidate& a, const PairCandidate& b) {
-                if (a.dist != b.dist) return a.dist < b.dist;
-                if (a.oldIdx != b.oldIdx) return a.oldIdx < b.oldIdx;
-                return a.newIdx < b.newIdx;
-            });
-            QSet<int> usedOld;
-            QSet<int> usedNew;
-            QList<AnnotationLinkRemap> remaps;
-            for (const PairCandidate& p : pairs) {
-                if (usedOld.contains(p.oldIdx) || usedNew.contains(p.newIdx)) continue;
-                usedOld.insert(p.oldIdx);
-                usedNew.insert(p.newIdx);
-                remaps.append({oldStructs[p.oldIdx].atomIds, newStructs[p.newIdx].atomIds});
-            }
-            m_annotationLinks.clear();
-            for (const AnnotationLink& link : beforeLinks) {
-                int bestIdx = -1;
-                double bestScore = 0.0;
-                for (int i = 0; i < remaps.size(); ++i) {
-                    const double score = annotationJaccard(link.lastAtomIds, remaps[i].oldAtomIds);
-                    if (score > bestScore) {
-                        bestScore = score;
-                        bestIdx = i;
+            if (!beforeLinks.isEmpty()) {
+                const QList<StructureInfo> newStructs = StructureScope::structures(mol, m_drawingStyle.bondLength);
+                struct PairCandidate {
+                    int oldIdx = 0;
+                    int newIdx = 0;
+                    double dist = 0.0;
+                };
+                QList<PairCandidate> pairs;
+                pairs.reserve(oldStructs.size() * newStructs.size());
+                for (int i = 0; i < oldStructs.size(); ++i) {
+                    for (int j = 0; j < newStructs.size(); ++j) {
+                        const QPointF d = newStructs[j].bbox.center() - oldStructs[i].bbox.center();
+                        pairs.append({i, j, std::hypot(d.x(), d.y())});
                     }
                 }
-                if (bestIdx >= 0) {
-                    AnnotationLink updated = link;
-                    QList<AtomId> sorted = remaps[bestIdx].newAtomIds;
-                    std::sort(sorted.begin(), sorted.end());
-                    sorted.erase(std::unique(sorted.begin(), sorted.end()), sorted.end());
-                    updated.lastAtomIds = sorted;
-                    m_annotationLinks.append(std::move(updated));
+                std::sort(pairs.begin(), pairs.end(), [](const PairCandidate& a, const PairCandidate& b) {
+                    if (a.dist != b.dist) return a.dist < b.dist;
+                    if (a.oldIdx != b.oldIdx) return a.oldIdx < b.oldIdx;
+                    return a.newIdx < b.newIdx;
+                });
+                QSet<int> usedOld;
+                QSet<int> usedNew;
+                QList<AnnotationLinkRemap> remaps;
+                for (const PairCandidate& p : pairs) {
+                    if (usedOld.contains(p.oldIdx) || usedNew.contains(p.newIdx)) continue;
+                    usedOld.insert(p.oldIdx);
+                    usedNew.insert(p.newIdx);
+                    remaps.append({oldStructs[p.oldIdx].atomIds, newStructs[p.newIdx].atomIds});
+                }
+                m_annotationLinks.clear();
+                for (const AnnotationLink& link : beforeLinks) {
+                    int bestIdx = -1;
+                    double bestScore = 0.0;
+                    for (int i = 0; i < remaps.size(); ++i) {
+                        const double score = annotationJaccard(link.lastAtomIds, remaps[i].oldAtomIds);
+                        if (score > bestScore) {
+                            bestScore = score;
+                            bestIdx = i;
+                        }
+                    }
+                    if (bestIdx >= 0) {
+                        AnnotationLink updated = link;
+                        QList<AtomId> sorted = remaps[bestIdx].newAtomIds;
+                        std::sort(sorted.begin(), sorted.end());
+                        sorted.erase(std::unique(sorted.begin(), sorted.end()), sorted.end());
+                        updated.lastAtomIds = sorted;
+                        m_annotationLinks.append(std::move(updated));
+                    }
                 }
             }
         }
         m_selection.clear();
         if (centerOnPage) centerMoleculeOnOrigin();
     };
-    cmd.invert = [this, &mol, before, beforeBio, beforeView, beforeLinks, preserveExtensions]() {
+    cmd.invert = [this, &mol, before, beforeBio, beforeLinks]() {
         mol.restore(*before);
         m_annotationLinks = beforeLinks;
-        if (!preserveExtensions) {
-            m_biopolymerState = *beforeBio;
-            m_bioView = beforeView;
-        }
+        setBiopolymerStateAuthoritative(*beforeBio);
     };
     executeCommand(std::move(cmd));
     return true;
@@ -5111,11 +5598,6 @@ bool DocumentState::importBiopolymerAsNew(const QString& sourceText, const QStri
     return importBiopolymerAsNew(sourceText, options, format);
 }
 
-bool DocumentState::importBiopolymerReplace(const QString& sourceText, const QString& format) {
-    ImportOptions options;
-    return importBiopolymerReplace(sourceText, options, format);
-}
-
 bool DocumentState::importBiopolymerAsNew(const QString& sourceText, 
                                           const ImportOptions& options,
                                           const QString& format) {
@@ -5158,15 +5640,18 @@ bool DocumentState::importBiopolymerFromSession(BiopolymerImportSession& session
     }
     
     // Snapshot full document state (including all extension data) for rollback / undo
+    commitPendingLiveTransform();
     auto beforeSnap = std::make_shared<MoleculeSnapshot>(m_molecule.snapshot());
     auto beforeBio = std::make_shared<BiopolymerState>(m_biopolymerState);
-    const BiopolymerSequenceView beforeView = m_bioView;
     const QList<AnnotationLink> beforeLinks = m_annotationLinks;
 
     // Build the new content inside m_molecule itself: a scratch EditableMolecule has its own
     // Indigo session, so its snapshots cannot be restored into the document. Both modes start
     // from an empty molecule.
     auto nextBio = std::make_shared<BiopolymerState>();
+    const BiopolymerIdCounters idFloor =
+        BiopolymerIdCounters::maxOf(m_bioIdHighWater, m_biopolymerState.biopolymerIdCounters());
+    nextBio->clampIdCounters(idFloor);
     m_molecule.loadFrom(QString(), false, false);
     if (!session.commitToState(*nextBio, m_molecule)) {
         m_molecule.restore(*beforeSnap);
@@ -5176,8 +5661,7 @@ bool DocumentState::importBiopolymerFromSession(BiopolymerImportSession& session
     auto afterSnap = std::make_shared<MoleculeSnapshot>(m_molecule.snapshot());
     if (mode == BiopolymerImportMode::OpenAsNew) {
         m_annotationLinks.clear();
-        m_biopolymerState = *nextBio;
-        m_bioView = BiopolymerSequenceView();
+        setBiopolymerStateAuthoritative(*nextBio);
         m_selection.clear();
         m_history.clear();
         m_historyPointer = -1;
@@ -5192,18 +5676,17 @@ bool DocumentState::importBiopolymerFromSession(BiopolymerImportSession& session
     m_molecule.restore(*beforeSnap);
 
     EditCommand cmd;
+    cmd.biopolymerAuthoritative = true;
     cmd.execute = [this, afterSnap, nextBio]() {
         m_molecule.restore(*afterSnap);
         m_annotationLinks.clear();
-        m_biopolymerState = *nextBio;
-        m_bioView = BiopolymerSequenceView();
+        setBiopolymerStateAuthoritative(*nextBio);
         m_selection.clear();
     };
-    cmd.invert = [this, beforeSnap, beforeBio, beforeView, beforeLinks]() {
+    cmd.invert = [this, beforeSnap, beforeBio, beforeLinks]() {
         m_molecule.restore(*beforeSnap);
         m_annotationLinks = beforeLinks;
-        m_biopolymerState = *beforeBio;
-        m_bioView = beforeView;
+        setBiopolymerStateAuthoritative(*beforeBio);
     };
     executeCommand(std::move(cmd));
     return true;
@@ -5247,77 +5730,104 @@ QList<QString> DocumentState::supportedBiopolymerImportFormats() {
 // ========== Biopolymer Residue Editing Methods (M3) ==========
 
 int DocumentState::addBiopolymerChain(const QString& name, PolymerType type) {
+    commitPendingLiveTransform();
     BiopolymerStateMutator mutator(*this);
     auto [cmd, chainId] = mutator.addChain(name, type);
+    if (!cmd.execute || !cmd.invert) return -1;
     executeCommand(std::move(cmd));
     return chainId;
 }
 
 void DocumentState::removeBiopolymerChain(int chainId) {
+    commitPendingLiveTransform();
     BiopolymerStateMutator mutator(*this);
     EditCommand cmd = mutator.removeChain(chainId);
     executeCommand(std::move(cmd));
 }
 
 void DocumentState::renameBiopolymerChain(int chainId, const QString& newName) {
+    commitPendingLiveTransform();
     BiopolymerStateMutator mutator(*this);
     EditCommand cmd = mutator.renameChain(chainId, newName);
     executeCommand(std::move(cmd));
 }
 
 int DocumentState::addBiopolymerResidue(int chainId, const QString& symbol) {
+    commitPendingLiveTransform();
     BiopolymerStateMutator mutator(*this);
     auto [cmd, residueId] = mutator.addResidue(chainId, symbol);
+    if (!cmd.execute || !cmd.invert) return -1;
     executeCommand(std::move(cmd));
     return residueId;
 }
 
 int DocumentState::insertBiopolymerResidueBefore(int chainId, int beforeResidueId, const QString& symbol) {
+    commitPendingLiveTransform();
     BiopolymerStateMutator mutator(*this);
     auto [cmd, residueId] = mutator.insertResidueBefore(chainId, beforeResidueId, symbol);
+    if (!cmd.execute || !cmd.invert) return -1;
     executeCommand(std::move(cmd));
     return residueId;
 }
 
 int DocumentState::insertBiopolymerResidueAfter(int chainId, int afterResidueId, const QString& symbol) {
+    commitPendingLiveTransform();
     BiopolymerStateMutator mutator(*this);
     auto [cmd, residueId] = mutator.insertResidueAfter(chainId, afterResidueId, symbol);
+    if (!cmd.execute || !cmd.invert) return -1;
     executeCommand(std::move(cmd));
     return residueId;
 }
 
 void DocumentState::replaceBiopolymerResidue(int residueId, const QString& newSymbol) {
+    commitPendingLiveTransform();
     BiopolymerStateMutator mutator(*this);
     EditCommand cmd = mutator.replaceResidue(residueId, newSymbol);
     executeCommand(std::move(cmd));
 }
 
+QList<int> DocumentState::replaceBiopolymerResidueRange(int chainId, int startPosition, int endPosition,
+                                                        const QStringList& newSymbols) {
+    commitPendingLiveTransform();
+    BiopolymerStateMutator mutator(*this);
+    auto [cmd, newResIds] = mutator.replaceResidueRange(chainId, startPosition, endPosition, newSymbols);
+    if (!cmd.execute || !cmd.invert) return {};
+    executeCommand(std::move(cmd));
+    return newResIds;
+}
+
 void DocumentState::deleteBiopolymerResidue(int residueId) {
+    commitPendingLiveTransform();
     BiopolymerStateMutator mutator(*this);
     EditCommand cmd = mutator.deleteResidue(residueId);
     executeCommand(std::move(cmd));
 }
 
 void DocumentState::deleteBiopolymerResidueRange(int chainId, int startPosition, int endPosition) {
+    commitPendingLiveTransform();
     BiopolymerStateMutator mutator(*this);
     EditCommand cmd = mutator.deleteResidueRange(chainId, startPosition, endPosition);
     executeCommand(std::move(cmd));
 }
 
 int DocumentState::buildBiopolymerResidueFromTemplate(int chainId, const QString& symbol, double x, double y) {
+    commitPendingLiveTransform();
     BiopolymerStateMutator mutator(*this);
     auto [cmd, residueId] = mutator.buildResidueFromTemplate(chainId, symbol, x, y);
+    if (!cmd.execute || !cmd.invert) return -1;
     executeCommand(std::move(cmd));
     return residueId;
 }
 
 void DocumentState::connectBiopolymerResidues(int fromResidueId, int toResidueId, BondId bondId, const QString& connectionType) {
+    commitPendingLiveTransform();
     BiopolymerStateMutator mutator(*this);
     EditCommand cmd = mutator.connectResidues(fromResidueId, toResidueId, bondId, connectionType);
     executeCommand(std::move(cmd));
 }
 
 void DocumentState::setBiopolymerResidueAtoms(int residueId, const QList<AtomId>& atomIds) {
+    commitPendingLiveTransform();
     BiopolymerStateMutator mutator(*this);
     EditCommand cmd = mutator.setResidueAtoms(residueId, atomIds);
     executeCommand(std::move(cmd));

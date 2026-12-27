@@ -357,7 +357,7 @@ qt_add_qml_module(sketch
         StyleSheets.qml
         PeriodicTablePopup.qml
         BiopolymerDialog.qml
-        BiopolymerSequenceView.qml
+        BiopolymerWorkspacePane.qml
         AtomPropertiesDialog.qml
         RGroupPanel.qml
         MSPanel.qml
@@ -381,6 +381,7 @@ qt_add_qml_module(sketch
         components/PreviewCanvas.qml
         components/InlineTextEditor.qml
         components/TextFormatBar.qml
+        components/BiopolymerImportExportDrawer.qml
 
         js/Selection.js
         js/ToolLabels.js
@@ -389,6 +390,7 @@ qt_add_qml_module(sketch
         js/ThumbnailPainter.js
         js/Stoichiometry.js
         js/TextFormatting.js
+        js/BiopolymerUi.js
     RESOURCES
         fonts/materialdesignicons-webfont.ttf
         icons/app_icon.png
@@ -735,8 +737,6 @@ add_library(molecule_model STATIC
     src/app/molecule/SdfBatch.cpp
     src/app/molecule/ClipboardPreview.h
     src/app/molecule/ClipboardPreview.cpp
-    src/app/molecule/BiopolymerSequenceView.h
-    src/app/molecule/BiopolymerSequenceView.cpp
     src/app/molecule/DrawingStyle.h
     src/app/molecule/DrawingStyle.cpp
     src/app/molecule/PageSettings.h
@@ -903,14 +903,35 @@ target_link_libraries(clipboard_preview_test PRIVATE molecule_model)
 target_compile_definitions(clipboard_preview_test PRIVATE SKETCH_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
 add_test(NAME clipboard_preview_test COMMAND clipboard_preview_test)
 
-qt_add_executable(biopolymer_sequence_view_test tests/biopolymer_sequence_view_test.cpp)
-target_link_libraries(biopolymer_sequence_view_test PRIVATE molecule_model)
-add_test(NAME biopolymer_sequence_view_test COMMAND biopolymer_sequence_view_test)
-
 qt_add_executable(biopolymer_state_test tests/biopolymer_state_test.cpp)
 target_include_directories(biopolymer_state_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/app/molecule)
 target_link_libraries(biopolymer_state_test PRIVATE Qt6::Core Qt6::Gui Qt6::Test molecule_model)
 add_test(NAME biopolymer_state_test COMMAND biopolymer_state_test)
+
+qt_add_executable(biopolymer_adapter_test tests/biopolymer_adapter_test.cpp)
+target_include_directories(biopolymer_adapter_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/app/molecule)
+target_link_libraries(biopolymer_adapter_test PRIVATE Qt6::Core Qt6::Gui Qt6::Test molecule_model)
+add_test(NAME biopolymer_adapter_test COMMAND biopolymer_adapter_test)
+
+qt_add_executable(biopolymer_import_test tests/biopolymer_import_test.cpp)
+target_include_directories(biopolymer_import_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/app/molecule)
+target_link_libraries(biopolymer_import_test PRIVATE Qt6::Core Qt6::Gui molecule_model)
+add_test(NAME biopolymer_import_test COMMAND biopolymer_import_test)
+
+qt_add_executable(biopolymer_transaction_test tests/biopolymer_transaction_test.cpp)
+target_include_directories(biopolymer_transaction_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/app/molecule)
+target_link_libraries(biopolymer_transaction_test PRIVATE Qt6::Core Qt6::Gui molecule_model)
+add_test(NAME biopolymer_transaction_test COMMAND biopolymer_transaction_test)
+
+qt_add_executable(biopolymer_workspace_test tests/biopolymer_workspace_test.cpp)
+target_include_directories(biopolymer_workspace_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/app/molecule)
+target_link_libraries(biopolymer_workspace_test PRIVATE Qt6::Core Qt6::Gui Qt6::Test molecule_model)
+add_test(NAME biopolymer_workspace_test COMMAND biopolymer_workspace_test)
+
+qt_add_executable(biopolymer_export_test tests/biopolymer_export_test.cpp)
+target_include_directories(biopolymer_export_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/app/molecule)
+target_link_libraries(biopolymer_export_test PRIVATE Qt6::Core Qt6::Gui Qt6::Svg Qt6::Test molecule_model)
+add_test(NAME biopolymer_export_test COMMAND biopolymer_export_test)
 
 qt_add_executable(imago_service_test tests/imago_service_test.cpp src/app/ImagoService.h src/app/ImagoService.cpp)
 target_compile_definitions(imago_service_test PRIVATE QTSKETCH_HAS_IMAGO=${QTSKETCH_HAS_IMAGO})

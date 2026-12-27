@@ -180,12 +180,40 @@ static void test_textFormatting() {
           "cssFontString quotes multi-word family name");
 }
 
+static void test_biopolymerUi() {
+    QJSEngine js;
+    CHECK(load(js, QStringLiteral("BiopolymerUi.js")), "BiopolymerUi.js loads");
+    CHECK(run(js, "directionLabel('PEPTIDE')") == QString::fromUtf8("N\u2192C"),
+          "directionLabel returns N->C for peptide");
+    CHECK(run(js, "directionLabel('DNA')") == QString::fromUtf8("5'\u21923'"),
+          "directionLabel returns 5'->3' for DNA");
+    CHECK(run(js, "directionLabel('RNA')") == QString::fromUtf8("5'\u21923'"),
+          "directionLabel returns 5'->3' for RNA");
+    CHECK(run(js, "statusBadge(false, true, false, 0).tone") == QLatin1String("neutral"),
+          "statusBadge reports neutral for empty workspace");
+    CHECK(run(js, "statusBadge(true, false, false, 1).tone") == QLatin1String("error"),
+          "statusBadge reports error when active chain invalidated");
+    CHECK(run(js, "statusBadge(true, false, true, 2).tone") == QLatin1String("warning"),
+          "statusBadge reports warning when another chain has issues");
+    CHECK(run(js, "statusBadge(true, true, true, 0).tone") == QLatin1String("success"),
+          "statusBadge reports success when synced");
+    CHECK(run(js, "isSameRowAdjacent(0, 1, 4) === true && isSameRowAdjacent(3, 4, 4) === false && isSameRowAdjacent(2, 1, 4) === false") == QLatin1String("true"),
+          "isSameRowAdjacent rejects row wrap and reverse indices");
+    CHECK(run(js, "navigateGrid2D(0, 10, 4, 'Right') === 1 && navigateGrid2D(0, 10, 4, 'Left') === 0 && navigateGrid2D(2, 10, 4, 'Down') === 6 && navigateGrid2D(2, 10, 4, 'Up') === 2 && navigateGrid2D(8, 10, 4, 'Down') === 8 && navigateGrid2D(5, 10, 4, 'Home') === 0 && navigateGrid2D(5, 10, 4, 'End') === 9") == QLatin1String("true"),
+          "navigateGrid2D handles 2D arrows, Home, End, and stationary vertical boundaries");
+    CHECK(run(js, "computeRangeIndices(10, 5, 2, true).join(',') === '2,3,4,5' && computeRangeIndices(10, 5, 2, false).join(',') === '2'") == QLatin1String("true"),
+          "computeRangeIndices supports Shift-range and single selection");
+    CHECK(run(js, "resolveRestoredFocusPos(5, 3) === 3 && resolveRestoredFocusPos(0, 3) === 1 && resolveRestoredFocusPos(2, 0) === -1") == QLatin1String("true"),
+          "resolveRestoredFocusPos clamps cleanly to surviving count");
+}
+
 int main(int argc, char** argv) {
     QCoreApplication app(argc, argv);
     test_pageSizes();
     test_recentFiles();
     test_stoichiometryMath();
     test_textFormatting();
+    test_biopolymerUi();
     std::printf("\nSummary: %d passed, %d failed.\n", g_pass, g_fail);
     return g_fail == 0 ? 0 : 1;
 }

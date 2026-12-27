@@ -23,7 +23,7 @@ Popup {
         { name: "File: Load from SMILES…", action: function() { window.smilesDialog.open() } },
         { name: "File: Load from InChI…", action: function() { window.inchiLoadDialog.open() } },
         { name: "File: Name \u2192 Structure\u2026", action: function() { window.openNameToStructure() } },
-        { name: "File: Biopolymer…", action: function() { window.biopolymerDialog.open() } },
+        { name: "File: Biopolymer Workspace", action: function() { window.openBiopolymerWorkspace("import") } },
         { name: "File: Export as PDF…", action: function() { window.printToPdf() } },
         { name: "File: Export Reaction Scheme (Grid)…", action: function() { window.gridSaveDialog.open() } },
         { name: "File: Clear Canvas", action: function() { if (window.activeCanvas) window.activeCanvas.clearCanvas() } },

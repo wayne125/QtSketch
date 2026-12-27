@@ -285,7 +285,7 @@ Rectangle {
                         MenuItemRow { text: "Load from SMILES…"; iconSource: "smiles_in.svg"; onTriggered: root.win.smilesDialog.open() }
                         MenuItemRow { text: "Load from InChI…"; iconSource: "smiles_in.svg"; onTriggered: root.win.inchiLoadDialog.open() }
                         MenuItemRow { text: "Name \u2192 Structure…"; iconSource: "name-to-structure.svg"; onTriggered: root.win.openNameToStructure() }
-                        MenuItemRow { text: "Biopolymer…"; iconSource: "biopolymer.svg"; onTriggered: root.win.biopolymerDialog.open() }
+                        MenuItemRow { text: "Biopolymer Workspace"; iconSource: "biopolymer.svg"; onTriggered: root.win.openBiopolymerWorkspace("import") }
                         Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: Theme.outline; opacity: 0.6 }
                         MenuItemRow { text: "Export as PDF…"; iconSource: "file-thumbnail.svg"; onTriggered: root.win.printToPdf() }
                         MenuItemRow { text: "Export Reaction Scheme (Grid)…"; iconSource: "file-thumbnail.svg"; onTriggered: root.win.gridSaveDialog.open() }
@@ -1520,7 +1520,8 @@ Rectangle {
                                 iconSource: "icons/biopolymer.svg"
                                 label: "Biopolymer"
                                 compact: root.collapsed
-                                onClicked: { root.win.biopolymerDialog.open(); root._afterCommand() }
+                                activeState: !!(root.win && root.win.biopolymerWorkspaceVisible)
+                                onClicked: { root.win.toggleBiopolymerWorkspace(); root._afterCommand() }
                             }
                         }
 

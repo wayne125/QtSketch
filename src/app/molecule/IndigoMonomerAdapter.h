@@ -4,26 +4,31 @@
 
 // Monomer adapter over the bundled Indigo library.
 //
-// Provides concrete monomer definitions, stereochemistry, attachments, and terminal chemistry
-// for standard 20 peptide residues and canonical DNA/RNA bases.
+// Provides canonical monomer definitions, stereochemistry, attachments, and
+// terminal chemistry for the 20 standard L-amino acids and canonical DNA/RNA
+// nucleotides (A,C,G,T / A,C,G,U).
 //
-// Produces explicit expansion correspondence between residue instances and generated atoms.
-// Validates correspondence before accepting generated chemistry.
+// Builds real CTAB chemistry inside an isolated Indigo scratch session using
+// indigoMerge + indigoMapAtom, exports via molfile into EditableMolecule with
+// EditableMolecule::insertStructure(), preserves existing atom IDs/coordinates
+// on incremental insertion, and validates atom ownership and CIP descriptors.
 
 #include <QString>
+#include <QStringList>
 #include <QHash>
 #include <QList>
 #include <QMap>
 #include <QSet>
 
-using AtomId = int;
-using BondId = int;
-
-// Forward declarations
-class EditableMolecule;
-
-// Include for PolymerType enum
 #include "BiopolymerState.h"
+
+// Indigo CIPDesc enum values (molecule_cip_calculator.h, not exposed in indigo.h)
+inline constexpr int kIndigoCipNone = 0;
+inline constexpr int kIndigoCipUnknown = 1;
+inline constexpr int kIndigoCipSmallS = 2;
+inline constexpr int kIndigoCipSmallR = 3;
+inline constexpr int kIndigoCipS = 4;
+inline constexpr int kIndigoCipR = 5;
 
 // Monomer template definition
 struct MonomerTemplate {
@@ -31,28 +36,39 @@ struct MonomerTemplate {
     QString alias;                // Full name
     QString monomerClass;         // "AminoAcid" or "Base"
     bool ambiguous = false;
-    
-    // Indigo SMILES for this monomer (without attachment points)
+
+    // Canonical chiral SMILES for the complete monomer (free acid for peptide,
+    // 5'-monophosphate for DNA/RNA).
     QString smiles;
-    
+
     // Attachment points for polymer connections
-    // For peptides: 0 = N-terminus, 1 = C-terminus
-    // For nucleotides: 0 = 5' phosphate, 1 = 3' hydroxyl, 2 = base
+    // For peptides: [0] = N-terminus (Amine N), [1] = C-terminus (Carbonyl C)
+    // For nucleotides: [0] = 5' phosphate P, [1] = 3' hydroxyl O3'
     QList<int> attachmentPoints;
-    
-    // Atomic details for atom mapping
-    QList<QString> atomLabels;    // Expected atom labels in order
+
+    // Atomic details matching Indigo's 0-based atom order when loading `smiles`
+    QList<QString> atomLabels;
     QList<int> atomCharges;
     QList<int> atomValencies;
-    
-    // For peptides: stereochemistry at chiral centers
-    QString stereochemistry;      // "L" or "D"
-    QList<int> chiralAtomIndices; // Indices of chiral atoms (0-based in atomLabels)
-    
-    // For nucleotides: base, sugar, phosphate components
+
+    // Stereochemistry metadata
+    QString stereochemistry;      // "L" for chiral L-amino acids, "" otherwise
+    QList<int> chiralAtomIndices; // 0-based indices in `smiles`
+
+    // Nucleotide component indices
     QList<int> baseAtomIndices;
     QList<int> sugarAtomIndices;
     QList<int> phosphateAtomIndices;
+
+    // Deterministic expansion metadata
+    QList<AtomRole> atomRoles;
+    int r1AtomIndex = -1;                  // N (peptide) or P (nucleotide)
+    int r2AtomIndex = -1;                  // C=O carbon (peptide) or O3' (nucleotide)
+    int o5PrimeAtomIndex = -1;             // O5' (nucleotide only)
+    QList<int> r1LeavingIndices;           // Dropped when bonding to previous residue
+    QList<int> r2LeavingIndices;           // Dropped when bonding to next residue
+    QList<int> no5PrimePhosphateDropIndices; // Dropped when 5'-OH (no incoming phosphate)
+    QMap<int, int> expectedCipByIndex;     // templateIndex -> kIndigoCipS (4) / kIndigoCipR (5)
 };
 
 // Terminal group template
@@ -66,212 +82,186 @@ struct TerminalGroupTemplate {
 struct ExpansionResult {
     bool success = false;
     QString errorMessage;
-    
-    // Generated structure info
-    QString molfile;              // MOL file of the expanded monomer
-    QList<AtomId> createdAtomIds; // IDs of created atoms (from EditableMolecule)
-    QList<BondId> createdBondIds; // IDs of created bonds (from EditableMolecule)
-    
-    // Atom mapping: position in template -> AtomId
-    QMap<int, AtomId> templateIndexToAtomId;
-    
-    // Attachment point AtomIds
+
+    QString molfile;                         // Scaled MOL file of the expanded monomer
+    QList<AtomId> createdAtomIds;            // IDs created in EditableMolecule
+    QList<BondId> createdBondIds;            // IDs created in EditableMolecule
+
+    QMap<int, AtomId> templateIndexToAtomId; // template atom index -> AtomId
     QMap<int, AtomId> attachmentPointAtomIds;
+
+    QHash<AtomId, AtomRole> atomRolesByAtomId;
+    AtomId r1AtomId = -1;
+    AtomId r2AtomId = -1;
+    AtomId o5PrimeAtomId = -1;
+    QList<AtomId> r2LeavingAtomIds;
+};
+
+struct ChainExpansionOptions {
+    QString chainName = QStringLiteral("A");
+    bool has5PrimePhosphate = false;
+    bool has3PrimePhosphate = false;
+    double centerX = 0.0;
+    double centerY = 0.0;
+    double bondLength = 1.5;
+    int existingChainId = -1; // When >= 0, populate this existing empty chain instead of allocating a new ChainId
+};
+
+struct ChainExpansionResult {
+    bool success = false;
+    QString errorMessage;
+    int chainId = -1;
+    QList<int> residueIds;
+    QList<AtomId> createdAtomIds;
+    QList<BondId> createdBondIds;
 };
 
 // Connection result: maps a bond between residues
 struct ConnectionResult {
     bool success = false;
     QString errorMessage;
-    
+
     BondId createdBondId = -1;
     AtomId fromAtomId = -1;
     AtomId toAtomId = -1;
 };
 
-// The main adapter class
+// Main deterministic monomer adapter class
 class IndigoMonomerAdapter {
 public:
     IndigoMonomerAdapter();
     ~IndigoMonomerAdapter();
 
     // ========== Monomer Template Access ==========
-    
-    // Get template for a monomer symbol and polymer type
+
     const MonomerTemplate* templateForSymbol(const QString& symbol, PolymerType type) const;
-    
-    // Check if a symbol is valid for a polymer type
     bool isValidSymbol(const QString& symbol, PolymerType type) const;
-    
-    // Get all valid symbols for a polymer type
     QList<QString> validSymbols(PolymerType type) const;
-    
-    // Get all templates for a polymer type
     QList<MonomerTemplate> templates(PolymerType type) const;
-    
+
     // ========== Monomer Expansion ==========
-    
-    // Expand a monomer to atoms using EditableMolecule
-    // Returns ExpansionResult with mapping information
-    ExpansionResult expandMonomer(EditableMolecule& molecule, 
-                                   const QString& symbol, 
-                                   PolymerType type,
-                                   double x, double y) const;
-    
-    // Expand a monomer with specific atom labels
+
+    ExpansionResult expandMonomer(EditableMolecule& molecule,
+                                  const QString& symbol,
+                                  PolymerType type,
+                                  double x, double y,
+                                  bool include5PrimePhosphate = false,
+                                  double bondLength = 1.5) const;
+
     ExpansionResult expandMonomerWithLabels(EditableMolecule& molecule,
+                                            const QString& symbol,
+                                            PolymerType type,
+                                            const QMap<int, QString>& atomLabelOverrides,
+                                            double x, double y) const;
+
+    // ========== Deterministic Chain Expansion & Incremental Insertion ==========
+
+    ChainExpansionResult expandChain(EditableMolecule& molecule,
+                                     BiopolymerState& state,
+                                     PolymerType type,
+                                     const QStringList& symbols,
+                                     const ChainExpansionOptions& options = {}) const;
+
+    ChainExpansionResult insertResidueInChain(EditableMolecule& molecule,
+                                              BiopolymerState& state,
+                                              int chainId,
+                                              int insertPosition1Based,
                                               const QString& symbol,
-                                              PolymerType type,
-                                              const QMap<int, QString>& atomLabelOverrides,
-                                              double x, double y) const;
-    
+                                              double bondLength = 1.5) const;
+
+    ChainExpansionResult deleteResidueRangeInChain(EditableMolecule& molecule,
+                                                   BiopolymerState& state,
+                                                   int chainId,
+                                                   int startPos1Based,
+                                                   int endPos1Based,
+                                                   double bondLength = 1.5) const;
+
+    ChainExpansionResult replaceResidueRangeInChain(EditableMolecule& molecule,
+                                                    BiopolymerState& state,
+                                                    int chainId,
+                                                    int startPos1Based,
+                                                    int endPos1Based,
+                                                    const QStringList& newSymbols,
+                                                    double bondLength = 1.5) const;
+
     // ========== Terminal Group Expansion ==========
-    
-    // Expand N-terminus (peptide)
+
     ExpansionResult expandNTerminus(EditableMolecule& molecule, AtomId attachTo, double x, double y) const;
-    
-    // Expand C-terminus (peptide)
     ExpansionResult expandCTerminus(EditableMolecule& molecule, AtomId attachTo, double x, double y) const;
-    
-    // Expand 5' phosphate (nucleotide)
     ExpansionResult expandPhosphate5Prime(EditableMolecule& molecule, AtomId attachTo, double x, double y) const;
-    
-    // Expand 3' phosphate (nucleotide)
     ExpansionResult expandPhosphate3Prime(EditableMolecule& molecule, AtomId attachTo, double x, double y) const;
-    
+
     // ========== Residue Connection ==========
-    
-    // Connect two residues with a bond
+
     ConnectionResult connectResidues(EditableMolecule& molecule,
-                                      const QString& fromSymbol, PolymerType fromType,
-                                      const QString& toSymbol, PolymerType toType,
-                                      AtomId fromAtomId, AtomId toAtomId) const;
-    
-    // Connect using attachment point indices
+                                     const QString& fromSymbol, PolymerType fromType,
+                                     const QString& toSymbol, PolymerType toType,
+                                     AtomId fromAtomId, AtomId toAtomId) const;
+
     ConnectionResult connectByAttachmentPoints(EditableMolecule& molecule,
                                                const QString& fromSymbol, PolymerType fromType,
                                                const QString& toSymbol, PolymerType toType,
                                                int fromAttachmentIndex,
                                                int toAttachmentIndex,
                                                AtomId fromAtomId, AtomId toAtomId) const;
-    
+
     // ========== Validation ==========
-    
-    // Validate that expanded atoms match the template
+
     bool validateExpansion(const EditableMolecule& molecule,
-                            const ExpansionResult& result,
-                            const QString& symbol,
-                            PolymerType type) const;
-    
-    // Validate a bond connection between residues
+                           const ExpansionResult& result,
+                           const QString& symbol,
+                           PolymerType type) const;
+
+    bool validateChainExpansion(const EditableMolecule& molecule,
+                                const BiopolymerState& state,
+                                int chainId,
+                                QString* outError = nullptr) const;
+
     bool validateConnection(const EditableMolecule& molecule,
-                             const ConnectionResult& result,
-                             const QString& fromSymbol, PolymerType fromType,
-                             const QString& toSymbol, PolymerType toType) const;
-    
+                            const ConnectionResult& result,
+                            const QString& fromSymbol, PolymerType fromType,
+                            const QString& toSymbol, PolymerType toType) const;
+
     // ========== Utility Methods ==========
-    
-    // Get the attachment point atom for a residue
+
     AtomId getAttachmentPointAtom(const EditableMolecule& molecule,
                                   const QString& symbol,
                                   PolymerType type,
                                   int attachmentIndex,
                                   const QMap<int, AtomId>& templateIndexToAtomId) const;
-    
-    // Check if a residue has a specific modification
+
     bool hasModification(const QString& symbol, PolymerType type, const QString& modification) const;
-    
-    // Get stereochemistry info for a residue
     QString getStereochemistry(const QString& symbol, PolymerType type) const;
-    
-    // Get the expected number of heavy atoms for a residue
     int expectedHeavyAtomCount(const QString& symbol, PolymerType type) const;
-    
-    // Get atom label at a specific position in the template
     QString atomLabelAtPosition(const QString& symbol, PolymerType type, int position) const;
-    
+
     // ========== Static Helper Methods ==========
-    
-    // Get string representation of polymer type
+
     static QString polymerTypeToString(PolymerType type);
-    
-    // Normalize polymer type string
     static QString normalizePolymerTypeString(const QString& type);
-    
-    // Normalize monomer symbol
     static QString normalizeMonomerSymbol(const QString& symbol);
-    
-    // Get monomer alias (full name) for a symbol
     static QString monomerAlias(const QString& symbol, PolymerType type = PolymerType::Peptide);
-    
-    // Check if a polymer type supports a modification
     static bool supportsModification(PolymerType type, const QString& modification);
 
 private:
-    // ========== Template Data ==========
-    
-    // Standard 20 amino acids (L-form by default)
     static const QList<MonomerTemplate> s_peptideTemplates;
-    
-    // DNA bases
     static const QList<MonomerTemplate> s_dnaTemplates;
-    
-    // RNA bases
     static const QList<MonomerTemplate> s_rnaTemplates;
-    
-    // Ambiguous amino acids
     static const QList<MonomerTemplate> s_ambiguousPeptideTemplates;
-    
-    // Ambiguous nucleotides
     static const QList<MonomerTemplate> s_ambiguousNucleotideTemplates;
-    
-    // Terminal group templates
     static const QList<TerminalGroupTemplate> s_peptideTerminalGroups;
     static const QList<TerminalGroupTemplate> s_nucleotideTerminalGroups;
-    
-    // ========== Private Methods ==========
-    
-    // Create peptide templates
-    static QList<MonomerTemplate> createPeptideTemplates();
-    
-    // Create DNA templates
-    static QList<MonomerTemplate> createDnaTemplates();
-    
-    // Create RNA templates
-    static QList<MonomerTemplate> createRnaTemplates();
-    
-    // Create ambiguous peptide templates
-    static QList<MonomerTemplate> createAmbiguousPeptideTemplates();
-    
-    // Create ambiguous nucleotide templates
-    static QList<MonomerTemplate> createAmbiguousNucleotideTemplates();
-    
-    // Create terminal group templates
-    static QList<TerminalGroupTemplate> createPeptideTerminalGroups();
-    static QList<TerminalGroupTemplate> createNucleotideTerminalGroups();
-    
-    // Build full template map (including ambiguous)
+
     static QHash<QString, MonomerTemplate> buildFullTemplateMap(PolymerType type);
-    
-    // Get templates for a specific polymer type
+
     const QList<MonomerTemplate>& templatesForType(PolymerType type) const;
-    
-    // Get ambiguous templates for a specific polymer type
     const QList<MonomerTemplate>& ambiguousTemplatesForType(PolymerType type) const;
-    
-    // Parse Indigo molfile to extract atom/bond IDs
-    QMap<int, AtomId> parseMolfileAtomMap(const QString& molfile, 
-                                         const EditableMolecule& molecule,
-                                         const QMap<int, AtomId>& existingMap) const;
-    
-    // Get the template map for a polymer type
     const QHash<QString, MonomerTemplate>& getTemplateMap(PolymerType type) const;
-    
-    // Member variables
+
     QHash<QString, MonomerTemplate> m_peptideTemplateMap;
     QHash<QString, MonomerTemplate> m_dnaTemplateMap;
     QHash<QString, MonomerTemplate> m_rnaTemplateMap;
-    
+
     QHash<QString, MonomerTemplate> m_fullPeptideTemplateMap;
     QHash<QString, MonomerTemplate> m_fullDnaTemplateMap;
     QHash<QString, MonomerTemplate> m_fullRnaTemplateMap;

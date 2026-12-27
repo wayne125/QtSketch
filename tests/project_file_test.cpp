@@ -11,6 +11,8 @@
 #include "indigo.h"
 #include "app/molecule/ProjectFile.h"
 #include "app/molecule/BiopolymerState.h"
+#include "app/molecule/BiopolymerTabHost.h"
+#include "app/molecule/DocumentState.h"
 #include "app/molecule/EditableMolecule.h"
 #include "app/molecule/DrawingStyle.h"
 #include "app/molecule/PageSettings.h"
@@ -743,6 +745,202 @@ static void test_richTextAnnotationRoundTripAndLegacyCompat() {
           "legacy annotation defaults underline/fontFamily/fontSize/color/align cleanly");
 }
 
+static void test_biopolymerM2PersistenceAndRecovery() {
+    std::printf("--- Test: M2 biopolymer v2 gapped IDs, validity, v3 rejection & chemical-only recovery ---\n");
+    QTemporaryDir tmp;
+    CHECK(tmp.isValid(), "M2 temp dir created");
+    DrawingStyle style = DrawingStyle::defaults();
+    style.bondLength = 1.8;
+    PageSettings page = PageSettings::defaults();
+
+    // 1. Gapped IDs + validity flags + all 6 counters round-trip identically
+    EditableMolecule src("CCO.CCC");
+    const QList<AtomId> atoms = src.atomIdsInIndigoOrder();
+    const QList<BondId> bonds = src.bondIdsInIndigoOrder();
+    BiopolymerState bio;
+    const int cId = bio.addChainWithId(10, QStringLiteral("ChainGap"), PolymerType::Peptide);
+    MonomerIdentity ala; ala.symbol = QStringLiteral("A"); ala.alias = QStringLiteral("Ala"); ala.monomerClass = QStringLiteral("AminoAcid");
+    MonomerIdentity gly; gly.symbol = QStringLiteral("G"); gly.alias = QStringLiteral("Gly"); gly.monomerClass = QStringLiteral("AminoAcid");
+    const int r1 = bio.addResidueWithId(25, cId, ala, 1);
+    const int r2 = bio.addResidueWithId(40, cId, gly, 2);
+    bio.setResidueAtoms(r1, {atoms[0], atoms[1], atoms[2]});
+    bio.setResidueAtoms(r2, {atoms[3], atoms[4], atoms[5]});
+    bio.setResidueConnectionWithId(77, r1, r2, bonds[0], QStringLiteral("peptide"));
+    bio.invalidateResidue(r2, QStringLiteral("Edited stereocenter"));
+    bio.invalidateChain(cId, QStringLiteral("Contains edited residue"));
+    BiopolymerIdCounters floor = bio.biopolymerIdCounters();
+    floor.nextChainId = 15;
+    floor.nextResidueId = 50;
+    floor.nextConnectionId = 80;
+    floor.nextTerminalId = 12;
+    floor.nextModificationId = 9;
+    floor.nextExtendedConnectionId = 33;
+    bio.clampIdCounters(floor);
+
+    const QString v2Path = tmp.filePath(QStringLiteral("m2_valid.qtsketch"));
+    CHECK(ProjectFile::saveProjectWithBiopolymer(v2Path, src, style, page, bio), "M2 v2 project saved");
+    EditableMolecule loadedMol;
+    DrawingStyle loadedStyle;
+    PageSettings loadedPage;
+    BiopolymerState loadedBio;
+    const auto diagOk = ProjectFile::loadProjectWithDiagnostics(v2Path, loadedMol, loadedStyle, loadedPage, loadedBio);
+    CHECK(diagOk.ok && !diagOk.chemistryRecoverable, "M2 v2 diagnostics ok");
+    CHECK(loadedBio.chainIds() == QList<int>{10}, "gapped chainId 10 preserved");
+    CHECK(loadedBio.residueIdsInChain(10) == (QList<int>{25, 40}), "gapped residueIds 25, 40 preserved");
+    CHECK(!loadedBio.allConnections().isEmpty() && loadedBio.allConnections().first().id == 77,
+          "gapped connectionId 77 preserved");
+    CHECK(loadedBio.chain(10) && !loadedBio.chain(10)->isValid &&
+              loadedBio.chain(10)->invalidityReason == QStringLiteral("Contains edited residue"),
+          "chain invalidity preserved");
+    CHECK(loadedBio.residue(40) && !loadedBio.residue(40)->isValid &&
+              loadedBio.residue(40)->invalidityReason == QStringLiteral("Edited stereocenter"),
+          "residue invalidity preserved");
+    CHECK(loadedBio.biopolymerIdCounters() == floor, "all 6 monotonic counters preserved");
+
+    // 2. Loading v1 clears preexisting BiopolymerState
+    const QString v1Path = tmp.filePath(QStringLiteral("m2_v1.qtsketch"));
+    CHECK(ProjectFile::saveProject(v1Path, EditableMolecule("CC"), style, page), "v1 saved");
+    CHECK(ProjectFile::loadProjectWithBiopolymer(v1Path, loadedMol, loadedStyle, loadedPage, loadedBio).isEmpty(),
+          "v1 loaded");
+    CHECK(!loadedBio.hasBiopolymerData(), "v1 load clears preexisting BiopolymerState");
+
+    // 3. Reject formatVersion: 3 with chemistryRecoverable == false and leave live document intact
+    QJsonObject v3Json = ProjectFile::toJson(EditableMolecule("C"), style, page);
+    v3Json[QStringLiteral("formatVersion")] = 3;
+    const QString v3Path = tmp.filePath(QStringLiteral("m2_v3.qtsketch"));
+    const QByteArray v3Bytes = QJsonDocument(v3Json).toJson();
+    QFile v3File(v3Path);
+    const bool v3Opened = v3File.open(QIODevice::WriteOnly);
+    CHECK(v3Opened, "v3 fixture opened");
+    if (!v3Opened) return;
+    const qint64 v3Written = v3File.write(v3Bytes);
+    v3File.close();
+    CHECK(v3Written == v3Bytes.size(), "v3 fixture written completely");
+    if (v3Written != v3Bytes.size()) return;
+    EditableMolecule liveMol("CCCC");
+    BiopolymerState liveBio;
+    liveBio.addChain(QStringLiteral("Keep"), PolymerType::Peptide);
+    const auto v3Diag = ProjectFile::loadProjectWithDiagnostics(v3Path, liveMol, loadedStyle, loadedPage, liveBio);
+    CHECK(!v3Diag.ok && !v3Diag.chemistryRecoverable && liveMol.atomCount() == 4 && liveBio.chainCount() == 1,
+          "formatVersion 3 rejected without touching live document");
+
+    // 4. Damaged v2 metadata: duplicate cross-residue atomOrds -> chemistryRecoverable == true, fresh-tab recovery keeps file intact
+    QJsonObject dmgJson = ProjectFile::toJsonWithBiopolymer(src, style, page, bio);
+    TextAnnotation note; note.x = 1.0; note.y = 2.0; note.content = QStringLiteral("RecoveredNote"); note.bold = true;
+    EditableMolecule srcWithNote("CCO.CCC");
+    srcWithNote.addTextAnnotation(note);
+    dmgJson = ProjectFile::toJsonWithBiopolymer(srcWithNote, style, page, bio);
+    QJsonObject bioObj = dmgJson[QStringLiteral("biopolymer")].toObject();
+    QJsonArray chainsArr = bioObj[QStringLiteral("chains")].toArray();
+    QJsonObject ch0 = chainsArr[0].toObject();
+    QJsonArray resArr = ch0[QStringLiteral("residues")].toArray();
+    QJsonObject res1Obj = resArr[1].toObject();
+    res1Obj[QStringLiteral("atomOrds")] = QJsonArray{0, 1}; // collides with residue 0!
+    resArr[1] = res1Obj;
+    ch0[QStringLiteral("residues")] = resArr;
+    chainsArr[0] = ch0;
+    bioObj[QStringLiteral("chains")] = chainsArr;
+    dmgJson[QStringLiteral("biopolymer")] = bioObj;
+
+    const QString dmgPath = tmp.filePath(QStringLiteral("m2_damaged.qtsketch"));
+    const QByteArray dmgBytes = QJsonDocument(dmgJson).toJson(QJsonDocument::Indented);
+    QFile dmgFile(dmgPath);
+    if (dmgFile.open(QIODevice::WriteOnly)) {
+        dmgFile.write(dmgBytes);
+        dmgFile.close();
+    }
+
+    const auto dmgDiag = ProjectFile::loadProjectWithDiagnostics(dmgPath, liveMol, loadedStyle, loadedPage, liveBio);
+    CHECK(!dmgDiag.ok && dmgDiag.chemistryRecoverable && liveMol.atomCount() == 4 && liveBio.chainCount() == 1,
+          "duplicate atomOrds rejected with chemistryRecoverable==true and live doc untouched");
+
+    struct TestTabHost : public BiopolymerTabHost {
+        QMap<int, std::shared_ptr<DocumentState>> tabs;
+        int nextId = 1;
+        int active = -1;
+        int prev = -1;
+        TestTabHost() { createFreshTab(); }
+        int activeTabId() const override { return active; }
+        DocumentState* documentStateForTab(int id) override { return tabs.contains(id) ? tabs[id].get() : nullptr; }
+        int createFreshTab() override {
+            prev = active;
+            int id = nextId++;
+            tabs.insert(id, std::make_shared<DocumentState>());
+            active = id;
+            return id;
+        }
+        void dropFreshTab(int id) override {
+            tabs.remove(id);
+            if (active == id) active = tabs.contains(prev) ? prev : -1;
+        }
+        void activateTab(int id) override { if (tabs.contains(id)) active = id; }
+    } host;
+    const int origTab = host.activeTabId();
+    DocumentState* origDoc = host.documentStateForTab(origTab);
+    origDoc->molecule().addBenzeneRing(0.0, 0.0);
+    origDoc->markDirty();
+    const QString origMolBefore = origDoc->molecule().toMolfile().value;
+
+    QString recErr;
+    const int recTab = ProjectFile::recoverChemistryIntoFreshTab(host, dmgPath, &recErr);
+    CHECK(recTab >= 0 && recTab != origTab, "chemistry recovered into fresh tab");
+    DocumentState* recDoc = host.documentStateForTab(recTab);
+    CHECK(recDoc && recDoc->molecule().atomCount() == 6 && !recDoc->hasBiopolymerData() &&
+              recDoc->molecule().textAnnotationCount() == 1 && recDoc->isDirty() &&
+              std::abs(recDoc->drawingStyle().bondLength - 1.8) < 1e-6,
+          "recovered tab keeps chemistry, annotation, style, dirty flag, and empty bio state");
+    CHECK(origDoc->isDirty() && origDoc->molecule().atomCount() == 6 &&
+              origDoc->molecule().toMolfile().value == origMolBefore,
+          "original dirty tab untouched");
+
+    QFile verifyFile(dmgPath);
+    CHECK(verifyFile.open(QIODevice::ReadOnly) && verifyFile.readAll() == dmgBytes,
+          "damaged .qtsketch file on disk untouched byte-for-byte");
+}
+
+static void test_unboundConnectionsReloadAfterDeserializeMol() {
+    std::printf("--- Test: .qtsketch reload preserves unbound connections (bondId=-1) after replace ---\n");
+    QTemporaryDir tmp;
+    CHECK(tmp.isValid(), "unbound temp dir created");
+
+    DocumentState doc;
+    QString err;
+    CHECK(doc.importBiopolymerReplace(QStringLiteral("ACDE"), QStringLiteral("Sequence"), ImportOptions{}, &err),
+          "import ACDE before structure replace");
+    CHECK(doc.biopolymerState().allConnections().size() == 3, "3 peptide connections created");
+
+    EditableMolecule benz;
+    benz.addBenzeneRing(0.0, 0.0);
+    doc.deserializeMol(benz.toMolfile().value, false, true);
+    CHECK(doc.biopolymerState().allConnections().size() == 3, "3 connections retained after unmapped replace");
+    bool allNeg = true;
+    for (const auto& c : doc.biopolymerState().allConnections()) {
+        if (c.bondId != -1) allNeg = false;
+    }
+    CHECK(allNeg, "invalidateAllMappingsUnmapped set bondId=-1 on connections");
+
+    const QString path = tmp.filePath(QStringLiteral("unbound_conn.qtsketch"));
+    CHECK(ProjectFile::saveProjectWithBiopolymer(
+              path, doc.molecule(), doc.drawingStyle(), doc.pageSettings(), doc.biopolymerState()),
+          "save project with unbound connections");
+
+    EditableMolecule loadedMol;
+    DrawingStyle loadedStyle = DrawingStyle::defaults();
+    PageSettings loadedPage = PageSettings::defaults();
+    BiopolymerState loadedBio;
+    const auto diag = ProjectFile::loadProjectWithDiagnostics(path, loadedMol, loadedStyle, loadedPage, loadedBio);
+    CHECK(diag.ok, "project with bondId=-1 connections reloads cleanly");
+    CHECK(loadedBio.chainCount() == 1 && loadedBio.allResidueIds().size() == 4,
+          "reloaded biopolymer preserves chain and 4 residues");
+    CHECK(loadedBio.allConnections().size() == 3, "reloaded biopolymer preserves all 3 unbound connections");
+    bool loadedAllNeg = true;
+    for (const auto& c : loadedBio.allConnections()) {
+        if (c.bondId != -1) loadedAllNeg = false;
+    }
+    CHECK(loadedAllNeg && !loadedBio.isFullyValid(),
+          "reloaded unbound connections remain bondId=-1 and invalidated");
+}
+
 int main() {
     std::printf("Running ProjectFile tests...\n");
     test_wedgeOnNonStereocenterAndBareArrowReload();
@@ -764,6 +962,8 @@ int main() {
     test_loadIgnoresNonPositiveScaleValues();
     test_emptyMolfileClearsPreexistingMoleculeAndRoundTripsMetadata();
     test_richTextAnnotationRoundTripAndLegacyCompat();
+    test_biopolymerM2PersistenceAndRecovery();
+    test_unboundConnectionsReloadAfterDeserializeMol();
     std::printf("Summary: %d passed, %d failed.\n", g_pass, g_fail);
     return g_fail == 0 ? 0 : 1;
 }

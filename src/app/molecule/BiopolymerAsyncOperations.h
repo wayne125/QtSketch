@@ -4,6 +4,8 @@
 
 #include "BiopolymerState.h"
 #include "BiopolymerWorkspace.h"
+#include "BiopolymerExportSession.h"
+#include "BiopolymerVectorExport.h"
 #include <QString>
 #include <QList>
 #include <QMap>
@@ -360,10 +362,14 @@ public:
     OperationId startImport(const QString& format, const QString& seqType, 
                            const QString& data);
     
-    // Start an export operation
+    // Start an export operation (snapshot-isolated)
+    OperationId startExport(const QString& format, BiopolymerExportSnapshot snapshot,
+                            const ExportOptions& options = ExportOptions());
     OperationId startExport(const QString& format, const BiopolymerState& state);
     
-    // Start a vector export operation
+    // Start a vector export operation (snapshot-isolated)
+    OperationId startVectorExport(const QString& format, BiopolymerExportSnapshot snapshot,
+                                  const QMap<QString, QVariant>& options);
     OperationId startVectorExport(const QString& format, const BiopolymerState& state,
                                   const QMap<QString, QVariant>& options);
     
@@ -542,29 +548,31 @@ private:
     QString m_data;
 };
 
-// Export task
+// Export task (snapshot-isolated; never dereferences workspace on worker thread)
 class ExportTask : public AsyncTask {
     Q_OBJECT
     
 public:
     ExportTask(OperationId id, const BiopolymerWorkspace& workspace,
-              const QString& format, const BiopolymerState& state,
+              const QString& format, BiopolymerExportSnapshot snapshot,
+              const ExportOptions& options = ExportOptions(),
               QObject* parent = nullptr);
     
     void execute() override;
     
 private:
     QString m_format;
-    BiopolymerState m_state;
+    BiopolymerExportSnapshot m_snapshot;
+    ExportOptions m_options;
 };
 
-// Vector export task
+// Vector export task (snapshot-isolated; uses real BiopolymerVectorExport)
 class VectorExportTask : public AsyncTask {
     Q_OBJECT
     
 public:
     VectorExportTask(OperationId id, const BiopolymerWorkspace& workspace,
-                    const QString& format, const BiopolymerState& state,
+                    const QString& format, BiopolymerExportSnapshot snapshot,
                     const QMap<QString, QVariant>& options,
                     QObject* parent = nullptr);
     
@@ -572,11 +580,11 @@ public:
     
 private:
     QString m_format;
-    BiopolymerState m_state;
+    BiopolymerExportSnapshot m_snapshot;
     QMap<QString, QVariant> m_options;
 };
 
-// Validation task
+// Validation task (snapshot-isolated)
 class ValidationTask : public AsyncTask {
     Q_OBJECT
     
@@ -587,7 +595,7 @@ public:
     void execute() override;
     
 private:
-    BiopolymerState m_state;
+    BiopolymerExportSnapshot m_snapshot;
 };
 
 #endif // BIOPOLYMERASYNCOPERATIONS_H

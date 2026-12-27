@@ -6,6 +6,7 @@
 #include "app/molecule/SelectionState.h"
 #include "app/molecule/EditCommand.h"
 #include "app/molecule/DocumentState.h"
+#include "app/molecule/IndigoMonomerAdapter.h"
 #include "app/molecule/RenderPrimitives.h"
 #include "app/molecule/ProjectFile.h"
 #include "app/molecule/ReactionAnalysis.h"
@@ -3213,25 +3214,22 @@ static void test_loadBenzene() {
 }
 
 static void test_documentStateBioSequenceViewForwarding() {
-    std::printf("--- Test: DocumentState biopolymer sequence view forwarding ---\n");
+    std::printf("--- Test: M4 distinct Peptide + DNA chains (no A|GT concatenation) ---\n");
     DocumentState doc;
-    bool undoBefore = doc.canUndo();
-    bool dirtyBefore = doc.isDirty();
-
-    doc.buildBioSequenceView(QStringLiteral("ACDE"), QStringLiteral("PEPTIDE"));
-    CHECK(doc.bioMonomers().size() == 4, "buildBioSequenceView forwards correctly");
-    CHECK(doc.bioSeqType() == QStringLiteral("PEPTIDE"), "bioSeqType forwards correctly");
-
-    doc.addBioMonomer(QStringLiteral("F"));
-    CHECK(doc.bioMonomers().size() == 5, "addBioMonomer forwards correctly");
-    CHECK(doc.bioBonds().size() == 4, "bioBonds forwards correctly");
-
-    int lastId = doc.bioMonomers().last().id;
-    doc.deleteBioMonomer(lastId);
-    CHECK(doc.bioMonomers().size() == 4, "deleteBioMonomer forwards correctly");
-
-    CHECK(doc.canUndo() == undoBefore, "none of these calls pushed a history entry");
-    CHECK(doc.isDirty() == dirtyBefore, "none of these calls changed dirty state");
+    const IndigoMonomerAdapter adapter;
+    BiopolymerState bio;
+    ChainExpansionOptions pOpts; pOpts.chainName = QStringLiteral("Pep"); pOpts.centerX = 0.0;
+    ChainExpansionOptions dOpts; dOpts.chainName = QStringLiteral("Dna"); dOpts.centerX = 25.0;
+    const auto pRes = adapter.expandChain(doc.molecule(), bio, PolymerType::Peptide, {QStringLiteral("A")}, pOpts);
+    const auto dRes = adapter.expandChain(doc.molecule(), bio, PolymerType::DNA, {QStringLiteral("G"), QStringLiteral("T")}, dOpts);
+    CHECK(pRes.success && dRes.success, "mixed Peptide + DNA chains expand cleanly");
+    doc.setBiopolymerStateAuthoritative(bio);
+    CHECK(doc.biopolymerChainIds().size() == 2, "two distinct chains stored");
+    CHECK(doc.biopolymerChain(pRes.chainId)->polymerType == PolymerType::Peptide, "chain 1 remains Peptide");
+    CHECK(doc.biopolymerChain(dRes.chainId)->polymerType == PolymerType::DNA, "chain 2 remains DNA");
+    CHECK(doc.biopolymerResidueIdsInChain(pRes.chainId).size() == 1 &&
+              doc.biopolymerResidueIdsInChain(dRes.chainId).size() == 2,
+          "chains stay separate with no A|GT string concatenation");
 }
 
 static void test_setMoleculeName() {
@@ -7007,6 +7005,239 @@ static void test_richTextEditingUndoAndAnnotationLinks() {
           "addText and updateText do not bump chemistryRevision");
 }
 
+static void test_biopolymerM1InvalidationAndHighWaterIds() {
+    std::printf("--- Test: M1 chemical post-mutation invalidation hook & live-drag baseline ---\n");
+    const IndigoMonomerAdapter adapter;
+
+    auto makeTwoChainDoc = [&](DocumentState& doc, int& pepCid, int& dnaCid) {
+        ChainExpansionOptions pOpts; pOpts.chainName = QStringLiteral("Pep"); pOpts.centerX = 0.0;
+        const auto pRes = adapter.expandChain(doc.molecule(), doc.biopolymerState(), PolymerType::Peptide,
+                                              {QStringLiteral("A"), QStringLiteral("G"), QStringLiteral("C"), QStringLiteral("S")}, pOpts);
+        pepCid = pRes.chainId;
+        ChainExpansionOptions dOpts; dOpts.chainName = QStringLiteral("Dna"); dOpts.centerX = 40.0;
+        const auto dRes = adapter.expandChain(doc.molecule(), doc.biopolymerState(), PolymerType::DNA,
+                                              {QStringLiteral("A"), QStringLiteral("C"), QStringLiteral("G"), QStringLiteral("T")}, dOpts);
+        dnaCid = dRes.chainId;
+        doc.syncAndClampBiopolymerHighWater();
+        return pRes.success && dRes.success;
+    };
+
+    auto selectAllInChain = [&](DocumentState& doc, int cid) {
+        doc.clearSelection();
+        for (int rid : doc.biopolymerState().residueIdsInChain(cid)) {
+            for (AtomId aid : doc.biopolymerState().atomsOwnedByResidue(rid)) {
+                doc.addAtomToSelection(aid);
+            }
+        }
+    };
+
+    // 1. Rigid transforms & whole-chain FlipH/FlipV keep all mappings valid
+    {
+        DocumentState doc;
+        int pepCid = -1, dnaCid = -1;
+        CHECK(makeTwoChainDoc(doc, pepCid, dnaCid), "M1 setup two-chain doc");
+        selectAllInChain(doc, pepCid);
+        doc.moveSelectionLive(3.0, 2.0);
+        doc.commitMove();
+        CHECK(doc.biopolymerState().isFullyValid(), "whole-chain move keeps mappings valid");
+
+        selectAllInChain(doc, pepCid);
+        doc.rotateSelectionLive(0.7);
+        doc.commitRotate();
+        CHECK(doc.biopolymerState().isFullyValid(), "whole-chain rotate keeps mappings valid");
+
+        selectAllInChain(doc, pepCid);
+        doc.scaleSelectionLive(1.2, 0.0, 0.0);
+        doc.commitScale();
+        CHECK(doc.biopolymerState().isFullyValid(), "whole-chain scale keeps mappings valid");
+
+        selectAllInChain(doc, pepCid);
+        doc.rotateSelection90CW();
+        doc.rotateSelection90CCW();
+        CHECK(doc.biopolymerState().isFullyValid(), "rotateSelection90CW/CCW keep mappings valid");
+
+        selectAllInChain(doc, pepCid);
+        doc.flipSelectionHorizontal();
+        CHECK(doc.biopolymerState().isFullyValid(), "whole-chain flipSelectionHorizontal keeps mappings valid");
+
+        selectAllInChain(doc, pepCid);
+        doc.flipSelectionVertical();
+        CHECK(doc.biopolymerState().isFullyValid(), "whole-chain flipSelectionVertical keeps mappings valid");
+
+        doc.addText(QStringLiteral("note"), 5.0, 5.0, false, false);
+        CHECK(doc.biopolymerState().isFullyValid(), "non-chemical text edit keeps mappings valid");
+    }
+
+    // 2. Targeted atom/bond/stereo/substituent edits invalidate ONLY the affected residue
+    {
+        DocumentState doc;
+        int pepCid = -1, dnaCid = -1;
+        makeTwoChainDoc(doc, pepCid, dnaCid);
+        const QList<int> pRids = doc.biopolymerState().residueIdsInChain(pepCid);
+        const int alaRid = pRids[0], glyRid = pRids[1], cysRid = pRids[2], serRid = pRids[3];
+
+        // Find Cys S atom (side chain)
+        AtomId cysS = -1;
+        for (AtomId aid : doc.biopolymerState().atomsOwnedByResidue(cysRid)) {
+            if (doc.molecule().atomSymbol(aid) == QLatin1String("S")) { cysS = aid; break; }
+        }
+        CHECK(cysS >= 0, "found Cys sulfur");
+
+        // Label edit on Cys S
+        doc.changeAtomLabel(cysS, QStringLiteral("O"));
+        CHECK(!doc.biopolymerState().residue(cysRid)->isValid &&
+                  doc.biopolymerState().residue(alaRid)->isValid &&
+                  doc.biopolymerState().isChainFullyMapped(dnaCid),
+              "changeAtomLabel invalidates only Cys residue");
+        doc.undo();
+        CHECK(doc.biopolymerState().residue(cysRid)->isValid, "undo restores Cys validity after label edit");
+
+        // Charge, isotope, radical, valence
+        doc.changeAtomCharge(cysS, -1);
+        CHECK(!doc.biopolymerState().residue(cysRid)->isValid && doc.biopolymerState().residue(alaRid)->isValid,
+              "changeAtomCharge invalidates only Cys");
+        doc.undo();
+        doc.changeAtomIsotope(cysS, 34);
+        CHECK(!doc.biopolymerState().residue(cysRid)->isValid, "changeAtomIsotope invalidates Cys");
+        doc.undo();
+        doc.changeAtomRadical(cysS, INDIGO_DOUBLET);
+        CHECK(!doc.biopolymerState().residue(cysRid)->isValid, "changeAtomRadical invalidates Cys");
+        doc.undo();
+        doc.changeAtomValence(cysS, 2);
+        CHECK(!doc.biopolymerState().residue(cysRid)->isValid, "changeAtomValence invalidates Cys");
+        doc.undo();
+
+        // Side-chain bond order edit on Ser C-O
+        AtomId serO = -1, serC = -1;
+        for (AtomId aid : doc.biopolymerState().atomsOwnedByResidue(serRid)) {
+            if (doc.molecule().atomSymbol(aid) == QLatin1String("O")) {
+                const auto neis = doc.molecule().neighborAtomIds(aid);
+                if (neis.size() == 1 && doc.molecule().bondOrder(doc.molecule().findBond(aid, neis[0])) == 1 &&
+                    doc.molecule().neighborAtomIds(neis[0]).size() <= 2) {
+                    serO = aid; serC = neis[0]; break;
+                }
+            }
+        }
+        const BondId serBond = (serO >= 0 && serC >= 0) ? doc.molecule().findBond(serO, serC) : -1;
+        CHECK(serBond >= 0, "found Ser side-chain C-O bond");
+        if (serBond >= 0) {
+            doc.changeBondOrder(serBond, 2);
+            CHECK(!doc.biopolymerState().residue(serRid)->isValid && doc.biopolymerState().residue(alaRid)->isValid,
+                  "changeBondOrder invalidates only Ser");
+            doc.undo();
+            doc.deleteBond(serBond);
+            CHECK(!doc.biopolymerState().residue(serRid)->isValid && doc.biopolymerState().residue(alaRid)->isValid,
+                  "deleteBond (side-chain) invalidates only Ser");
+            doc.undo();
+            doc.deleteAtom(serO);
+            CHECK(!doc.biopolymerState().residue(serRid)->isValid && doc.biopolymerState().residue(alaRid)->isValid,
+                  "deleteAtom (side-chain) invalidates only Ser");
+            doc.undo();
+        }
+
+        // Substituent added onto achiral Gly C-alpha (caught by sorted incidentBonds diff!)
+        AtomId glyCa = -1;
+        for (AtomId aid : doc.biopolymerState().atomsOwnedByResidue(glyRid)) {
+            if (doc.molecule().atomSymbol(aid) == QLatin1String("C")) {
+                bool hasN = false, hasC = false;
+                for (AtomId nei : doc.molecule().neighborAtomIds(aid)) {
+                    if (doc.molecule().atomSymbol(nei) == QLatin1String("N")) hasN = true;
+                    if (doc.molecule().atomSymbol(nei) == QLatin1String("C")) hasC = true;
+                }
+                if (hasN && hasC) { glyCa = aid; break; }
+            }
+        }
+        CHECK(glyCa >= 0, "found achiral Gly C-alpha");
+        const AtomId glySub = doc.addAtom(QStringLiteral("C"), 0.0, -5.0);
+        doc.addBond(glyCa, glySub, 1);
+        CHECK(!doc.biopolymerState().residue(glyRid)->isValid && doc.biopolymerState().residue(alaRid)->isValid,
+              "substituent added to achiral Gly C-alpha invalidates Gly");
+        doc.undo();
+
+        // invertStereo & assignStereoGroup on Ala C-alpha
+        AtomId alaCa = -1;
+        for (AtomId aid : doc.biopolymerState().atomsOwnedByResidue(alaRid)) {
+            if (doc.molecule().stereocenterType(aid) > 0) { alaCa = aid; break; }
+        }
+        CHECK(alaCa >= 0, "found Ala stereocenter");
+        doc.clearSelection();
+        doc.addAtomToSelection(alaCa);
+        CHECK(doc.invertStereo(), "invertStereo succeeds on Ala");
+        CHECK(!doc.biopolymerState().residue(alaRid)->isValid && doc.biopolymerState().residue(cysRid)->isValid,
+              "invertStereo invalidates only Ala");
+        doc.undo();
+
+        doc.clearSelection();
+        doc.addAtomToSelection(alaCa);
+        CHECK(doc.assignStereoGroup(QStringLiteral("or"), 1), "assignStereoGroup succeeds on Ala");
+        CHECK(!doc.biopolymerState().residue(alaRid)->isValid && doc.biopolymerState().residue(cysRid)->isValid,
+              "assignStereoGroup invalidates only Ala");
+        doc.undo();
+
+        // Live drag moving one substituent across wedged Ala C-alpha to invert CIP
+        AtomId alaMe = -1;
+        for (AtomId nei : doc.molecule().neighborAtomIds(alaCa)) {
+            if (doc.molecule().atomSymbol(nei) == QLatin1String("C") && doc.molecule().neighborAtomIds(nei).size() == 1) {
+                alaMe = nei; break;
+            }
+        }
+        CHECK(alaMe >= 0, "found Ala methyl substituent");
+        double cx = 0, cy = 0, mx = 0, my = 0;
+        doc.molecule().atomPos(alaCa, cx, cy);
+        doc.molecule().atomPos(alaMe, mx, my);
+        // Reflect methyl across C-alpha (pushes it to the opposite side, flipping CIP)
+        doc.clearSelection();
+        doc.addAtomToSelection(alaMe);
+        doc.moveSelectionLive(2.0 * (cx - mx), 2.0 * (cy - my));
+        doc.commitMove();
+        CHECK(!doc.biopolymerState().residue(alaRid)->isValid && doc.biopolymerState().residue(cysRid)->isValid,
+              "live drag inverting Ala C-alpha invalidates only Ala");
+        doc.undo();
+        CHECK(doc.biopolymerState().residue(alaRid)->isValid, "undo restores Ala validity after inverting live drag");
+
+        // Backbone peptide bond deletion invalidates chain A while chain B stays valid
+        const BondId pepBond = doc.biopolymerState().connectionBond(alaRid, glyRid);
+        CHECK(pepBond >= 0, "found backbone peptide bond");
+        doc.deleteBond(pepBond);
+        CHECK(!doc.biopolymerState().chain(pepCid)->isValid && doc.biopolymerState().chain(dnaCid)->isValid,
+              "backbone bond deletion invalidates only peptide chain");
+        doc.undo();
+        CHECK(doc.biopolymerState().chain(pepCid)->isValid, "undo restores peptide chain validity");
+    }
+
+    // 3. deserializeMol(..., preserveExtensions=true) marks biopolymer unmapped/invalid; undo restores
+    {
+        DocumentState doc;
+        int pepCid = -1, dnaCid = -1;
+        makeTwoChainDoc(doc, pepCid, dnaCid);
+        const QString molStr = doc.molecule().toMolfile().value;
+        CHECK(doc.deserializeMol(molStr, false, true), "deserializeMol preserveExtensions succeeds");
+        CHECK(!doc.biopolymerState().isFullyValid() && !doc.biopolymerState().chain(pepCid)->isValid,
+              "deserializeMol preserveExtensions invalidates unmapped biopolymer state");
+        doc.undo();
+        CHECK(doc.biopolymerState().isFullyValid(), "undo restores valid mappings after deserializeMol");
+    }
+
+    // 4. biopolymerAuthoritative commands skip reconciliation diff; unrelated paste gets fresh IDs
+    {
+        DocumentState doc;
+        int pepCid = -1, dnaCid = -1;
+        makeTwoChainDoc(doc, pepCid, dnaCid);
+        const QList<int> allRids = doc.biopolymerState().allResidueIds();
+        const QSet<AtomId> ownedBefore = doc.biopolymerState().atomsFromResidues(
+            QSet<int>(allRids.begin(), allRids.end()));
+        const QString benz = EditableMolecule("c1ccccc1").toMolfile().value;
+        const int atomCountBeforePaste = doc.molecule().atomCount();
+        doc.insertStructureAt(benz, 100.0, 100.0);
+        CHECK(doc.molecule().atomCount() == atomCountBeforePaste + 6, "pasting benzene added 6 atoms");
+        CHECK(doc.biopolymerState().isFullyValid(), "pasting separate structure keeps biopolymer valid");
+        for (AtomId aid : doc.molecule().atomIds()) {
+            double x = 0, y = 0; doc.molecule().atomPos(aid, x, y);
+            if (x > 90.0) CHECK(!ownedBefore.contains(aid), "pasted atom got fresh ID outside residue ownership");
+        }
+    }
+}
+
 int main() {
     test_sweep7Regressions();
     test_biopolymerImportReachesDocumentAtoms();
@@ -7160,6 +7391,7 @@ int main() {
     test_phase2StereoInversionAndGroups();
     test_phase3ReactionBalance();
     test_richTextEditingUndoAndAnnotationLinks();
+    test_biopolymerM1InvalidationAndHighWaterIds();
     std::printf("Summary: %d passed, %d failed.\n", g_pass, g_fail);
     return g_fail == 0 ? 0 : 1;
 }

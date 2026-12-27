@@ -72,6 +72,7 @@
 
 class EditableMolecule;
 class BiopolymerState;
+class BiopolymerTabHost;
 
 class ProjectFile {
 public:
@@ -148,6 +149,40 @@ public:
 
     // Validate that a JSON object contains a valid project
     static bool validateProjectJson(const QJsonObject& json, QString& errorMessage);
+
+    // M2 diagnostics & damaged-metadata chemical-only recovery
+    struct LoadDiagnostics {
+        bool ok = false;
+        bool chemistryRecoverable = false;
+        QString errorMessage;
+    };
+
+    static LoadDiagnostics loadProjectWithDiagnostics(
+        const QString& filePath,
+        EditableMolecule& molecule,
+        DrawingStyle& drawingStyle,
+        PageSettings& pageSettings,
+        BiopolymerState& biopolymerState);
+
+    static bool recoverChemistryOnlyFromJson(
+        const QJsonObject& json,
+        EditableMolecule& molecule,
+        DrawingStyle& drawingStyle,
+        PageSettings& pageSettings,
+        BiopolymerState& biopolymerState,
+        QString* outError = nullptr);
+
+    static QString recoverChemistryOnly(
+        const QString& filePath,
+        EditableMolecule& molecule,
+        DrawingStyle& drawingStyle,
+        PageSettings& pageSettings,
+        BiopolymerState& biopolymerState);
+
+    static int recoverChemistryIntoFreshTab(
+        BiopolymerTabHost& host,
+        const QString& filePath,
+        QString* outError = nullptr);
 };
 
 #endif // PROJECTFILE_H

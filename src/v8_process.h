@@ -14,7 +14,9 @@
 #include "app/molecule/ProjectFile.h"
 
 class MSFacade;
+class BiopolymerWorkspace;
 Q_MOC_INCLUDE("app/ms/MSFacade.h")
+Q_MOC_INCLUDE("app/molecule/BiopolymerWorkspace.h")
 
 class V8Process : public QObject {
     Q_OBJECT
@@ -32,6 +34,8 @@ class V8Process : public QObject {
     Q_PROPERTY(int docFontSize READ docFontSize NOTIFY drawingStyleChanged)
     Q_PROPERTY(bool docMonochrome READ docMonochrome NOTIFY drawingStyleChanged)
     Q_PROPERTY(MSFacade* ms READ ms CONSTANT)
+    Q_PROPERTY(BiopolymerWorkspace* bio READ bio CONSTANT)
+    Q_PROPERTY(double chemistryRevision READ chemistryRevision NOTIFY primitivesChanged)
 
 public:
     // Every document runs on DocumentState; there is no other engine.
@@ -51,6 +55,9 @@ public:
     int docFontSize() const;
     bool docMonochrome() const;
     MSFacade* ms() const;
+    BiopolymerWorkspace* bio() const;
+    DocumentState* docState() { return m_docState.get(); }
+    void refreshState() { applyLocalState(); }
 
     Q_INVOKABLE void init();
     Q_INVOKABLE void loadMol(const QString& molfile);
@@ -185,6 +192,8 @@ public:
     // Project file serialization
     Q_INVOKABLE void requestProjectSerialization(const QString& reqId);
     Q_INVOKABLE bool loadProject(const QUrl& fileUrl);
+    Q_INVOKABLE QVariantMap loadProjectWithDiagnostics(const QUrl& fileUrl);
+    Q_INVOKABLE int recoverChemistryToNewTab(const QUrl& fileUrl);
     Q_INVOKABLE bool saveProject(const QUrl& fileUrl);
     Q_INVOKABLE void setDirty(bool dirty);
     // dirty, canUndo, canRedo and showExplicitH now, for a canvas that is created after the
@@ -269,5 +278,6 @@ private:
     QVariantMap m_selection;
     QVariantMap m_overlayState;
     MSFacade* m_ms = nullptr;
+    BiopolymerWorkspace* m_bio = nullptr;
     double getLargestEmptyAngle(const QVariant& atomId, const QVariantMap& primitives);
 };

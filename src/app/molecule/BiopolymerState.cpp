@@ -9,6 +9,7 @@ BiopolymerState::BiopolymerState(const BiopolymerState& other)
       m_nextConnectionId(other.m_nextConnectionId),
       m_nextTerminalId(other.m_nextTerminalId),
       m_nextModificationId(other.m_nextModificationId),
+      m_nextExtendedConnectionId(other.m_nextExtendedConnectionId),
       m_chains(other.m_chains),
       m_residues(other.m_residues),
       m_connections(other.m_connections),
@@ -28,6 +29,7 @@ BiopolymerState& BiopolymerState::operator=(const BiopolymerState& other) {
         m_nextConnectionId = other.m_nextConnectionId;
         m_nextTerminalId = other.m_nextTerminalId;
         m_nextModificationId = other.m_nextModificationId;
+        m_nextExtendedConnectionId = other.m_nextExtendedConnectionId;
         m_chains = other.m_chains;
         m_residues = other.m_residues;
         m_connections = other.m_connections;
@@ -47,7 +49,17 @@ BiopolymerState::~BiopolymerState() = default;
 // ========== Chain Management ==========
 
 int BiopolymerState::addChain(const QString& name, PolymerType type) {
-    int chainId = allocateChainId();
+    return addChainWithId(-1, name, type);
+}
+
+int BiopolymerState::addChainWithId(int requestedChainId, const QString& name, PolymerType type) {
+    int chainId = -1;
+    if (requestedChainId > 0 && !m_chains.contains(requestedChainId)) {
+        chainId = requestedChainId;
+        m_nextChainId = std::max(m_nextChainId, requestedChainId + 1);
+    } else {
+        chainId = allocateChainId();
+    }
     BiopolymerChain chain;
     chain.id = chainId;
     chain.name = name;
@@ -119,17 +131,27 @@ int BiopolymerState::chainCount() const {
 // ========== Residue Management ==========
 
 int BiopolymerState::addResidue(int chainId, const MonomerIdentity& identity, int position) {
+    return addResidueWithId(-1, chainId, identity, position);
+}
+
+int BiopolymerState::addResidueWithId(int requestedResidueId, int chainId, const MonomerIdentity& identity, int position) {
     auto chain = findChain(chainId);
     if (!chain) {
         return -1;
     }
-    
-    int residueId = allocateResidueId();
+
+    int residueId = -1;
+    if (requestedResidueId > 0 && !m_residues.contains(requestedResidueId)) {
+        residueId = requestedResidueId;
+        m_nextResidueId = std::max(m_nextResidueId, requestedResidueId + 1);
+    } else {
+        residueId = allocateResidueId();
+    }
     BiopolymerResidue residue;
     residue.id = residueId;
     residue.chainId = chainId;
     residue.identity = identity;
-    
+
     if (position == -1) {
         residue.sequencePosition = chain->residueIds.size() + 1;
         chain->residueIds.append(residueId);
@@ -141,7 +163,7 @@ int BiopolymerState::addResidue(int chainId, const MonomerIdentity& identity, in
             m_residues[chain->residueIds[i]].sequencePosition = i + 1;
         }
     }
-    
+
     m_residues[residueId] = residue;
     invalidateValidationCache();
     return residueId;
@@ -344,24 +366,95 @@ int BiopolymerState::residueOwningAtom(AtomId atomId) const {
 }
 
 void BiopolymerState::setResidueConnection(int fromResidueId, int toResidueId, BondId bondId, const QString& type) {
+    setResidueConnectionWithId(-1, fromResidueId, toResidueId, bondId, type);
+}
+
+void BiopolymerState::setResidueConnectionWithId(int requestedConnectionId, int fromResidueId, int toResidueId, BondId bondId, const QString& type) {
     // Check if connection already exists
     for (auto& conn : m_connections) {
         if (conn.fromResidueId == fromResidueId && conn.toResidueId == toResidueId) {
             conn.bondId = bondId;
             conn.type = type;
+            if (requestedConnectionId > 0) {
+                bool idUsed = false;
+                for (const auto& other : m_connections) {
+                    if (&other != &conn && other.id == requestedConnectionId) { idUsed = true; break; }
+                }
+                if (!idUsed) {
+                    conn.id = requestedConnectionId;
+                    m_nextConnectionId = std::max(m_nextConnectionId, requestedConnectionId + 1);
+                }
+            }
             invalidateValidationCache();
             return;
         }
     }
-    
-    // Create new connection
+
+    int connId = -1;
+    if (requestedConnectionId > 0) {
+        bool idUsed = false;
+        for (const auto& other : m_connections) {
+            if (other.id == requestedConnectionId) { idUsed = true; break; }
+        }
+        if (!idUsed) {
+            connId = requestedConnectionId;
+            m_nextConnectionId = std::max(m_nextConnectionId, requestedConnectionId + 1);
+        }
+    }
+    if (connId <= 0) {
+        connId = allocateConnectionId();
+    }
+
     BiopolymerConnection conn;
-    conn.id = allocateConnectionId();
+    conn.id = connId;
     conn.fromResidueId = fromResidueId;
     conn.toResidueId = toResidueId;
     conn.bondId = bondId;
     conn.type = type;
     m_connections.append(conn);
+    invalidateValidationCache();
+}
+
+bool BiopolymerState::invalidateResidue(int residueId, const QString& reason) {
+    auto it = m_residues.find(residueId);
+    if (it == m_residues.end()) return false;
+    const bool changed = it->isValid || (!reason.isEmpty() && it->invalidityReason != reason);
+    it->isValid = false;
+    if (!reason.isEmpty()) it->invalidityReason = reason;
+    if (changed) invalidateValidationCache();
+    return changed;
+}
+
+bool BiopolymerState::invalidateChain(int chainId, const QString& reason) {
+    auto it = m_chains.find(chainId);
+    if (it == m_chains.end()) return false;
+    const bool changed = it->isValid || (!reason.isEmpty() && it->invalidityReason != reason);
+    it->isValid = false;
+    if (!reason.isEmpty()) it->invalidityReason = reason;
+    if (changed) invalidateValidationCache();
+    return changed;
+}
+
+void BiopolymerState::invalidateAllMappingsUnmapped(const QString& reason) {
+    for (auto& chain : m_chains) {
+        chain.isValid = false;
+        if (!reason.isEmpty()) chain.invalidityReason = reason;
+        chain.nTerminus.ownerAtomId = -1;
+        chain.cTerminus.ownerAtomId = -1;
+        chain.phosphate5Prime.ownerAtomId = -1;
+        chain.phosphate3Prime.ownerAtomId = -1;
+    }
+    for (auto& res : m_residues) {
+        res.isValid = false;
+        if (!reason.isEmpty()) res.invalidityReason = reason;
+        res.ownedAtomIds.clear();
+        res.nextBondId = -1;
+    }
+    for (auto& conn : m_connections) {
+        conn.bondId = -1;
+    }
+    m_importProvenance.fullyMapped = false;
+    rebuildAtomToResidueMap();
     invalidateValidationCache();
 }
 
@@ -721,20 +814,57 @@ int BiopolymerState::allocateModificationId() {
 }
 
 BiopolymerState::AllIdCounters BiopolymerState::allIdCounters() const {
+    const int extNext = std::max(m_nextExtendedConnectionId,
+                                 m_extConnStore ? m_extConnStore->nextExtendedConnectionId() : 1);
     return {
         m_nextResidueId,
         m_nextChainId,
         m_nextConnectionId,
         m_nextTerminalId,
-        m_nextModificationId
+        m_nextModificationId,
+        extNext
     };
+}
+
+BiopolymerIdCounters BiopolymerState::biopolymerIdCounters() const {
+    const int extNext = std::max(m_nextExtendedConnectionId,
+                                 m_extConnStore ? m_extConnStore->nextExtendedConnectionId() : 1);
+    return {
+        m_nextChainId,
+        m_nextResidueId,
+        m_nextConnectionId,
+        m_nextTerminalId,
+        m_nextModificationId,
+        extNext
+    };
+}
+
+void BiopolymerState::clampIdCounters(const BiopolymerIdCounters& floor) {
+    resetIdCounters(std::max(m_nextResidueId, floor.nextResidueId),
+                    std::max(m_nextChainId, floor.nextChainId),
+                    std::max(m_nextConnectionId, floor.nextConnectionId),
+                    std::max(m_nextTerminalId, floor.nextTerminalId),
+                    std::max(m_nextModificationId, floor.nextModificationId),
+                    std::max(m_nextExtendedConnectionId, floor.nextExtendedConnectionId));
+}
+
+int BiopolymerState::allocateExtendedConnectionId() {
+    if (m_extConnStore) {
+        m_nextExtendedConnectionId = std::max(m_nextExtendedConnectionId,
+                                              m_extConnStore->nextExtendedConnectionId());
+    }
+    const int id = m_nextExtendedConnectionId++;
+    if (m_extConnStore) {
+        m_extConnStore->clampNextExtendedConnectionId(m_nextExtendedConnectionId);
+    }
+    return id;
 }
 
 // ========== Validation ==========
 
 MappingValidity BiopolymerState::validateAllMappings() const {
     MappingValidity validity;
-    
+
     for (int chainId : m_chains.keys()) {
         MappingValidity chainValidity = validateChain(chainId);
         if (!chainValidity.isValid) {
@@ -742,7 +872,20 @@ MappingValidity BiopolymerState::validateAllMappings() const {
             validity.issues.append(chainValidity.issues);
         }
     }
-    
+
+    QHash<AtomId, int> seenOwners;
+    for (auto it = m_residues.cbegin(); it != m_residues.cend(); ++it) {
+        for (AtomId aid : it->ownedAtomIds) {
+            if (seenOwners.contains(aid) && seenOwners.value(aid) != it.key()) {
+                validity.isValid = false;
+                validity.issues.append(QStringLiteral("Atom %1 owned by multiple residues (%2 and %3)")
+                                           .arg(aid).arg(seenOwners.value(aid)).arg(it.key()));
+            } else {
+                seenOwners.insert(aid, it.key());
+            }
+        }
+    }
+
     return validity;
 }
 
@@ -751,29 +894,36 @@ MappingValidity BiopolymerState::validateResidueMapping(int residueId) const {
     if (it == m_residues.end()) {
         return MappingValidity{false, {"Residue not found"}};
     }
-    
+
     const auto& residue = it.value();
     MappingValidity validity;
-    
+
+    if (!residue.isValid) {
+        validity.isValid = false;
+        validity.issues.append(residue.invalidityReason.isEmpty()
+                                   ? QStringLiteral("Residue %1 mapping invalidated").arg(residueId)
+                                   : residue.invalidityReason);
+    }
+
     // Check if residue has atoms
     if (residue.ownedAtomIds.isEmpty()) {
         validity.isValid = false;
         validity.issues.append(QString("Residue %1 has no mapped atoms").arg(residueId));
     }
-    
+
     // Check if residue is in a valid chain
     if (!m_chains.contains(residue.chainId)) {
         validity.isValid = false;
         validity.issues.append(QString("Residue %1 references non-existent chain %2").arg(residueId).arg(residue.chainId));
     }
-    
+
     // Check for duplicate atoms
     QSet<AtomId> uniqueAtoms(residue.ownedAtomIds.begin(), residue.ownedAtomIds.end());
     if (uniqueAtoms.size() != residue.ownedAtomIds.size()) {
         validity.isValid = false;
         validity.issues.append(QString("Residue %1 has duplicate atom IDs").arg(residueId));
     }
-    
+
     return validity;
 }
 
@@ -782,10 +932,17 @@ MappingValidity BiopolymerState::validateChain(int chainId) const {
     if (chainIt == m_chains.end()) {
         return MappingValidity{false, {"Chain not found"}};
     }
-    
+
     const auto& chain = chainIt.value();
     MappingValidity validity;
-    
+
+    if (!chain.isValid) {
+        validity.isValid = false;
+        validity.issues.append(chain.invalidityReason.isEmpty()
+                                   ? QStringLiteral("Chain %1 invalidated").arg(chainId)
+                                   : chain.invalidityReason);
+    }
+
     // Check each residue in the chain
     for (int residueId : chain.residueIds) {
         MappingValidity residueValidity = validateResidueMapping(residueId);
@@ -858,7 +1015,8 @@ int BiopolymerState::allocateConnectionId() {
 }
 
 void BiopolymerState::resetIdCounters(int nextResidueId, int nextChainId, int nextConnectionId,
-                                        int nextTerminalId, int nextModificationId) {
+                                        int nextTerminalId, int nextModificationId,
+                                        int nextExtendedConnectionId) {
     int minRes = 1;
     for (auto it = m_residues.cbegin(); it != m_residues.cend(); ++it) {
         minRes = std::max(minRes, it.key() + 1);
@@ -879,11 +1037,16 @@ void BiopolymerState::resetIdCounters(int nextResidueId, int nextChainId, int ne
     for (auto it = m_modifications.cbegin(); it != m_modifications.cend(); ++it) {
         minMod = std::max(minMod, it.key() + 1);
     }
-    m_nextResidueId = std::max(nextResidueId, minRes);
-    m_nextChainId = std::max(nextChainId, minChain);
-    m_nextConnectionId = std::max(nextConnectionId, minConn);
-    m_nextTerminalId = std::max(nextTerminalId, minTerm);
-    m_nextModificationId = std::max(nextModificationId, minMod);
+    int minExt = m_extConnStore ? std::max(1, m_extConnStore->nextExtendedConnectionId()) : 1;
+    m_nextResidueId = std::max(std::max(1, nextResidueId), minRes);
+    m_nextChainId = std::max(std::max(1, nextChainId), minChain);
+    m_nextConnectionId = std::max(std::max(1, nextConnectionId), minConn);
+    m_nextTerminalId = std::max(std::max(1, nextTerminalId), minTerm);
+    m_nextModificationId = std::max(std::max(1, nextModificationId), minMod);
+    m_nextExtendedConnectionId = std::max(std::max(1, nextExtendedConnectionId), minExt);
+    if (m_extConnStore) {
+        m_extConnStore->clampNextExtendedConnectionId(m_nextExtendedConnectionId);
+    }
 }
 
 BiopolymerState::IdCounters BiopolymerState::idCounters() const {
@@ -911,23 +1074,11 @@ bool BiopolymerState::hasBiopolymerData() const {
 }
 
 bool BiopolymerState::isFullyValid() const {
-    for (int chainId : m_chains.keys()) {
-        if (!isChainFullyMapped(chainId)) {
-            return false;
-        }
-    }
-    return true;
+    return !hasBiopolymerData() || validateAllMappings().isValid;
 }
 
 QList<QString> BiopolymerState::allValidationIssues() const {
-    QList<QString> issues;
-    for (int chainId : m_chains.keys()) {
-        MappingValidity chainValidity = validateChain(chainId);
-        if (!chainValidity.isValid) {
-            issues.append(chainValidity.issues);
-        }
-    }
-    return issues;
+    return validateAllMappings().issues;
 }
 
 // ========== Selection Support ==========
@@ -978,12 +1129,6 @@ PolymerType BiopolymerState::polymerTypeFromString(const QString& str) {
 }
 
 // ========== Serialization Support ==========
-
-void BiopolymerState::prepareForSerialization() {
-    // Clear runtime-only data
-    m_atomToResidue.clear();
-    m_validationCache.clear();
-}
 
 void BiopolymerState::finalizeAfterDeserialization() {
     // Rebuild runtime data

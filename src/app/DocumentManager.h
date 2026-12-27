@@ -6,9 +6,10 @@
 #include <QtQml/qqml.h>
 #include <memory>
 #include "../v8_process.h"
+#include "app/molecule/BiopolymerTabHost.h"
 #include "app/molecule/TemplateLibrary.h"
 
-class DocumentManager : public QObject {
+class DocumentManager : public QObject, public BiopolymerTabHost {
     Q_OBJECT
     QML_NAMED_ELEMENT(DocumentManager)
     QML_SINGLETON
@@ -38,6 +39,13 @@ public:
     // look this up BEFORE closeDocument(docId) removes the mapping.
     Q_INVOKABLE QString recoveryIdFor(int docId) const;
 
+    // BiopolymerTabHost interface (tab-level OpenAsNew + non-destructive recovery)
+    int activeTabId() const override;
+    DocumentState* documentStateForTab(int tabId) override;
+    int createFreshTab() override;
+    void dropFreshTab(int tabId) override;
+    void activateTab(int tabId) override;
+
 signals:
     void docIdsChanged();
     void activeDocIdChanged();
@@ -48,6 +56,7 @@ private:
     QList<int> m_order;
     int m_nextDocId = 1;
     int m_activeDocId = -1;
+    int m_prevActiveBeforeFresh = -1;
 
     // Lazily constructed the first time a C++-engine document is created (addDocument's
     // own body below) -- a JS-only session never pays the cost of parsing ~473 SDF

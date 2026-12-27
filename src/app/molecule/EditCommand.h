@@ -14,6 +14,7 @@ struct EditCommand {
     std::function<void()> execute;
     std::function<void()> invert;
     bool affectsChemistry = true;
+    bool biopolymerAuthoritative = false;
 };
 
 #endif // EDITCOMMAND_H

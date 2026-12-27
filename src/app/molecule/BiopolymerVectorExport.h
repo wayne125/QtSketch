@@ -130,7 +130,8 @@ struct VectorLegend {
 struct VectorExportResult {
     VectorExportFormat format = VectorExportFormat::Svg;
     bool success = false;
-    QString outputData;                 // The generated vector data (SVG XML, PDF binary, etc.)
+    QString outputData;                 // The generated vector data (SVG XML, etc.)
+    QByteArray rawBytes;                // Raw binary payload for binary formats (e.g. PDF)
     QString errorMessage;
     
     // Metadata
@@ -305,7 +306,7 @@ public:
 private:
     // ========== Private Members ==========
     
-    const BiopolymerState& m_state;
+    BiopolymerState m_state;
     
     int m_documentId = -1;
     quint64 m_documentRevision = 0;

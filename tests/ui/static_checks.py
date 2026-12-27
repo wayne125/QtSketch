@@ -274,6 +274,32 @@ def fluent_ribbon_modes_and_split_buttons_wired():
                 f"fractional font.pixelSize literal in {rel} (QML requires int)")
 
 
+@rule
+def biopolymer_m4_workspace_and_m6_quarantine():
+    seq_view_path = os.path.join(ROOT, "BiopolymerSequenceView.qml")
+    require(not os.path.exists(seq_view_path), "BiopolymerSequenceView.qml must be retired")
+    mw = read("MainWindow.qml")
+    require("BiopolymerSequenceView" not in mw and "biopolymerSeqView" not in mw,
+            "MainWindow.qml still references retired BiopolymerSequenceView")
+    require(os.path.exists(os.path.join(ROOT, "BiopolymerWorkspacePane.qml")),
+            "BiopolymerWorkspacePane.qml missing")
+    require(os.path.exists(os.path.join(ROOT, "components", "BiopolymerImportExportDrawer.qml")),
+            "components/BiopolymerImportExportDrawer.qml missing")
+    require("BiopolymerWorkspacePane {" in mw,
+            "BiopolymerWorkspacePane must be instantiated in MainWindow.qml")
+    pane = read("BiopolymerWorkspacePane.qml")
+    for token in ("FocusRing {", "reuseItems: true", "BiopolymerUi.isSameRowAdjacent"):
+        require(token in pane, f"missing {token} in BiopolymerWorkspacePane.qml")
+    for label in ("Terminals", "Mods", "S-S"):
+        require(re.search(rf'text:\s*"{re.escape(label)}"[^\r\n}}]*enabled:\s*false[ \t]*(?:[;\r\n}}]|$)', pane),
+                f"M6 control {label!r} must remain disabled in Release 1")
+    drawer = read("components/BiopolymerImportExportDrawer.qml")
+    for token in ('"Schematic SVG"', '"Schematic PDF"'):
+        require(token in drawer, f"missing {token} in components/BiopolymerImportExportDrawer.qml")
+    for token in ("Theme.effectiveDurationFast", "Theme.selectionFeedbackDuration"):
+        require(token in pane, f"missing {token} in BiopolymerWorkspacePane.qml")
+
+
 def main():
     failed = 0
     for fn in RULES:

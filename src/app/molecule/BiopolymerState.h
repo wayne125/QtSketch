@@ -27,6 +27,7 @@
 #include <QMap>
 #include <QSet>
 #include <QDateTime>
+#include <algorithm>
 #include <memory>
 #include "EditableMolecule.h"
 #include "BiopolymerModification.h"
@@ -38,6 +39,30 @@ public:
     virtual std::unique_ptr<AbstractExtendedConnectionStore> clone() const = 0;
     virtual void onResidueDeleted(int residueId) = 0;
     virtual void onChainRemoved(int chainId) = 0;
+    virtual int nextExtendedConnectionId() const = 0;
+    virtual void clampNextExtendedConnectionId(int minNextId) = 0;
+};
+
+struct BiopolymerIdCounters {
+    int nextChainId = 1;
+    int nextResidueId = 1;
+    int nextConnectionId = 1;
+    int nextTerminalId = 1;
+    int nextModificationId = 1;
+    int nextExtendedConnectionId = 1;
+
+    static BiopolymerIdCounters maxOf(const BiopolymerIdCounters& a, const BiopolymerIdCounters& b) {
+        return {
+            std::max(a.nextChainId, b.nextChainId),
+            std::max(a.nextResidueId, b.nextResidueId),
+            std::max(a.nextConnectionId, b.nextConnectionId),
+            std::max(a.nextTerminalId, b.nextTerminalId),
+            std::max(a.nextModificationId, b.nextModificationId),
+            std::max(a.nextExtendedConnectionId, b.nextExtendedConnectionId)
+        };
+    }
+
+    bool operator==(const BiopolymerIdCounters& other) const = default;
 };
 
 using AtomId = int;
@@ -164,6 +189,7 @@ public:
     
     // Create a new chain with a unique ID
     int addChain(const QString& name, PolymerType type);
+    int addChainWithId(int requestedChainId, const QString& name, PolymerType type);
     
     // Remove a chain and all its residues
     bool removeChain(int chainId);
@@ -185,6 +211,7 @@ public:
     
     // Add a residue to a chain
     int addResidue(int chainId, const MonomerIdentity& identity, int position = -1);
+    int addResidueWithId(int requestedResidueId, int chainId, const MonomerIdentity& identity, int position = -1);
     
     // Insert a residue before an existing residue in a chain
     int insertResidueBefore(int chainId, int beforeResidueId, const MonomerIdentity& identity);
@@ -234,6 +261,12 @@ public:
     
     // Set the bond connecting two residues
     void setResidueConnection(int fromResidueId, int toResidueId, BondId bondId, const QString& type);
+    void setResidueConnectionWithId(int requestedConnectionId, int fromResidueId, int toResidueId, BondId bondId, const QString& type);
+
+    // Explicit mapping invalidation helpers (M1 chemical hook & deserializeMol)
+    bool invalidateResidue(int residueId, const QString& reason);
+    bool invalidateChain(int chainId, const QString& reason);
+    void invalidateAllMappingsUnmapped(const QString& reason);
 
     // Remove the connection between two residues
     bool removeResidueConnection(int fromResidueId, int toResidueId);
@@ -338,15 +371,20 @@ public:
     // Allocate a new unique modification ID
     int allocateModificationId();
 
-    // Get next ID counters including modifications and terminals
+    // Get next ID counters including modifications, terminals, and extended connections
     struct AllIdCounters {
         int nextResidueId = 1;
         int nextChainId = 1;
         int nextConnectionId = 1;
         int nextTerminalId = 1;
         int nextModificationId = 1;
+        int nextExtendedConnectionId = 1;
     };
     AllIdCounters allIdCounters() const;
+
+    BiopolymerIdCounters biopolymerIdCounters() const;
+    void clampIdCounters(const BiopolymerIdCounters& floor);
+    int allocateExtendedConnectionId();
     
     // ========== Validation ==========
     
@@ -416,7 +454,8 @@ public:
     
     // Reset ID counters (used for deserialization)
     void resetIdCounters(int nextResidueId, int nextChainId, int nextConnectionId,
-                        int nextTerminalId = 1, int nextModificationId = 1);
+                        int nextTerminalId = 1, int nextModificationId = 1,
+                        int nextExtendedConnectionId = 1);
     
     // Get current ID counters (for serialization)
     struct IdCounters {
@@ -468,10 +507,7 @@ public:
     static PolymerType polymerTypeFromString(const QString& str);
     
     // ========== Serialization Support ==========
-    
-    // Prepare for serialization (clear any runtime-only data)
-    void prepareForSerialization();
-    
+
     // Finalize after deserialization (rebuild any runtime data)
     void finalizeAfterDeserialization();
 
@@ -487,6 +523,7 @@ private:
     int m_nextConnectionId = 1;
     int m_nextTerminalId = 1;
     int m_nextModificationId = 1;
+    int m_nextExtendedConnectionId = 1;
     
     // Data storage
     QMap<int, BiopolymerChain> m_chains;

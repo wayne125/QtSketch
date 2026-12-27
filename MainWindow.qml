@@ -1894,9 +1894,6 @@ ApplicationWindow {
                 },
                 clipboard_preview: (data) => {
                     if (activeCanvas) activeCanvas.clipboardPreview = data === "null" ? null : JSON.parse(data);
-                },
-                biopolymer_seq_view: (data) => {
-                    biopolymerSeqView.openSnapshot(data);
                 }
             })
 
@@ -2866,7 +2863,8 @@ ApplicationWindow {
                     if (!pressed) return
                     const curY = mapToItem(null, 0, mouse.y).y
                     const delta = startGlobalY - curY
-                    const otherH = window.msPanelVisible ? window.msPanelHeight : 0
+                    const otherH = (window.msPanelVisible ? window.msPanelHeight : 0) +
+                                   (window.biopolymerWorkspaceVisible ? window.biopolymerWorkspaceHeight : 0)
                     const maxH = Math.min(window.height * 0.55, window.height - otherH - 260)
                     window.stoichiometryPanelHeight = Math.max(160, Math.min(maxH, startHeight + delta))
                 }
@@ -2905,7 +2903,8 @@ ApplicationWindow {
                     if (!pressed) return
                     const curY = mapToItem(null, 0, mouse.y).y
                     const delta = startGlobalY - curY
-                    const otherH = window.stoichiometryPanelVisible ? window.stoichiometryPanelHeight : 0
+                    const otherH = (window.stoichiometryPanelVisible ? window.stoichiometryPanelHeight : 0) +
+                                   (window.biopolymerWorkspaceVisible ? window.biopolymerWorkspaceHeight : 0)
                     const maxH = Math.min(window.height * 0.65, window.height - otherH - 260)
                     window.msPanelHeight = Math.max(170, Math.min(maxH, startHeight + delta))
                 }
@@ -2921,6 +2920,57 @@ ApplicationWindow {
             onImportRequested: fileDialogsGroup.msOpenDialog.open()
             onExportRequested: fileDialogsGroup.msExportDialog.open()
             onCloseRequested: window.msPanelVisible = false
+        }
+
+        // Resizable splitter + Fluent 2 Biopolymer Workspace pane (M4)
+        Rectangle {
+            visible: window.biopolymerWorkspaceVisible
+            Layout.fillWidth: true
+            Layout.preferredHeight: 5
+            color: bioSplitterMouse.containsMouse || bioSplitterMouse.pressed ? Theme.accent : Theme.outline
+
+            MouseArea {
+                id: bioSplitterMouse
+                anchors.fill: parent
+                hoverEnabled: true
+                cursorShape: Qt.SizeVerCursor
+                property real startGlobalY: 0
+                property real startHeight: 260
+                onPressed: function(mouse) {
+                    startGlobalY = mapToItem(null, 0, mouse.y).y
+                    startHeight = window.biopolymerWorkspaceHeight
+                }
+                onPositionChanged: function(mouse) {
+                    if (!pressed) return
+                    const curY = mapToItem(null, 0, mouse.y).y
+                    const delta = startGlobalY - curY
+                    const otherH = (window.stoichiometryPanelVisible ? window.stoichiometryPanelHeight : 0) +
+                                   (window.msPanelVisible ? window.msPanelHeight : 0)
+                    const maxH = Math.min(window.height * 0.65, window.height - otherH - 260)
+                    window.biopolymerWorkspaceHeight = Math.max(190, Math.min(maxH, startHeight + delta))
+                }
+            }
+        }
+
+        BiopolymerWorkspacePane {
+            id: biopolymerWorkspacePane
+            visible: window.biopolymerWorkspaceVisible
+            Layout.fillWidth: true
+            Layout.preferredHeight: window.biopolymerWorkspaceVisible ? window.biopolymerWorkspaceHeight : 0
+            sketch: window.activeSketch
+            win: window
+            onCloseRequested: window.biopolymerWorkspaceVisible = false
+            onImportCommitted: function(mode, sourceUrl, newTabId) {
+                if (mode === "replace" && DocumentManager.activeDocId >= 0) {
+                    window.clearDocSaveAssociation(DocumentManager.activeDocId)
+                }
+                if (sourceUrl && sourceUrl.toString() !== "") {
+                    const targetDocId = (mode === "open_as_new" && newTabId >= 0) ? newTabId : DocumentManager.activeDocId
+                    if (targetDocId >= 0) {
+                        window.setImportedDocTitle(targetDocId, sourceUrl)
+                    }
+                }
+            }
         }
 
         // Bottom bar: quick-atom picker + status/zoom controls, merged into
@@ -3223,6 +3273,19 @@ ApplicationWindow {
     property real msPanelHeight: 270
     property bool stoichiometryPanelVisible: false
     property real stoichiometryPanelHeight: 230
+    property bool biopolymerWorkspaceVisible: false
+    property real biopolymerWorkspaceHeight: 260
+
+    function toggleBiopolymerWorkspace() {
+        biopolymerWorkspaceVisible = !biopolymerWorkspaceVisible
+    }
+
+    function openBiopolymerWorkspace(drawerTab) {
+        biopolymerWorkspaceVisible = true
+        if (drawerTab && biopolymerWorkspacePane) {
+            biopolymerWorkspacePane.openDrawerTab(drawerTab)
+        }
+    }
     property bool _forceOpenBatchPicker: false
     property string _pendingBatchAction: "scaffold"
     property var _pendingBatchLabels: []
@@ -3578,22 +3641,18 @@ ApplicationWindow {
         }
         const fileStr = fileUrl.toString().toLowerCase()
         if (fileStr.endsWith(".fasta") || fileStr.endsWith(".fa")) {
-            window.isProcessing = true
-            window.tagAsync("biopolymer")
-            window._pendingBioImportUrl = fileUrl
-            indigoSvc.loadBioFasta(data, window.inferFastaSeqType(data))
+            const rawType = window.inferFastaSeqType(data)
+            const fallbackType = rawType === "DNA" ? "DNA" : (rawType === "RNA" ? "RNA" : "Peptide")
+            window.openBiopolymerWorkspace("import")
+            biopolymerWorkspacePane.openImportDraft(data, "FASTA", fallbackType, fileUrl)
             return true
         } else if (fileStr.endsWith(".helm")) {
-            window.isProcessing = true
-            window.tagAsync("biopolymer")
-            window._pendingBioImportUrl = fileUrl
-            indigoSvc.loadBioHelm(data)
+            window.openBiopolymerWorkspace("import")
+            biopolymerWorkspacePane.openImportDraft(data, "HELM", "Peptide", fileUrl)
             return true
         } else if (fileStr.endsWith(".idt")) {
-            window.isProcessing = true
-            window.tagAsync("biopolymer")
-            window._pendingBioImportUrl = fileUrl
-            indigoSvc.loadBioIdt(data)
+            window.openBiopolymerWorkspace("import")
+            biopolymerWorkspacePane.openImportDraft(data, "IDT", "DNA", fileUrl)
             return true
         } else {
             let fmt = "mol"
@@ -3616,7 +3675,8 @@ ApplicationWindow {
                 // A project load clears the undo history, so unsaved work in this tab
                 // could not be recovered: open the project in a new tab instead.
                 const addedId = window.freshTabIfUnsaved()
-                const loaded = activeSketch ? activeSketch.loadProject(fileUrl) : false
+                const diag = activeSketch ? activeSketch.loadProjectWithDiagnostics(fileUrl) : { ok: false, error: "No active document.", chemistryRecoverable: false }
+                const loaded = !!diag.ok
                 if (loaded) {
                     window.syncUiFromDocumentPageSettings(activeSketch.getPageSettings())
                     if (activeCanvas) activeCanvas.fitToMolecule()
@@ -3624,10 +3684,18 @@ ApplicationWindow {
                     setDocFile(DocumentManager.activeDocId, fileUrl)
                 } else {
                     window.dropFreshTab(addedId)
-                    messageDialogsGroup.workerErrorDialog.errorText =
-                        "Open failed: could not load the project file " + fileUrl + ". The previously open document is unchanged."
-                    messageDialogsGroup.workerErrorDialog.severe = false
-                    messageDialogsGroup.workerErrorDialog.open()
+                    if (diag.chemistryRecoverable) {
+                        bioRecoveryDialog.pendingUrl = fileUrl
+                        bioRecoveryDialog.errorText = diag.error || "Biopolymer metadata is incompatible or corrupted."
+                        bioRecoveryDialog.open()
+                    } else {
+                        messageDialogsGroup.workerErrorDialog.errorText =
+                            "Open failed: could not load the project file " + fileUrl +
+                            (diag.error ? (" (" + diag.error + ")") : "") +
+                            ". The previously open document is unchanged."
+                        messageDialogsGroup.workerErrorDialog.severe = false
+                        messageDialogsGroup.workerErrorDialog.open()
+                    }
                 }
                 return loaded
             } else if (activeCanvas) {
@@ -3677,7 +3745,7 @@ ApplicationWindow {
     Shortcut {
         sequence: "Ctrl+B"
         enabled: !(window.activeCanvas && (window.activeCanvas.isEditingText || window.activeCanvas.selectedTextId >= 0))
-        onActivated: biopolymerDialog.open()
+        onActivated: window.toggleBiopolymerWorkspace()
     }
 
     Shortcut {
@@ -3730,16 +3798,38 @@ ApplicationWindow {
         canvas: window.activeCanvas
     }
 
-    BiopolymerSequenceView {
-        id: biopolymerSeqView
-        sketch: window.activeSketch
+    MessageDialog {
+        id: bioRecoveryDialog
+        property url pendingUrl: ""
+        property string errorText: ""
+        title: "Biopolymer Metadata Incompatible"
+        buttons: MessageDialog.Yes | MessageDialog.Cancel
+        text: errorText + "\n\nRecover chemistry only into a new tab?"
+        onButtonClicked: function(button) {
+            if (button === MessageDialog.Yes && activeSketch && pendingUrl.toString().length > 0) {
+                const newId = activeSketch.recoverChemistryToNewTab(pendingUrl)
+                if (newId >= 0) {
+                    window.setImportedDocTitle(newId, pendingUrl)
+                    if (activeCanvas) activeCanvas.fitToMolecule()
+                    window.centerViewOnPage()
+                } else {
+                    messageDialogsGroup.workerErrorDialog.errorText =
+                        "Chemistry recovery failed for " + pendingUrl + "."
+                    messageDialogsGroup.workerErrorDialog.severe = false
+                    messageDialogsGroup.workerErrorDialog.open()
+                }
+            }
+        }
     }
 
     BiopolymerDialog {
         id: biopolymerDialog
 
         onPreviewSequenceViewRequested: function(seqType, text) {
-            if (activeSketch) activeSketch.sendCommand("bioBuildSequenceView", [text, seqType])
+            biopolymerDialog.close()
+            window.openBiopolymerWorkspace("import")
+            const fallbackType = seqType === "DNA" ? "DNA" : (seqType === "RNA" ? "RNA" : "Peptide")
+            biopolymerWorkspacePane.openImportDraft(text, "Sequence", fallbackType)
         }
 
         onLoadRequested: function(format, seqType, text) {

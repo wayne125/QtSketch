@@ -190,6 +190,22 @@ struct ExportValidation {
     void merge(const ExportValidation& other);
 };
 
+// ========== Immutable Export Snapshot ==========
+
+// Deep value snapshot passed into export sessions and background worker tasks
+// so exports never dereference live DocumentState/BiopolymerWorkspace objects.
+struct BiopolymerExportSnapshot {
+    int documentId = -1;
+    quint64 documentRevision = 0;
+    QString documentName = QStringLiteral("Untitled");
+    BiopolymerState bioState;
+
+    static BiopolymerExportSnapshot capture(const BiopolymerState& state,
+                                            int documentId = -1,
+                                            quint64 documentRevision = 0,
+                                            const QString& documentName = QStringLiteral("Untitled"));
+};
+
 // ========== BiopolymerExportSession ==========
 
 // Session for managing biopolymer export operations
@@ -201,17 +217,22 @@ struct ExportValidation {
 // - Management of export drafts and results
 //
 // Design principle: Export never modifies the document. All export operations
-// are read-only and produce isolated results.
+// operate exclusively on an owned immutable BiopolymerExportSnapshot copy.
 class BiopolymerExportSession {
 public:
     // Request ID type for tracking export operations
     using RequestId = int;
     
-    // Constructor
+    // Primary snapshot constructor (zero live references)
+    explicit BiopolymerExportSession(BiopolymerExportSnapshot snapshot);
+
+    // Compatibility constructors (copy state by value; never retain live refs)
     explicit BiopolymerExportSession(const BiopolymerState& state, 
                                       const BiopolymerWorkspace& workspace);
     explicit BiopolymerExportSession(const BiopolymerState& state,
                                       const BiopolymerWorkspace* workspace = nullptr);
+
+    const BiopolymerExportSnapshot& snapshot() const { return m_snapshot; }
     
     // Initialize session with document information
     void initialize(int documentId, quint64 documentRevision, const QString& documentName);
@@ -356,12 +377,7 @@ public:
 private:
     // ========== Private Members ==========
     
-    const BiopolymerState& m_state;
-    const BiopolymerWorkspace* m_workspace = nullptr;
-    
-    int m_documentId = -1;
-    quint64 m_documentRevision = 0;
-    QString m_documentName;
+    BiopolymerExportSnapshot m_snapshot;
     
     mutable ExportResult m_lastResult;
     

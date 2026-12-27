@@ -1,4 +1,5 @@
 #include "DocumentManager.h"
+#include "app/molecule/BiopolymerWorkspace.h"
 #include <QCoreApplication>
 #include <QDebug>
 #include <QDir>
@@ -77,6 +78,7 @@ int DocumentManager::addDocument() {
             tplPath(QStringLiteral("salts-and-solvents.sdf")));
     }
     auto *proc = new V8Process(this, m_templateLibrary.get());
+    if (proc->bio()) proc->bio()->setTabHost(this);
     QTimer::singleShot(0, proc, [proc]() { proc->init(); });
     m_documents.insert(docId, proc);
     m_recoveryIds.insert(docId, QUuid::createUuid().toString(QUuid::WithoutBraces));
@@ -108,4 +110,36 @@ QObject* DocumentManager::documentFor(int docId) const {
 
 QString DocumentManager::recoveryIdFor(int docId) const {
     return m_recoveryIds.value(docId, QString::number(docId));
+}
+
+int DocumentManager::activeTabId() const {
+    return m_activeDocId;
+}
+
+DocumentState* DocumentManager::documentStateForTab(int tabId) {
+    V8Process* proc = m_documents.value(tabId, nullptr);
+    return proc ? proc->docState() : nullptr;
+}
+
+int DocumentManager::createFreshTab() {
+    m_prevActiveBeforeFresh = m_activeDocId;
+    return addDocument();
+}
+
+void DocumentManager::dropFreshTab(int tabId) {
+    if (!m_documents.contains(tabId)) return;
+    closeDocument(tabId);
+    if (m_prevActiveBeforeFresh >= 0 && m_documents.contains(m_prevActiveBeforeFresh)) {
+        setActiveDocId(m_prevActiveBeforeFresh);
+    }
+    m_prevActiveBeforeFresh = -1;
+}
+
+void DocumentManager::activateTab(int tabId) {
+    if (!m_documents.contains(tabId)) return;
+    setActiveDocId(tabId);
+    if (V8Process* proc = m_documents.value(tabId, nullptr)) {
+        proc->refreshState();
+    }
+    m_prevActiveBeforeFresh = -1;
 }

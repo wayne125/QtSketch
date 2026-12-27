@@ -7,13 +7,18 @@
 // These commands wrap import operations to make them undoable.
 // Import can either create a new document or replace the current one.
 
+#include <atomic>
 #include <functional>
+#include <memory>
 #include <QList>
 #include <QMap>
+#include <QObject>
 #include <QSet>
 #include <QString>
 #include "EditCommand.h"
 #include "BiopolymerImportSession.h"
+#include "BiopolymerTabHost.h"
+#include "MoleculeSnapshot.h"
 
 using AtomId = int;
 using BondId = int;
@@ -51,8 +56,8 @@ public:
     QString format;
     QString sourceFormat;
     
-    // Previous state (for undo)
-    EditableMolecule* previousMolecule = nullptr;
+    // Previous state (for undo) using lossless MoleculeSnapshot
+    std::shared_ptr<MoleculeSnapshot> previousMoleculeSnapshot;
     BiopolymerState* previousBiopolymerState = nullptr;
     bool owned = false;
     
@@ -79,8 +84,8 @@ public:
     QString format;
     QString sourceFormat;
     
-    // Previous state
-    EditableMolecule* previousMolecule = nullptr;
+    // Previous state using lossless MoleculeSnapshot
+    std::shared_ptr<MoleculeSnapshot> previousMoleculeSnapshot;
     BiopolymerState* previousBiopolymerState = nullptr;
     bool owned = false;
     
@@ -166,6 +171,11 @@ public:
                                     EditableMolecule& molecule, BiopolymerState& bioState,
                                     ImportMode mode);
     
+    // Tab-level import via BiopolymerTabHost (OpenAsNew creates/rolls back a new tab; Replace pushes 1 undo step)
+    ImportResult importWithTabHost(BiopolymerTabHost& host,
+                                 BiopolymerImportSession& session,
+                                 ImportMode mode);
+
     // Abort import session
     void abortImportSession(BiopolymerImportSession* session);
     
@@ -190,8 +200,42 @@ private:
                          BiopolymerImportSession& session, ImportMode mode);
     
     void restorePreviousState(EditableMolecule& molecule, BiopolymerState& bioState,
-                              EditableMolecule* previousMolecule, 
+                              const std::shared_ptr<MoleculeSnapshot>& previousMoleculeSnapshot,
                               BiopolymerState* previousBiopolymerState) const;
+};
+
+struct BiopolymerImportRequestToken {
+    quint64 requestId = 0;
+    int docId = -1;
+    quint64 docRev = 0;
+    quint64 draftRev = 0;
+    BiopolymerImportManager::ImportMode mode = BiopolymerImportManager::ImportMode::OpenAsNew;
+};
+
+class BiopolymerAsyncImportCoordinator : public QObject {
+    Q_OBJECT
+public:
+    explicit BiopolymerAsyncImportCoordinator(QObject* parent = nullptr);
+
+    void setDraftRevision(quint64 draftRev) { m_currentDraftRev = draftRev; }
+    quint64 currentDraftRevision() const { return m_currentDraftRev; }
+
+    BiopolymerImportRequestToken submit(BiopolymerTabHost& host,
+                                        const BiopolymerImportSession& session,
+                                        BiopolymerImportManager::ImportMode mode);
+    void cancel();
+    bool isRunning() const { return m_activeRequestId != 0 && m_inFlightCount > 0; }
+
+signals:
+    void importCompleted(quint64 requestId, bool committed, bool discarded,
+                         const QString& errorMessage, int resultTabId);
+
+private:
+    quint64 m_nextRequestId = 1;
+    quint64 m_activeRequestId = 0;
+    quint64 m_currentDraftRev = 1;
+    int m_inFlightCount = 0;
+    std::shared_ptr<std::atomic<bool>> m_activeCancel;
 };
 
 #endif // BIOPOLYMERIMPORTCOMMANDS_H

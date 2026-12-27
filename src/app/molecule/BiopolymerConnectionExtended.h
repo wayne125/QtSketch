@@ -291,6 +291,7 @@ public:
 class ExtendedConnectionValidator {
 public:
     explicit ExtendedConnectionValidator(const BiopolymerState& state);
+    ExtendedConnectionValidator(const BiopolymerState& state, const EditableMolecule& molecule);
     ~ExtendedConnectionValidator();
     
     // Validation
@@ -334,6 +335,7 @@ public:
     
 private:
     const BiopolymerState& m_state;
+    const EditableMolecule* m_molecule = nullptr;
     
     bool checkResidueExistence(int residueId) const;
     bool checkChainExistence(int chainId) const;
