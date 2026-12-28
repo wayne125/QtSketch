@@ -7894,7 +7894,6 @@ static void test_phase1aRescaleFlagAndChainAngle() {
     }
 }
 
-
 // PR #32 review: Settings Apply is one undo step; rescale input is bounded; a drawing with
 // only extension geometry rescales about its own centre, not the origin.
 static void test_pr32DocumentSettingsApplyRegressions() {
@@ -7984,6 +7983,70 @@ static void test_pr32DocumentSettingsApplyRegressions() {
         doc.molecule().rxnArrowEndpoints(arr, nx1, ny1, nx2, ny2);
         CHECK(std::abs(nx1 - x1) < 1e-9 && std::abs(ny1 - y1) < 1e-9 && std::abs(nx2 - x2) < 1e-9 && std::abs(ny2 - y2) < 1e-9,
               "undo restores the arrow exactly");
+    }
+}
+
+static void test_phase3DualUndoBudget() {
+    std::printf("--- Test: Phase 3 dual step + memory undo budget ---\n");
+    {
+        DocumentState doc;
+        doc.setUndoLimits(200, 64ULL * 1024ULL * 1024ULL);
+        for (int i = 0; i < 120; ++i) {
+            doc.addAtom(QStringLiteral("C"), i * 2.0, 0.0);
+        }
+        int undos = 0;
+        while (doc.canUndo() && undos <= 130) { doc.undo(); ++undos; }
+        CHECK(undos == 120, "undoMaxSteps=200 retains all 120 commands");
+        doc.setUndoLimits(25, 64ULL * 1024ULL * 1024ULL);
+        CHECK(doc.historyCount() == 25, "lowering undoMaxSteps to 25 evicts excess history live");
+    }
+    {
+        DocumentState doc;
+        doc.setUndoLimits(200, 1024ULL * 1024ULL); // 1 MiB
+        const QByteArray img512k(512 * 1024, 'A');
+        doc.addImage(img512k, 0.0, 0.0, 1.0, 1.0);
+        doc.addImage(img512k, 2.0, 0.0, 1.0, 1.0);
+        doc.addImage(img512k, 4.0, 0.0, 1.0, 1.0);
+        CHECK(doc.historyCount() == 1 && doc.canUndo(),
+              "1 MiB budget evicts older 512 KiB image commands while keeping latest 1 undoable");
+
+        const QByteArray img2m(2 * 1024 * 1024, 'B');
+        doc.addImage(img2m, 6.0, 0.0, 1.0, 1.0);
+        CHECK(doc.historyCount() == 1 && doc.canUndo(),
+              "single command larger than budget is retained so latest edit stays undoable");
+        doc.undo();
+        CHECK(doc.molecule().imageCount() == 3, "oversized latest command can still be undone");
+    }
+    {
+        DocumentState doc;
+        doc.setUndoLimits(50, 64ULL * 1024ULL * 1024ULL);
+        for (int i = 0; i < 6; ++i) doc.addAtom(QStringLiteral("C"), i * 2.0, 0.0);
+        for (int i = 0; i < 5; ++i) doc.undo();
+        doc.setUndoLimits(3, 64ULL * 1024ULL * 1024ULL);
+        CHECK(doc.historyCount() == 3 && doc.canUndo() && doc.canRedo(),
+              "live reduction trims future redo entries when history pointer sits at 0");
+    }
+    // Snapshot-backed edits automatically account for cloned embedded PNG bytes
+    {
+        DocumentState doc;
+        doc.setUndoLimits(200, 1024ULL * 1024ULL); // 1 MiB
+        AtomId a1 = doc.addAtom(QStringLiteral("C"), 0.0, 0.0);
+        AtomId a2 = doc.addAtom(QStringLiteral("C"), 2.0, 0.0);
+        AtomId a3 = doc.addAtom(QStringLiteral("C"), 4.0, 0.0);
+        const QByteArray img600k(600 * 1024, 'Z');
+        doc.addImage(img600k, 1.0, 1.0, 1.0, 1.0);
+        doc.changeAtomLabel(a1, QStringLiteral("N"));
+        doc.changeAtomLabel(a2, QStringLiteral("O"));
+        doc.changeAtomLabel(a3, QStringLiteral("S"));
+        CHECK(doc.historyCount() == 1 && doc.currentHistoryBytes() <= 1024ULL * 1024ULL,
+              "snapshot-backed edits count cloned 600 KiB image and stay within 1 MiB budget");
+    }
+    // Variable-length SDF fields are counted in ExtensionData::estimatedBytes()
+    {
+        ExtensionData ext;
+        ext.sdfFields.append({QStringLiteral("BIG_FIELD"), QString(512 * 1024, QLatin1Char('X'))});
+        CHECK(ext.estimatedBytes() >= 1024ULL * 1024ULL,
+              "ExtensionData::estimatedBytes counts variable-length SDF field UTF-16 payload");
     }
 }
 
@@ -8243,6 +8306,7 @@ int main() {
         QFile::remove(libPath);
         QFile::remove(saltPath);
     }
+    test_phase3DualUndoBudget();
     std::printf("Summary: %d passed, %d failed.\n", g_pass, g_fail);
     return g_fail == 0 ? 0 : 1;
 }

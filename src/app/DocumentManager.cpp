@@ -252,6 +252,9 @@ int DocumentManager::addDocument() {
         }
         proc->docState()->setDrawingStyleDirect(preset.drawingStyle);
         proc->docState()->setPageSettingsDirect(preset.pageSettings);
+        proc->docState()->setUndoLimits(
+            AppPreferencesService::undoMaxStepsSnapshot(),
+            static_cast<size_t>(AppPreferencesService::undoMaxMemoryMiBSnapshot()) * 1024ULL * 1024ULL);
     }
     if (proc->bio()) proc->bio()->setTabHost(this);
     QTimer::singleShot(0, proc, [proc]() { proc->init(); });
@@ -308,6 +311,13 @@ void DocumentManager::dropFreshTab(int tabId) {
         setActiveDocId(m_prevActiveBeforeFresh);
     }
     m_prevActiveBeforeFresh = -1;
+}
+
+void DocumentManager::applyUndoLimits(int maxSteps, int maxMemoryMiB) {
+    const size_t maxBytes = static_cast<size_t>(std::max(16, maxMemoryMiB)) * 1024ULL * 1024ULL;
+    for (V8Process* proc : m_documents) {
+        if (proc && proc->docState()) proc->docState()->setUndoLimits(maxSteps, maxBytes);
+    }
 }
 
 void DocumentManager::activateTab(int tabId) {

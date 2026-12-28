@@ -8,6 +8,7 @@
 // capture whatever they need (typically an EditableMolecule& plus ids/values)
 // at construction time, exactly like the JS closures capture _struct.
 
+#include <cstddef>
 #include <functional>
 
 struct EditCommand {
@@ -15,6 +16,7 @@ struct EditCommand {
     std::function<void()> invert;
     bool affectsChemistry = true;
     bool biopolymerAuthoritative = false;
+    size_t estimatedBytes = 256;
     // Optional, asked once right after the first execute. False means the edit left the document
     // as it was: it is inverted and not recorded, and the redo steps stay.
     std::function<bool()> changed;

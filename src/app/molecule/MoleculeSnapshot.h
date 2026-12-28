@@ -7,6 +7,7 @@
 // on destruction. Must NOT outlive the EditableMolecule that created it
 // (the clone lives on that molecule's Indigo session).
 
+#include <cstddef>
 #include "ExtensionData.h"
 #include <QHash>
 #include <QMap>
@@ -39,6 +40,13 @@ public:
     ~MoleculeSnapshot() { freeHandle(); }
 
     bool isValid() const { return m_clone >= 0; }
+    size_t estimatedBytes() const {
+        return sizeof(MoleculeSnapshot)
+            + static_cast<size_t>(m_atomIdx.size()) * 128
+            + static_cast<size_t>(m_bondIdx.size()) * 96
+            + static_cast<size_t>(m_sgroupIdx.size()) * 96
+            + m_ext.estimatedBytes();
+    }
 
 private:
     friend class EditableMolecule;

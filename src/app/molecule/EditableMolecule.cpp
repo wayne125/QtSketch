@@ -599,6 +599,23 @@ StringResult EditableMolecule::toRxnfile() const {
     return r;
 }
 
+StringResult EditableMolecule::toSmiles() const {
+    StringResult r;
+    if (m_mol < 0) {
+        r.error = QStringLiteral("Invalid molecule.");
+        return r;
+    }
+    activateSession();
+    const char* s = indigoSmiles(m_mol);
+    if (!s) {
+        r.error = QString::fromUtf8(indigoGetLastError());
+        return r;
+    }
+    r.success = true;
+    r.value = QString::fromUtf8(s).trimmed();
+    return r;
+}
+
 QString EditableMolecule::toKetJson() const {
     if (m_mol < 0) return QString();
     activateSession();
@@ -1884,6 +1901,9 @@ MoleculeSnapshot EditableMolecule::snapshot() const {
     s.m_nextSGroupId = m_nextSGroupId;
     s.m_sgroupLabels = m_sgroupLabels;
     s.m_ezWasSpecified = m_ezWasSpecified;
+    if (!m_snapshotAccountingPaused) {
+        m_pendingSnapshotBytes += s.estimatedBytes();
+    }
     return s;
 }
 

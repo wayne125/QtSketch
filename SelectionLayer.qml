@@ -15,7 +15,9 @@ Item {
 
     function hitTestAtom(cx, cy) {
         const atoms = canvas.sketch.primitives.atoms || []
-        const radius = Math.max(Theme.selectionWidth, Theme.hoverWidth * scale)
+        const prefSnap = AppPreferencesService.atomSnapRadiusPx
+        const maxSafe = (canvas && canvas.chemScale > 0) ? Math.max(6, canvas.chemScale * 0.45) : 28
+        const radius = Math.max(6, Math.min(prefSnap, maxSafe))
         const r2 = radius * radius
         const fontSize = Math.max(12, 16 * scale)
         const padX = 5 * scale
@@ -190,8 +192,9 @@ Item {
                         drawRoundedRect(ctx, sp.x - pillW / 2, sp.y - pillH / 2, pillW, pillH, pillH / 2)
                         ctx.fill()
                     } else {
+                        const selRadius = Math.max(Theme.atomRadius * root.scale, Math.min(AppPreferencesService.atomSnapRadiusPx * 0.65, (canvas && canvas.chemScale > 0) ? canvas.chemScale * 0.32 : 12))
                         ctx.beginPath()
-                        ctx.arc(sp.x, sp.y, Theme.atomRadius * root.scale, 0, 2*Math.PI)
+                        ctx.arc(sp.x, sp.y, selRadius, 0, 2*Math.PI)
                         ctx.fill()
                     }
                 }

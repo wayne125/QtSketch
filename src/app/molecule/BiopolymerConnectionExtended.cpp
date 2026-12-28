@@ -20,6 +20,15 @@ struct ExtendedConnectionStoreImpl : public AbstractExtendedConnectionStore {
         return std::make_unique<ExtendedConnectionStoreImpl>(*this);
     }
 
+    size_t estimatedBytes() const override {
+        return sizeof(ExtendedConnectionStoreImpl)
+            + static_cast<size_t>(m_disulfides.size()) * sizeof(BiopolymerDisulfide)
+            + static_cast<size_t>(m_interchainConnections.size()) * sizeof(BiopolymerInterchainConnection)
+            + static_cast<size_t>(m_branches.size()) * sizeof(BiopolymerBranch)
+            + static_cast<size_t>(m_cyclizations.size()) * sizeof(BiopolymerCyclization)
+            + static_cast<size_t>(m_extendedConnections.size()) * sizeof(BiopolymerExtendedConnection);
+    }
+
     void onResidueDeleted(int residueId) override {
         for (auto it = m_disulfides.begin(); it != m_disulfides.end(); ) {
             if (it->involvesResidue(residueId)) {

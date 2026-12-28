@@ -479,25 +479,25 @@ Item {
 
     
 
-    // Claim letter keys while an atom is hovered, before window shortcuts take them.
+    // Claim shortcut/hover keys before window shortcuts take them.
     Keys.onShortcutOverride: (event) => {
         if (root.isEditingText) return
         if (selectedTextId >= 0) {
             const ctrl = (event.modifiers & Qt.ControlModifier) !== 0
             const tk = event.key
-            if ((ctrl && (tk === Qt.Key_B || tk === Qt.Key_I || tk === Qt.Key_U || tk === Qt.Key_D)) ||
+            const isTextFmt = ctrl && (tk === Qt.Key_B || tk === Qt.Key_I || tk === Qt.Key_U || tk === Qt.Key_D)
+            if ((isTextFmt && ShortcutRegistry.isTextFormatKeyAvailable(tk, event.modifiers)) ||
                 (!ctrl && (tk === Qt.Key_Return || tk === Qt.Key_Enter || tk === Qt.Key_F2))) {
                 event.accepted = true
                 return
             }
         }
-        if (sketch.overlayState.hoverAtomId == null) return
-        const k = event.key
-        if (event.modifiers === Qt.NoModifier)
-            event.accepted = [Qt.Key_C, Qt.Key_N, Qt.Key_O, Qt.Key_S, Qt.Key_F,
-                              Qt.Key_I, Qt.Key_P, Qt.Key_B].indexOf(k) >= 0
-        else if (event.modifiers === Qt.ShiftModifier)
-            event.accepted = (k === Qt.Key_C || k === Qt.Key_B)
+        const hovAtom = sketch.overlayState.hoverAtomId !== null && sketch.overlayState.hoverAtomId !== undefined
+        const hovBond = !hovAtom && sketch.overlayState.hoverBondId !== null && sketch.overlayState.hoverBondId !== undefined
+        const res = ShortcutRegistry.resolveCanvasKey(event.key, event.modifiers, hovAtom, hovBond)
+        if (res && res.matched) {
+            event.accepted = true
+        }
     }
 
     Keys.onPressed: (event) => {
@@ -505,85 +505,35 @@ Item {
         const isArrowKey = event.key === Qt.Key_Left || event.key === Qt.Key_Right ||
                            event.key === Qt.Key_Up || event.key === Qt.Key_Down
         if (!isArrowKey) _commitNudge()
-        if (event.modifiers & Qt.ControlModifier) {
-            if (event.key === Qt.Key_Z) {
-                undo()
-                event.accepted = true
-                return
-            }
-            if (event.key === Qt.Key_Y) {
-                redo()
-                event.accepted = true
-                return
-            }
-            if (selectedTextId >= 0 && event.key === Qt.Key_B) {
+        if ((event.modifiers & Qt.ControlModifier) && !(event.modifiers & Qt.AltModifier) &&
+                selectedTextId >= 0 && ShortcutRegistry.isTextFormatKeyAvailable(event.key, event.modifiers)) {
+            if (event.key === Qt.Key_B) {
                 toggleSelectedOrEditingStyle("bold")
                 event.accepted = true
                 return
             }
-            if (selectedTextId >= 0 && event.key === Qt.Key_I) {
+            if (event.key === Qt.Key_I) {
                 toggleSelectedOrEditingStyle("italic")
                 event.accepted = true
                 return
             }
-            if (selectedTextId >= 0 && event.key === Qt.Key_U) {
+            if (event.key === Qt.Key_U) {
                 toggleSelectedOrEditingStyle("underline")
                 event.accepted = true
                 return
             }
-            if (selectedTextId >= 0 && event.key === Qt.Key_D) {
+            if (event.key === Qt.Key_D) {
                 duplicateTextAnnotation(selectedTextId)
                 event.accepted = true
                 return
             }
-            if (event.key === Qt.Key_C) {
-                if (event.modifiers & Qt.ShiftModifier) {
-                    copyAsImage()
-                } else if (selectedTextId >= 0) {
-                    const t = findTextPrim(selectedTextId)
-                    if (t) {
-                        sketch.setOsClipboardText(t.content)
-                        TextFormatting.setCopiedTextAnnotation(t)
-                        clipboardPreview = null
-                    }
-                } else {
-                    TextFormatting.setCopiedTextAnnotation(null)
-                    sketch.copySelection()
-                    sketch.sendCommand("getClipboardPreview", [])
-                }
-                event.accepted = true
-                return
-            }
-            if (event.key === Qt.Key_X) {
-                mouse.resetLocalGestureFlags()
-                if (sketch) sketch.cancelLiveDrag()
-                if (selectedTextId >= 0) {
-                    const t = findTextPrim(selectedTextId)
-                    if (t) {
-                        sketch.setOsClipboardText(t.content)
-                        TextFormatting.setCopiedTextAnnotation(t)
-                        clipboardPreview = null
-                        sketch.deleteText(selectedTextId)
-                        selectedTextId = -1
-                    }
-                } else {
-                    TextFormatting.setCopiedTextAnnotation(null)
-                    sketch.cutSelection()
-                    sketch.sendCommand("getClipboardPreview", [])
-                }
-                refresh()
-                event.accepted = true
-                return
-            }
-            if (event.key === Qt.Key_V) {
-                if (_canPasteCopiedText()) {
-                    _pasteCopiedTextAt(_pastePosition())
-                } else {
-                    pasteSelection()
-                }
-                event.accepted = true
-                return
-            }
+        }
+        if ((event.modifiers & Qt.ControlModifier) && !(event.modifiers & Qt.AltModifier) &&
+                (event.modifiers & Qt.ShiftModifier) && event.key === Qt.Key_Z &&
+                !ShortcutRegistry.checkConflict("app.redo", "Ctrl+Shift+Z").hasConflict) {
+            redo()
+            event.accepted = true
+            return
         }
         if (selectedTextId >= 0 && !(event.modifiers & Qt.ControlModifier) &&
                 (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_F2)) {
@@ -593,16 +543,6 @@ Item {
                 event.accepted = true
                 return
             }
-        }
-        if (event.key === Qt.Key_A && (event.modifiers & Qt.ControlModifier)) {
-            selectedImageId = -1
-            selectedTextId = -1
-            sketch.selectAll()
-            event.accepted = true
-        }
-        if (event.key === Qt.Key_0 && (event.modifiers & Qt.ControlModifier)) {
-            fitToMolecule()
-            event.accepted = true
         }
         if (event.key === Qt.Key_Delete || event.key === Qt.Key_Backspace) {
             mouse.resetLocalGestureFlags()
@@ -618,6 +558,7 @@ Item {
             }
             refresh()
             event.accepted = true
+            return
         }
         if (event.key === Qt.Key_Escape) {
             mouse.resetLocalGestureFlags()
@@ -633,41 +574,121 @@ Item {
             setOverlayState({ hoverAtomId: null, hoverBondId: null, dragRect: null, bondPreview: null, lassoPath: null })
             sketch.selectItem(null, null)
             event.accepted = true
+            return
         }
-        // Hover-atom element shortcuts: type an element letter while hovering an atom
-        // to swap it in place (ChemDraw/Marvin convention). Takes priority over the
-        // single-key tool shortcuts below -- a bare letter over a specific atom means
-        // "change this atom", not "switch tool" (resolves the S/Sulfur, B/Bromine clashes).
-        if (sketch.overlayState.hoverAtomId !== null &&
-                (event.modifiers === Qt.NoModifier || event.modifiers === Qt.ShiftModifier)) {
-            let newLabel = null
-            if (event.modifiers === Qt.NoModifier) {
-                if (event.key === Qt.Key_C) newLabel = "C"
-                else if (event.key === Qt.Key_N) newLabel = "N"
-                else if (event.key === Qt.Key_O) newLabel = "O"
-                else if (event.key === Qt.Key_S) newLabel = "S"
-                else if (event.key === Qt.Key_F) newLabel = "F"
-                else if (event.key === Qt.Key_I) newLabel = "I"
-                else if (event.key === Qt.Key_P) newLabel = "P"
-                else if (event.key === Qt.Key_B) newLabel = "B"
-            } else {
-                if (event.key === Qt.Key_C) newLabel = "Cl"
-                else if (event.key === Qt.Key_B) newLabel = "Br"
-            }
-            if (newLabel !== null) {
-                sketch.changeAtomLabel(resolveHitAtom(sketch.overlayState.hoverAtomId), newLabel)
+        // Context-sensitive shortcut resolution via ShortcutRegistry:
+        // Hover-Atom -> Hover-Bond -> Tool switches -> Canvas-local app actions.
+        const hovAtom = sketch.overlayState.hoverAtomId !== null && sketch.overlayState.hoverAtomId !== undefined
+        const hovBond = !hovAtom && sketch.overlayState.hoverBondId !== null && sketch.overlayState.hoverBondId !== undefined
+        const resolved = ShortcutRegistry.resolveCanvasKey(event.key, event.modifiers, hovAtom, hovBond)
+        if (resolved && resolved.matched) {
+            if (resolved.kind === "atom_label") {
+                sketch.changeAtomLabel(resolveHitAtom(sketch.overlayState.hoverAtomId), resolved.payload)
                 refresh()
                 event.accepted = true
                 return
             }
-        }
-        // Single-key tool shortcuts (no modifier)
-        if (event.modifiers === Qt.NoModifier) {
-            if (event.key === Qt.Key_S) { currentTool = "SELECT"; event.accepted = true }
-            else if (event.key === Qt.Key_B) { currentTool = "BOND_1"; event.accepted = true }
-            else if (event.key === Qt.Key_E) { currentTool = "ERASE"; event.accepted = true }
-            else if (event.key === Qt.Key_R) { currentTool = "TEMPLATE_BENZENE"; event.accepted = true }
-            else if (event.key === Qt.Key_H) { currentTool = "HAND"; event.accepted = true }
+            if (resolved.kind === "atom_charge") {
+                const targetId = resolveHitAtom(sketch.overlayState.hoverAtomId)
+                const atomObj = sketch.primitives.atomsById ? sketch.primitives.atomsById[String(targetId)] : null
+                const curCharge = atomObj ? (atomObj.charge || 0) : 0
+                const delta = parseInt(resolved.payload, 10) || 0
+                applyPropertyChange("atomCharge", targetId, String(curCharge + delta))
+                refresh()
+                event.accepted = true
+                return
+            }
+            if (resolved.kind === "atom_fg") {
+                const targetId = resolveHitAtom(sketch.overlayState.hoverAtomId)
+                const atomObj = sketch.primitives.atomsById ? sketch.primitives.atomsById[String(targetId)] : null
+                const ax = atomObj ? atomObj.x : 0
+                const ay = atomObj ? atomObj.y : 0
+                sketch.insertFunctionalGroup(resolved.payload, ax, ay, targetId, AppController.fgFullStructure)
+                refresh()
+                event.accepted = true
+                return
+            }
+            if (resolved.kind === "bond_type") {
+                sketch.changeBondType(sketch.overlayState.hoverBondId, resolved.bondOrder, resolved.bondStereo)
+                refresh()
+                event.accepted = true
+                return
+            }
+            if (resolved.kind === "tool") {
+                currentTool = resolved.payload
+                event.accepted = true
+                return
+            }
+            if (resolved.kind === "canvas_app") {
+                if (resolved.id === "app.undo") {
+                    undo()
+                    event.accepted = true
+                    return
+                }
+                if (resolved.id === "app.redo") {
+                    redo()
+                    event.accepted = true
+                    return
+                }
+                if (resolved.id === "app.copy") {
+                    if (selectedTextId >= 0) {
+                        const t = findTextPrim(selectedTextId)
+                        if (t) {
+                            sketch.setOsClipboardText(t.content)
+                            TextFormatting.setCopiedTextAnnotation(t)
+                            clipboardPreview = null
+                        }
+                    } else {
+                        TextFormatting.setCopiedTextAnnotation(null)
+                        sketch.copySelection()
+                        sketch.sendCommand("getClipboardPreview", [])
+                    }
+                    event.accepted = true
+                    return
+                }
+                if (resolved.id === "app.cut") {
+                    mouse.resetLocalGestureFlags()
+                    if (sketch) sketch.cancelLiveDrag()
+                    if (selectedTextId >= 0) {
+                        const t = findTextPrim(selectedTextId)
+                        if (t) {
+                            sketch.setOsClipboardText(t.content)
+                            TextFormatting.setCopiedTextAnnotation(t)
+                            clipboardPreview = null
+                            sketch.deleteText(selectedTextId)
+                            selectedTextId = -1
+                        }
+                    } else {
+                        TextFormatting.setCopiedTextAnnotation(null)
+                        sketch.cutSelection()
+                        sketch.sendCommand("getClipboardPreview", [])
+                    }
+                    refresh()
+                    event.accepted = true
+                    return
+                }
+                if (resolved.id === "app.paste") {
+                    if (_canPasteCopiedText()) {
+                        _pasteCopiedTextAt(_pastePosition())
+                    } else {
+                        pasteSelection()
+                    }
+                    event.accepted = true
+                    return
+                }
+                if (resolved.id === "app.select_all") {
+                    selectedImageId = -1
+                    selectedTextId = -1
+                    sketch.selectAll()
+                    event.accepted = true
+                    return
+                }
+                if (resolved.id === "app.fit_screen") {
+                    fitToMolecule()
+                    event.accepted = true
+                    return
+                }
+            }
         }
         if (event.key === Qt.Key_Left || event.key === Qt.Key_Right ||
                 event.key === Qt.Key_Up || event.key === Qt.Key_Down) {
@@ -1435,11 +1456,39 @@ Item {
         }
 
         onWheel: (wheel) => {
-            if (wheel.angleDelta.y === 0) return
             if (rotatingSelection || resizingSelection || movingImage || movingText) return
+            const zoomBase = Math.max(1.05, Math.min(1.35, AppPreferencesService.wheelZoomFactor || 1.15))
+            if (AppPreferencesService.wheelMode === "pan") {
+                if (wheel.modifiers & Qt.ControlModifier) {
+                    if (wheel.angleDelta.y === 0) return
+                    const steps = Math.max(-3, Math.min(3, wheel.angleDelta.y / 120))
+                    zoomAt(wheel.x, wheel.y, Math.pow(zoomBase, steps))
+                } else {
+                    let dx = (wheel.pixelDelta && wheel.pixelDelta.x !== 0)
+                        ? wheel.pixelDelta.x : (wheel.angleDelta.x / 120) * 48
+                    let dy = (wheel.pixelDelta && wheel.pixelDelta.y !== 0)
+                        ? wheel.pixelDelta.y : (wheel.angleDelta.y / 120) * 48
+                    if ((wheel.modifiers & Qt.ShiftModifier) && dx === 0 && dy !== 0) {
+                        dx = dy
+                        dy = 0
+                    }
+                    if (dx === 0 && dy === 0) return
+                    root.offsetX += dx
+                    root.offsetY += dy
+                    const newAtom = selectionLayer.hitTestAtom(wheel.x, wheel.y)
+                    const newBond = (newAtom === null) ? selectionLayer.hitTestBond(wheel.x, wheel.y) : null
+                    const nextOverlay = Object.assign({}, sketch.overlayState || {})
+                    nextOverlay.hoverAtomId = newAtom
+                    nextOverlay.hoverBondId = newBond
+                    setOverlayState(nextOverlay)
+                }
+                wheel.accepted = true
+                return
+            }
+            if (wheel.angleDelta.y === 0) return
             const steps = Math.max(-3, Math.min(3, wheel.angleDelta.y / 120))
-            const factor = Math.pow(1.15, steps)
-            zoomAt(wheel.x, wheel.y, factor)
+            zoomAt(wheel.x, wheel.y, Math.pow(zoomBase, steps))
+            wheel.accepted = true
         }
 
         onPressed: (m) => {

@@ -1,0 +1,224 @@
+// tests/shortcut_registry_test.cpp
+#include "ShortcutRegistry.h"
+#include <QDir>
+#include <QFile>
+#include <QGuiApplication>
+#include <QTemporaryDir>
+#include <cstdio>
+
+static int g_pass = 0;
+static int g_fail = 0;
+
+#define CHECK(cond, name) do { \
+    if (cond) { ++g_pass; std::printf("[PASS] %s\n", name); } \
+    else { ++g_fail; std::printf("[FAIL] %s (line %d)\n", name, __LINE__); } \
+} while (0)
+
+static void testProfilesAndCatalog() {
+    QTemporaryDir dir;
+    CHECK(dir.isValid(), "temp dir valid");
+    ShortcutRegistry reg(dir.filePath(QStringLiteral("shortcuts.json")));
+
+    CHECK(reg.activeProfile() == QLatin1String("default"), "initial profile is default");
+    CHECK(reg.sequenceFor(QStringLiteral("app.save")) == QLatin1String("Ctrl+S"), "default save is Ctrl+S");
+    CHECK(reg.sequenceFor(QStringLiteral("tool.select")) == QLatin1String("S"), "default select tool is S");
+    CHECK(reg.sequenceFor(QStringLiteral("tool.bond_1")) == QLatin1String("B"), "default bond tool is B");
+    CHECK(reg.sequenceFor(QStringLiteral("tool.erase")) == QLatin1String("E"), "default erase tool is E");
+    CHECK(reg.sequenceFor(QStringLiteral("tool.hand")) == QLatin1String("H"), "default hand tool is H");
+
+    const QVariantList chemRows = reg.entriesForTable(QStringLiteral("chem"));
+    CHECK(chemRows.size() == 26, "20 hover_atom + 6 hover_bond entries");
+    CHECK(reg.resolveCanvasKey(Qt::Key_C, Qt::AltModifier, true, false).value(QStringLiteral("payload")).toString()
+              == QLatin1String("CO2H"),
+          "fg.COOH maps to CO2H template name");
+
+    reg.setActiveProfile(QStringLiteral("chemdraw"));
+    CHECK(reg.sequenceFor(QStringLiteral("app.clean_2d")) == QLatin1String("Ctrl+Shift+K"), "chemdraw clean2d binding");
+    CHECK(reg.sequenceFor(QStringLiteral("tool.chain")) == QLatin1String("A"), "chemdraw chain binding");
+
+    reg.setActiveProfile(QStringLiteral("marvin"));
+    CHECK(reg.sequenceFor(QStringLiteral("app.clean_2d")) == QLatin1String("Ctrl+2"), "marvin clean2d binding");
+    CHECK(reg.sequenceFor(QStringLiteral("tool.benzene")) == QLatin1String("G"), "marvin benzene binding");
+}
+
+static void testHoverPrecedence() {
+    QTemporaryDir dir;
+    ShortcutRegistry reg(dir.filePath(QStringLiteral("shortcuts.json")));
+
+    // Hover atom beats tool switches on S and B.
+    const QVariantMap sAtom = reg.resolveCanvasKey(Qt::Key_S, Qt::NoModifier, true, false);
+    CHECK(sAtom.value(QStringLiteral("kind")).toString() == QLatin1String("atom_label") &&
+              sAtom.value(QStringLiteral("payload")).toString() == QLatin1String("S"),
+          "S over atom resolves to Sulfur");
+    const QVariantMap sEmpty = reg.resolveCanvasKey(Qt::Key_S, Qt::NoModifier, false, false);
+    CHECK(sEmpty.value(QStringLiteral("kind")).toString() == QLatin1String("tool") &&
+              sEmpty.value(QStringLiteral("payload")).toString() == QLatin1String("SELECT"),
+          "S over empty canvas resolves to SELECT tool");
+
+    const QVariantMap bAtom = reg.resolveCanvasKey(Qt::Key_B, Qt::NoModifier, true, false);
+    CHECK(bAtom.value(QStringLiteral("kind")).toString() == QLatin1String("atom_label") &&
+              bAtom.value(QStringLiteral("payload")).toString() == QLatin1String("B"),
+          "B over atom resolves to Boron");
+    const QVariantMap bEmpty = reg.resolveCanvasKey(Qt::Key_B, Qt::NoModifier, false, false);
+    CHECK(bEmpty.value(QStringLiteral("payload")).toString() == QLatin1String("BOND_1"),
+          "B over empty canvas resolves to BOND_1");
+
+    // Hover bond beats tool switches on H and E.
+    const QVariantMap hBond = reg.resolveCanvasKey(Qt::Key_H, Qt::NoModifier, false, true);
+    CHECK(hBond.value(QStringLiteral("kind")).toString() == QLatin1String("bond_type") &&
+              hBond.value(QStringLiteral("bondStereo")).toInt() == 6,
+          "H over bond resolves to Hash (stereo 6)");
+    const QVariantMap eBond = reg.resolveCanvasKey(Qt::Key_E, Qt::NoModifier, false, true);
+    CHECK(eBond.value(QStringLiteral("kind")).toString() == QLatin1String("bond_type") &&
+              eBond.value(QStringLiteral("bondStereo")).toInt() == 4,
+          "E over bond resolves to Wavy/Either (stereo 4)");
+    const QVariantMap hEmpty = reg.resolveCanvasKey(Qt::Key_H, Qt::NoModifier, false, false);
+    CHECK(hEmpty.value(QStringLiteral("payload")).toString() == QLatin1String("HAND"),
+          "H over empty canvas resolves to HAND tool");
+
+    // Window-level app shortcuts pass through ChemCanvas; canvas_app shortcuts are claimed.
+    CHECK(!reg.resolveCanvasKey(Qt::Key_S, Qt::ControlModifier, false, false).value(QStringLiteral("matched")).toBool(),
+          "Ctrl+S is not intercepted by resolveCanvasKey (passes through to window Shortcut)");
+    CHECK(reg.resolveCanvasKey(Qt::Key_C, Qt::ControlModifier, false, false).value(QStringLiteral("id")).toString()
+              == QLatin1String("app.copy"),
+          "Ctrl+C is claimed by resolveCanvasKey as canvas_app");
+
+    // Shifted + and - on hovered atom.
+    CHECK(reg.formatKeyEvent(Qt::Key_Equal, Qt::ShiftModifier) == QLatin1String("+"), "Shift+= normalizes to +");
+    CHECK(reg.formatKeyEvent(Qt::Key_Plus, Qt::ShiftModifier) == QLatin1String("+"), "Shift+Plus normalizes to +");
+    CHECK(reg.formatKeyEvent(Qt::Key_Minus, Qt::NoModifier) == QLatin1String("-"), "Minus normalizes to -");
+    CHECK(reg.formatKeyEvent(Qt::Key_Shift, Qt::ShiftModifier).isEmpty(), "bare Shift ignored");
+    CHECK(reg.resolveCanvasKey(Qt::Key_Equal, Qt::ShiftModifier, true, false).value(QStringLiteral("payload")).toString()
+              == QLatin1String("+1"),
+          "Shift+= over atom increments charge");
+    CHECK(reg.resolveCanvasKey(Qt::Key_C, Qt::ShiftModifier, true, false).value(QStringLiteral("payload")).toString()
+              == QLatin1String("Cl"),
+          "Shift+C over atom sets Cl");
+}
+
+static void testConflictsPersistenceAndIO() {
+    QTemporaryDir dir;
+    const QString path = dir.filePath(QStringLiteral("shortcuts.json"));
+    {
+        ShortcutRegistry reg(path);
+        // Same-scope conflict: tool.lasso vs tool.select ("S")
+        const QVariantMap toolConflict = reg.checkConflict(QStringLiteral("tool.lasso"), QStringLiteral("S"));
+        CHECK(toolConflict.value(QStringLiteral("hasConflict")).toBool() &&
+                  toolConflict.value(QStringLiteral("conflictId")).toString() == QLatin1String("tool.select"),
+              "same-scope tool conflict detected");
+        CHECK(!reg.assignBinding(QStringLiteral("tool.lasso"), QStringLiteral("S"), false),
+              "assign without reassign rejected on conflict");
+        CHECK(reg.assignBinding(QStringLiteral("tool.lasso"), QStringLiteral("S"), true),
+              "assign with reassign succeeds");
+        CHECK(reg.sequenceFor(QStringLiteral("tool.select")).isEmpty(), "conflicting tool cleared on reassign");
+        CHECK(reg.sequenceFor(QStringLiteral("tool.lasso")) == QLatin1String("S"), "target tool bound to S");
+
+        // Cross-scope: hover_atom vs window-level app.* is flagged; hover_atom vs tool.* is allowed!
+        CHECK(reg.checkConflict(QStringLiteral("atom.S"), QStringLiteral("Ctrl+S")).value(QStringLiteral("hasConflict")).toBool(),
+              "hover_atom vs window app.* conflict flagged");
+        CHECK(!reg.checkConflict(QStringLiteral("atom.S"), QStringLiteral("E")).value(QStringLiteral("hasConflict")).toBool(),
+              "hover_atom vs tool.* sharing bare letter allowed");
+
+        // Cross-scope reverse: app.* vs hover_atom ("Alt+A") flagged
+        CHECK(reg.checkConflict(QStringLiteral("app.clean_2d"), QStringLiteral("Alt+A")).value(QStringLiteral("hasConflict")).toBool(),
+              "window app.* vs hover_atom Alt+A conflict flagged");
+
+        const QString exportPath = dir.filePath(QStringLiteral("exported_keymap.json"));
+        CHECK(reg.exportKeymapJson(exportPath), "exportKeymapJson succeeds");
+
+        // Resetting tool.select while tool.lasso owns "S" must refuse conflict and leave both unchanged.
+        CHECK(!reg.resetKey(QStringLiteral("tool.select")), "resetKey refuses conflicting default");
+        CHECK(reg.sequenceFor(QStringLiteral("tool.select")).isEmpty() &&
+                  reg.sequenceFor(QStringLiteral("tool.lasso")) == QLatin1String("S"),
+              "conflicting resetKey preserves existing bindings");
+
+        // Reserved canvas keys cannot be bound.
+        CHECK(reg.checkConflict(QStringLiteral("app.undo"), QStringLiteral("Del")).value(QStringLiteral("hasConflict")).toBool(),
+              "Delete key reported as reserved conflict");
+        CHECK(!reg.assignBinding(QStringLiteral("app.undo"), QStringLiteral("Del"), true),
+              "Delete key refused even with reassignOnConflict");
+        CHECK(!reg.assignBinding(QStringLiteral("app.cut"), QStringLiteral("Shift+Del"), true),
+              "Shift+Delete refused as reserved canvas key");
+        CHECK(!reg.assignBinding(QStringLiteral("tool.hand"), QStringLiteral("Shift+F2"), true),
+              "Shift+F2 refused as reserved canvas text-edit key");
+        CHECK(!reg.assignBinding(QStringLiteral("tool.hand"), QStringLiteral("Alt+Return"), true),
+              "Alt+Return refused as reserved canvas text-edit key");
+        CHECK(!reg.assignBinding(QStringLiteral("tool.text"), QStringLiteral("Ctrl+K, Ctrl+T"), false),
+              "multi-stroke binding refused for canvas-dispatched tool action");
+        CHECK(reg.isTextFormatKeyAvailable(Qt::Key_B, Qt::ControlModifier),
+              "Ctrl+B available for text bold when bound only to default app.biopolymer");
+        CHECK(reg.isTextFormatKeyAvailable(Qt::Key_I, Qt::ControlModifier),
+              "Ctrl+I available for text italic when bound only to default app.load_smiles");
+
+        // Reject unrelated empty JSON object on import without wiping existing overrides.
+        const QString emptyJsonPath = dir.filePath(QStringLiteral("empty.json"));
+        {
+            const QByteArray payload = "{}";
+            QFile ef(emptyJsonPath);
+            CHECK(ef.open(QIODevice::WriteOnly), "open empty.json fixture");
+            CHECK(ef.write(payload) == payload.size(), "write empty.json fixture");
+            ef.close();
+        }
+        CHECK(!reg.importKeymapJson(emptyJsonPath), "importKeymapJson rejects empty JSON object");
+        CHECK(reg.sequenceFor(QStringLiteral("tool.lasso")) == QLatin1String("S"),
+              "rejected import preserves overrides");
+
+        // Reject conflicting merged profile on import (atom.C -> "O" clashes with default atom.O -> "O").
+        const QString conflictJsonPath = dir.filePath(QStringLiteral("conflict.json"));
+        {
+            const QByteArray payload = "{\"schemaVersion\":1,\"activeProfile\":\"default\",\"profiles\":{\"default\":{\"atom.C\":\"O\"}}}";
+            QFile cf(conflictJsonPath);
+            CHECK(cf.open(QIODevice::WriteOnly), "open conflict.json fixture");
+            CHECK(cf.write(payload) == payload.size(), "write conflict.json fixture");
+            cf.close();
+        }
+        CHECK(!reg.importKeymapJson(conflictJsonPath), "importKeymapJson rejects conflicting effective bindings");
+
+        CHECK(reg.resetProfile(), "resetProfile clears overrides");
+        CHECK(reg.sequenceFor(QStringLiteral("tool.select")) == QLatin1String("S") &&
+                  reg.sequenceFor(QStringLiteral("tool.lasso")).isEmpty(),
+              "resetProfile restores defaults cleanly");
+
+        CHECK(reg.importKeymapJson(exportPath), "importKeymapJson succeeds");
+        CHECK(reg.sequenceFor(QStringLiteral("tool.lasso")) == QLatin1String("S"), "imported keymap restored tool.lasso");
+    }
+
+    // Failed save rolls back in-memory binding and records error.
+    {
+        const QString blocker = dir.filePath(QStringLiteral("unwritable_parent"));
+        QFile bf(blocker);
+        CHECK(bf.open(QIODevice::WriteOnly), "created blocker file");
+        bf.write("x"); bf.close();
+        ShortcutRegistry badReg(blocker + QStringLiteral("/shortcuts.json"));
+        CHECK(!badReg.assignBinding(QStringLiteral("tool.lasso"), QStringLiteral("L"), false),
+              "assignBinding returns false on save failure");
+        CHECK(badReg.sequenceFor(QStringLiteral("tool.lasso")).isEmpty() && !badReg.lastError().isEmpty(),
+              "failed save rolls back binding and records lastError");
+    }
+
+    // Reload from disk verifies atomic persistence.
+    {
+        ShortcutRegistry reloaded(path);
+        CHECK(reloaded.sequenceFor(QStringLiteral("tool.lasso")) == QLatin1String("S"), "reloaded from disk keeps override");
+    }
+
+    // Corrupt file recovery creates .corrupt backup and resets safely.
+    {
+        QFile f(path);
+        CHECK(f.open(QIODevice::WriteOnly), "write corrupt shortcuts.json");
+        f.write("{ not valid json");
+        f.close();
+        ShortcutRegistry recovered(path);
+        CHECK(QFile::exists(path + QStringLiteral(".corrupt")), "corrupt shortcuts backup created");
+        CHECK(recovered.activeProfile() == QLatin1String("default"), "corrupt file recovers to default profile");
+    }
+}
+
+int main(int argc, char** argv) {
+    QGuiApplication app(argc, argv);
+    testProfilesAndCatalog();
+    testHoverPrecedence();
+    testConflictsPersistenceAndIO();
+    std::printf("\nSummary: %d passed, %d failed\n", g_pass, g_fail);
+    return g_fail == 0 ? 0 : 1;
+}

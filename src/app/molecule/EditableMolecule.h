@@ -110,6 +110,8 @@
 // successfully rewired, or the ones that were, since the original bond
 // object is a separate one from the replacement).
 
+#include <cstddef>
+#include <utility>
 #include <QString>
 #include <QHash>
 #include <QList>
@@ -170,6 +172,7 @@ public:
     int bondCount() const;
     StringResult toMolfile() const;
     StringResult toRxnfile() const;
+    StringResult toSmiles() const;
     // One SDF record: the molfile, the data fields and the closing "$$$$".
     StringResult toSdfRecord() const;
     // Data fields of the SDF record this structure came from. They go when another structure is
@@ -609,6 +612,19 @@ public:
     bool popBracket();
     int bracketCount() const;
     bool bracketAt(int index, double& minX, double& minY, double& maxX, double& maxY) const;
+    size_t takePendingSnapshotBytes() const { return std::exchange(m_pendingSnapshotBytes, 0); }
+    struct SnapshotAccountingPauseGuard {
+        const EditableMolecule* mol = nullptr;
+        bool prev = false;
+        explicit SnapshotAccountingPauseGuard(const EditableMolecule* m)
+            : mol(m), prev(m ? m->m_snapshotAccountingPaused : false) {
+            if (mol) mol->m_snapshotAccountingPaused = true;
+        }
+        ~SnapshotAccountingPauseGuard() {
+            if (mol) mol->m_snapshotAccountingPaused = prev;
+        }
+    };
+    SnapshotAccountingPauseGuard pauseSnapshotAccounting() const { return SnapshotAccountingPauseGuard(this); }
 
 private:
     // One Indigo session per instance, held for the object's lifetime
@@ -616,6 +632,8 @@ private:
     unsigned long long m_session = 0;
     int m_mol = -1;               // Indigo molecule handle, -1 = invalid
     QString m_lastError;
+    mutable size_t m_pendingSnapshotBytes = 0;
+    mutable bool m_snapshotAccountingPaused = false;
 
     QHash<AtomId, int> m_atomIdx; // external stable ID -> indigo atom index
     QHash<int, AtomId> m_idxToAtom; // indigo atom index -> external stable ID (reverse of m_atomIdx)

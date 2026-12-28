@@ -72,6 +72,7 @@ EditCommand makeBioOnlyCommand(DocumentState& doc,
     EditCommand cmd;
     cmd.affectsChemistry = false;
     cmd.biopolymerAuthoritative = true;
+    cmd.estimatedBytes = beforeSnap->estimatedBytes() + afterSnap->estimatedBytes();
     cmd.execute = [docPtr, afterSnap]() {
         docPtr->setBiopolymerStateAuthoritative(*afterSnap);
     };
@@ -92,6 +93,7 @@ EditCommand makeMolAndBioCommand(DocumentState& doc,
     EditCommand cmd;
     cmd.affectsChemistry = true;
     cmd.biopolymerAuthoritative = true;
+    cmd.estimatedBytes = beforeBioSnap->estimatedBytes() + afterBioSnap->estimatedBytes();
     cmd.execute = [docPtr, afterMol, afterBioSnap]() {
         docPtr->molecule().restore(*afterMol);
         docPtr->setBiopolymerStateAuthoritative(*afterBioSnap);

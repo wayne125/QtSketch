@@ -416,6 +416,32 @@ def pr34_review_followups_wired():
             "ChemCanvas must pass full tool id to insertLibraryTemplateFused")
 
 
+@rule
+def phase3_shortcuts_checks_and_clipboard_wired():
+    require(os.path.exists(os.path.join(ROOT, "components", "ShortcutOptionsPane.qml")),
+            "components/ShortcutOptionsPane.qml missing")
+    pane = read("components/ShortcutOptionsPane.qml")
+    for token in ("ShortcutRegistry", "exportKeymapToFile", "importKeymapFromFile", "Reassign"):
+        require(token in pane, f"missing {token} in components/ShortcutOptionsPane.qml")
+    opt = read("dialogs/AppOptionsDialog.qml")
+    for token in ("ShortcutOptionsPane {", "undoMaxSteps", "undoMaxMemoryMiB", "wheelMode",
+                  "wheelZoomFactor", "atomSnapRadiusPx", "validationMode",
+                  "clipboardCopyPng", "clipboardCopySvg", "clipboardCopyMolfile", "clipboardCopySmiles"):
+        require(token in opt, f"missing {token} in dialogs/AppOptionsDialog.qml")
+    mw = read("MainWindow.qml")
+    for bare in ('Shortcut { sequence: "S"', 'Shortcut { sequence: "E"', 'Shortcut { sequence: "B"', 'Shortcut { sequence: "R"'):
+        require(bare not in mw, f"bare-letter tool Shortcut still shadows hover keys in MainWindow.qml: {bare}")
+    require('AppPreferencesService.validationMode === "live"' in mw,
+            "MainWindow.qml must guard live checkStructure on validationMode === 'live'")
+    cc = read("ChemCanvas.qml")
+    for token in ("ShortcutRegistry.resolveCanvasKey(", 'AppPreferencesService.wheelMode === "pan"',
+                  "AppPreferencesService.wheelZoomFactor"):
+        require(token in cc, f"missing {token} in ChemCanvas.qml")
+    sl = read("SelectionLayer.qml")
+    require("AppPreferencesService.atomSnapRadiusPx" in sl,
+            "SelectionLayer.qml must use AppPreferencesService.atomSnapRadiusPx")
+
+
 def main():
     failed = 0
     for fn in RULES:

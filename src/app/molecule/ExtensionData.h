@@ -12,6 +12,7 @@
 // (see EditableMolecule.h) -- an undo-history entry holding a stale id must
 // never later alias a different, newer entity after an earlier one is removed.
 
+#include <cstddef>
 #include <QString>
 #include <QList>
 #include <QPair>
@@ -91,6 +92,52 @@ struct ExtensionData {
     RxnPlusId nextRxnPlusId = 1;
     MultitailArrowId nextMultitailArrowId = 1;
     ImageId nextImageId = 1;
+
+    size_t estimatedBytes() const {
+        size_t total = sizeof(ExtensionData) + static_cast<size_t>(name.size()) * 2;
+        for (const auto& field : sdfFields) {
+            total += sizeof(field) + static_cast<size_t>(field.first.size() + field.second.size()) * 2;
+        }
+        for (const auto& img : images) {
+            total += sizeof(ImageRef) + static_cast<size_t>(img.pngData.size());
+        }
+        for (const auto& txt : texts) {
+            total += sizeof(TextAnnotation)
+                + static_cast<size_t>(txt.content.size() + txt.fontFamily.size() + txt.color.size() + txt.align.size()) * 2;
+        }
+        for (const auto& ar : rxnArrows) {
+            total += sizeof(RxnArrow)
+                + static_cast<size_t>(ar.mode.size() + ar.conditionsAbove.size() + ar.conditionsBelow.size()) * 2;
+        }
+        for (const auto& mta : multitailArrows) {
+            total += sizeof(MultitailArrow) + static_cast<size_t>(mta.headAndTails.size()) * sizeof(double);
+        }
+        for (const auto& w : atomCheckWarningTexts) {
+            total += 32 + static_cast<size_t>(w.size()) * 2;
+        }
+        for (const auto& w : bondCheckWarningTexts) {
+            total += 32 + static_cast<size_t>(w.size()) * 2;
+        }
+        for (const auto& c : atomStereoCipLabels) {
+            total += 32 + static_cast<size_t>(c.size()) * 2;
+        }
+        for (const auto& c : bondStereoCipLabels) {
+            total += 32 + static_cast<size_t>(c.size()) * 2;
+        }
+        for (const auto& ql : atomQueryLists) {
+            total += sizeof(AtomQueryList) + static_cast<size_t>(ql.atomicNumbers.size()) * sizeof(int);
+        }
+        for (const auto& rg : rgroups) {
+            total += sizeof(RGroupEntry)
+                + static_cast<size_t>(rg.fragIds.size()) * sizeof(int)
+                + static_cast<size_t>(rg.range.size()) * 2;
+        }
+        total += static_cast<size_t>(rxnPluses.size() + brackets.size() + atomAAM.size()
+                                     + stereoFlags.size() + atomCheckWarnings.size()
+                                     + atomStereoTypes.size() + atomStereoGroups.size()
+                                     + bondReactingCenters.size() + atomRxnRoles.size()) * 32;
+        return total;
+    }
 };
 
 #endif // EXTENSIONDATA_H

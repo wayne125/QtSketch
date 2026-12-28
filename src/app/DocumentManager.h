@@ -41,6 +41,7 @@ public:
     Q_INVOKABLE QString recoveryIdFor(int docId) const;
     Q_INVOKABLE QString reloadTemplateLibrary();
     Q_INVOKABLE QVariantMap saveDocumentProject(int docId, const QUrl& fileUrl, const QString& expectedFingerprint = QString());
+    Q_INVOKABLE void applyUndoLimits(int maxSteps, int maxMemoryMiB);
 
     // BiopolymerTabHost interface (tab-level OpenAsNew + non-destructive recovery)
     int activeTabId() const override;

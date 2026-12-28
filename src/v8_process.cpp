@@ -17,6 +17,8 @@
 #include "app/molecule/StructureScope.h"
 #include "app/render/RenderScene.h"
 #include "app/render/Exporter.h"
+#include "app/AppPreferencesService.h"
+#include "app/ClipboardMimeBuilder.h"
 #include "app/PlacementEngines.h"
 #include "app/BondAngleSuggester.h"
 #include "app/ms/MSFacade.h"
@@ -471,13 +473,17 @@ void V8Process::putCopyOnOsClipboard() {
     if (m_docClipboardMol.isEmpty()) return;
     EditableMolecule tmp(m_docClipboardMol);
     if (!tmp.isValid()) return;
-    QJsonObject payload;
-    payload[QStringLiteral("molfile")] = m_docClipboardMol;
-    if (!m_docClipboardExtras.isEmpty()) payload[QStringLiteral("extras")] = m_docClipboardExtras;
-    auto* mime = new QMimeData();
-    mime->setText(tmp.toKetJson().trimmed());
-    mime->setData(kClipboardMimeType, QJsonDocument(payload).toJson(QJsonDocument::Compact));
-    QGuiApplication::clipboard()->setMimeData(mime);
+    auto mime = ClipboardMimeBuilder::buildFragmentMimeData(
+        tmp,
+        m_docClipboardMol,
+        m_docClipboardExtras,
+        m_docState->drawingStyle(),
+        m_docState->showExplicitH(),
+        AppPreferencesService::clipboardFormatsSnapshot(),
+        AppPreferencesService::exportPngDpiSnapshot(),
+        AppPreferencesService::exportPngBackgroundSnapshot(),
+        AppPreferencesService::exportCropMarginPtSnapshot());
+    QGuiApplication::clipboard()->setMimeData(mime.release());
 }
 void V8Process::copySelection() {
     m_docClipboardExtras = QJsonObject();
@@ -1351,8 +1357,10 @@ bool V8Process::copyAsImage() {
     RenderScene scene;
     if (!scene.build(prims, ds, m_docState->pageSettings())) return false;
     PngExporter exporter;
-    exporter.setResolution(300);
-    exporter.setBackgroundColor(Qt::white);
+    exporter.setResolution(AppPreferencesService::exportPngDpiSnapshot());
+    const QString bg = AppPreferencesService::exportPngBackgroundSnapshot();
+    exporter.setBackgroundColor(bg == QLatin1String("transparent") ? Qt::transparent : Qt::white);
+    exporter.setCropMarginPt(AppPreferencesService::exportCropMarginPtSnapshot());
     const QImage img = exporter.exportToImage(scene);
     if (img.isNull()) return false;
     QGuiApplication::clipboard()->setImage(img);

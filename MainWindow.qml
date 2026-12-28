@@ -520,9 +520,12 @@ ApplicationWindow {
     // does not supersede a calculation.
     property int _calcSeq: 0
     property int _calcLatest: 0
+    property int _validationConfigRev: 0
+    property var _checkConfigRevByReq: ({})
     property int _propsRequest: 0
     property int _checkedDocId: -1
     property int _checkedRev: -1
+    property int _checkedConfigRev: -1
     property bool _checkedValid: false
     property int _activeEditRev: -1
     property var _propsScopeByReq: ({})
@@ -693,6 +696,18 @@ ApplicationWindow {
         }
         _calcTags = t
         return id
+    }
+    function _recordCheckConfigRev(id) {
+        const cm = window._checkConfigRevByReq
+        cm[id] = window._validationConfigRev
+        const cutoff = id - 32
+        for (const k in cm) {
+            const num = Number(k)
+            if (num <= cutoff && num !== window._explicitCheckReqId) {
+                delete cm[k]
+            }
+        }
+        window._checkConfigRevByReq = cm
     }
     // Canvas for a calc reply, or null when the reply is stale or its document changed.
     function calcTarget(id, isCalc) {
@@ -1362,6 +1377,7 @@ ApplicationWindow {
         }
         Theme.cpkColorsEnabled = activeSketch ? !activeSketch.docMonochrome : uiSettings.cpkColorsEnabled
         AppController.fgFullStructure = AppPreferencesService.defaultFgExpanded
+        DocumentManager.applyUndoLimits(AppPreferencesService.undoMaxSteps, AppPreferencesService.undoMaxMemoryMiB)
         
         loadUserTemplates()
         const appData = StandardPaths.writableLocation(StandardPaths.AppDataLocation)
@@ -1518,6 +1534,29 @@ ApplicationWindow {
                 AppController.fgFullStructure = AppPreferencesService.defaultFgExpanded
             }
         }
+        function onUndoMaxStepsChanged() {
+            DocumentManager.applyUndoLimits(AppPreferencesService.undoMaxSteps, AppPreferencesService.undoMaxMemoryMiB)
+        }
+        function onUndoMaxMemoryMiBChanged() {
+            DocumentManager.applyUndoLimits(AppPreferencesService.undoMaxSteps, AppPreferencesService.undoMaxMemoryMiB)
+        }
+        function onValidationModeChanged() {
+            window._validationConfigRev++
+            if (AppPreferencesService.validationMode === "on_demand") {
+                for (let i = 0; i < DocumentManager.docIds.length; ++i) {
+                    const sk = DocumentManager.documentFor(DocumentManager.docIds[i])
+                    if (sk) sk.setCheckIssues("{}")
+                }
+            } else if (activeSketch) {
+                activeSketch.requestSerialize("calc_props")
+            }
+        }
+        function onCheckValenceChanged() { window._validationConfigRev++; if (AppPreferencesService.validationMode === "live" && activeSketch) activeSketch.requestSerialize("calc_props") }
+        function onCheckStereoChanged() { window._validationConfigRev++; if (AppPreferencesService.validationMode === "live" && activeSketch) activeSketch.requestSerialize("calc_props") }
+        function onCheckOverlapAtomsChanged() { window._validationConfigRev++; if (AppPreferencesService.validationMode === "live" && activeSketch) activeSketch.requestSerialize("calc_props") }
+        function onCheckOverlapBondsChanged() { window._validationConfigRev++; if (AppPreferencesService.validationMode === "live" && activeSketch) activeSketch.requestSerialize("calc_props") }
+        function onCheckRadicalsChanged() { window._validationConfigRev++; if (AppPreferencesService.validationMode === "live" && activeSketch) activeSketch.requestSerialize("calc_props") }
+        function onCheckQueryRGroupsChanged() { window._validationConfigRev++; if (AppPreferencesService.validationMode === "live" && activeSketch) activeSketch.requestSerialize("calc_props") }
     }
 
     visible: true
@@ -1633,13 +1672,38 @@ ApplicationWindow {
             }
         }
 
-        // Global Shortcuts — single-key tool switches only fire when the canvas holds focus
-        Shortcut { sequence: "S"; enabled: !!(activeCanvas && activeCanvas.activeFocus); onActivated: if (activeCanvas) activeCanvas.currentTool = "SELECT" }
-        Shortcut { sequence: "E"; enabled: !!(activeCanvas && activeCanvas.activeFocus); onActivated: if (activeCanvas) activeCanvas.currentTool = "ERASE" }
-        Shortcut { sequence: "B"; enabled: !!(activeCanvas && activeCanvas.activeFocus); onActivated: if (activeCanvas) activeCanvas.currentTool = "BOND_1" }
-        Shortcut { sequence: "R"; enabled: !!(activeCanvas && activeCanvas.activeFocus); onActivated: if (activeCanvas) activeCanvas.currentTool = "TEMPLATE_BENZENE" }
-        Shortcut { sequence: "Ctrl+R"; onActivated: rgroupPanel.open() }
-        Shortcut { sequence: "Ctrl+K"; onActivated: commandPalette.open() }
+        // Global Shortcuts — bare-letter tool keys live in ChemCanvas Keys.onPressed
+        // (via ShortcutRegistry) so hover-atom/hover-bond hotkeys win over tool switches.
+        Shortcut {
+            readonly property string _seq: ShortcutRegistry.revision >= 0 ? ShortcutRegistry.sequenceFor("app.rgroups") : ""
+            sequence: _seq
+            enabled: _seq !== ""
+            onActivated: rgroupPanel.open()
+        }
+        Shortcut {
+            readonly property string _seq: ShortcutRegistry.revision >= 0 ? ShortcutRegistry.sequenceFor("app.command_palette") : ""
+            sequence: _seq
+            enabled: _seq !== ""
+            onActivated: commandPalette.open()
+        }
+        Shortcut {
+            readonly property string _seq: ShortcutRegistry.revision >= 0 ? ShortcutRegistry.sequenceFor("app.copy_image") : ""
+            sequence: _seq
+            enabled: _seq !== "" && !!activeCanvas
+            onActivated: if (activeCanvas) activeCanvas.copyAsImage()
+        }
+        Shortcut {
+            readonly property string _seq: ShortcutRegistry.revision >= 0 ? ShortcutRegistry.sequenceFor("app.clean_2d") : ""
+            sequence: _seq
+            enabled: _seq !== "" && !window.isProcessing
+            onActivated: window.executeStructureOp("clean2d")
+        }
+        Shortcut {
+            readonly property string _seq: ShortcutRegistry.revision >= 0 ? ShortcutRegistry.sequenceFor("app.validate") : ""
+            sequence: _seq
+            enabled: _seq !== "" && !window.isProcessing
+            onActivated: window.executeStructureOp("check")
+        }
 
         CommandPalette {
             id: commandPalette
@@ -1976,6 +2040,11 @@ ApplicationWindow {
                     window._explicitCheckReqId = 0
                     const target = window.calcTarget(requestId, false)
                     if (!activeCanvas || target !== activeCanvas || !activeSketch) return
+                    const reqCfgRev = window._checkConfigRevByReq[requestId]
+                    if (reqCfgRev !== undefined && reqCfgRev !== window._validationConfigRev) {
+                        activeSketch.clearPendingJob("check")
+                        return
+                    }
                     if (checkFailed) {
                         activeSketch.clearPendingJob("check")
                         return
@@ -1985,12 +2054,16 @@ ApplicationWindow {
                         activeSketch.setCheckIssues(structuredJson)
                         window._checkedDocId = DocumentManager.activeDocId
                         window._checkedRev = activeSketch.editRevision()
+                        window._checkedConfigRev = reqCfgRev !== undefined ? reqCfgRev : window._validationConfigRev
                         window._checkedValid = checkValid
                         window._activeEditRev = window._checkedRev
                     }
                     return
                 }
                 if (!activeCanvas || window.calcTarget(requestId, requestId === window._calcLatest) !== activeCanvas) return
+                if (AppPreferencesService.validationMode !== "live") return
+                const reqCfgRev = window._checkConfigRevByReq[requestId]
+                if (reqCfgRev !== undefined && reqCfgRev !== window._validationConfigRev) return
                 if (DocumentManager.activeDocId === window._lastExplicitCheckDocId &&
                     activeSketch && activeSketch.editRevision() === window._lastExplicitCheckRev &&
                     requestId < window._lastExplicitCheckReqId) return
@@ -1999,6 +2072,7 @@ ApplicationWindow {
                     activeSketch.setCheckIssues(structuredJson)
                     window._checkedDocId = DocumentManager.activeDocId
                     window._checkedRev = activeSketch.editRevision()
+                    window._checkedConfigRev = reqCfgRev !== undefined ? reqCfgRev : window._validationConfigRev
                     window._checkedValid = checkValid
                     window._activeEditRev = window._checkedRev
                 }
@@ -2022,6 +2096,12 @@ ApplicationWindow {
                 if (requestId <= 0 || requestId !== window._explicitCheckReqId) return
                 const target = window.calcTarget(requestId, false)
                 if (!target || target !== activeCanvas) return
+                const reqCfgRev = window._checkConfigRevByReq[requestId]
+                if (reqCfgRev !== undefined && reqCfgRev !== window._validationConfigRev) {
+                    window._explicitCheckReqId = 0
+                    if (activeSketch) activeSketch.clearPendingJob("check")
+                    return
+                }
                 taskDialogsGroup.checkResultDialog.reportText = report
                 taskDialogsGroup.checkResultDialog.open()
             }
@@ -2198,12 +2278,16 @@ ApplicationWindow {
                     window._lastExplicitCheckReqId = reqId;
                     window._lastExplicitCheckDocId = DocumentManager.activeDocId;
                     window._lastExplicitCheckRev = activeSketch ? activeSketch.editRevision() : -1;
+                    window._recordCheckConfigRev(reqId);
                     indigoSvc.checkStructure(data, reqId);
                 },
                 calc_props: (data) => {
                     const calcId = window.newCalcRequest(true);
                     indigoSvc.calcStereoDescriptors(data, calcId);
-                    indigoSvc.checkStructure(data, calcId);
+                    if (AppPreferencesService.validationMode === "live") {
+                        window._recordCheckConfigRev(calcId);
+                        indigoSvc.checkStructure(data, calcId);
+                    }
                     if (activeSketch) {
                         activeSketch.sendCommand("getMoleculeName", []);
                         activeSketch.sendCommand("getSdfProps", []);
@@ -3566,7 +3650,7 @@ ApplicationWindow {
                 }
 
                 Rectangle {
-                    visible: !!(activeSketch && activeSketch.primitives && activeSketch.primitives.atoms && activeSketch.primitives.atoms.length > 0 && statusIssueBadge.issueCount === 0 && !propUpdateTimer.running && window._checkedDocId === DocumentManager.activeDocId && window._checkedRev === window._activeEditRev && window._checkedValid)
+                    visible: !!(activeSketch && activeSketch.primitives && activeSketch.primitives.atoms && activeSketch.primitives.atoms.length > 0 && statusIssueBadge.issueCount === 0 && !propUpdateTimer.running && window._checkedDocId === DocumentManager.activeDocId && window._checkedRev === window._activeEditRev && window._checkedConfigRev === window._validationConfigRev && window._checkedValid)
                     Layout.preferredWidth: validRow.implicitWidth + 8
                     Layout.preferredHeight: 20
                     Layout.alignment: Qt.AlignVCenter
@@ -4333,55 +4417,75 @@ ApplicationWindow {
         }
     }
 
+    // Default Options shortcut: "Ctrl+,"
     Shortcut {
-        sequence: "Ctrl+,"
+        readonly property string _seq: ShortcutRegistry.revision >= 0 ? ShortcutRegistry.sequenceFor("app.options") : ""
+        sequence: _seq
+        enabled: _seq !== ""
         onActivated: window.openAppOptions(0)
     }
 
     Shortcut {
-        sequence: "Ctrl+I"
-        enabled: !(window.activeCanvas && (window.activeCanvas.isEditingText || window.activeCanvas.selectedTextId >= 0))
+        readonly property string _seq: ShortcutRegistry.revision >= 0 ? ShortcutRegistry.sequenceFor("app.load_smiles") : ""
+        sequence: _seq
+        enabled: _seq !== "" && !(window.activeCanvas && (window.activeCanvas.isEditingText ||
+                 (window.activeCanvas.selectedTextId >= 0 && _seq.toLowerCase() === "ctrl+i")))
         onActivated: taskDialogsGroup.smilesDialog.open()
     }
 
     Shortcut {
-        sequence: "Ctrl+B"
-        enabled: !(window.activeCanvas && (window.activeCanvas.isEditingText || window.activeCanvas.selectedTextId >= 0))
+        readonly property string _seq: ShortcutRegistry.revision >= 0 ? ShortcutRegistry.sequenceFor("app.biopolymer") : ""
+        sequence: _seq
+        enabled: _seq !== "" && !(window.activeCanvas && (window.activeCanvas.isEditingText ||
+                 (window.activeCanvas.selectedTextId >= 0 && _seq.toLowerCase() === "ctrl+b")))
         onActivated: window.toggleBiopolymerWorkspace()
     }
 
     Shortcut {
-        sequence: "Ctrl+M"
+        readonly property string _seq: ShortcutRegistry.revision >= 0 ? ShortcutRegistry.sequenceFor("app.spectrum_viewer") : ""
+        sequence: _seq
+        enabled: _seq !== ""
         onActivated: window.msPanelVisible = !window.msPanelVisible
     }
 
     Shortcut {
-        sequence: "Ctrl+N"
+        readonly property string _seq: ShortcutRegistry.revision >= 0 ? ShortcutRegistry.sequenceFor("app.new_doc") : ""
+        sequence: _seq
+        enabled: _seq !== ""
         onActivated: window.addDocumentFlushed()
     }
 
     Shortcut {
-        sequence: "Ctrl+S"
+        readonly property string _seq: ShortcutRegistry.revision >= 0 ? ShortcutRegistry.sequenceFor("app.save") : ""
+        sequence: _seq
+        enabled: _seq !== ""
         onActivated: window.saveActive(false)
     }
 
     Shortcut {
-        sequence: "Ctrl+Shift+S"
+        readonly property string _seq: ShortcutRegistry.revision >= 0 ? ShortcutRegistry.sequenceFor("app.save_as") : ""
+        sequence: _seq
+        enabled: _seq !== ""
         onActivated: window.saveActive(true)  // Save As: always prompt
     }
 
     Shortcut {
-        sequence: "Ctrl+O"
+        readonly property string _seq: ShortcutRegistry.revision >= 0 ? ShortcutRegistry.sequenceFor("app.open") : ""
+        sequence: _seq
+        enabled: _seq !== ""
         onActivated: fileDialogsGroup.openDialog.open()
     }
 
     Shortcut {
         sequence: "Ctrl+Shift+Z"
+        enabled: !(ShortcutRegistry.revision >= 0 && ShortcutRegistry.checkConflict("app.redo", "Ctrl+Shift+Z").hasConflict)
         onActivated: if (activeCanvas) activeCanvas.redo()
     }
 
     Shortcut {
-        sequence: "Ctrl+W"
+        readonly property string _seq: ShortcutRegistry.revision >= 0 ? ShortcutRegistry.sequenceFor("app.close_tab") : ""
+        sequence: _seq
+        enabled: _seq !== ""
         onActivated: {
             if (DocumentManager.docIds.length > 1) {
                 window.flushPendingCanvasEdits(DocumentManager.activeDocId)

@@ -16,6 +16,7 @@
 #include <QGuiApplication>
 #include <QTimer>
 #include "app/IndigoService.h"
+#include "app/AppPreferencesService.h"
 #include "app/NameToStructure.h"
 #include "molecule/EditableMolecule.h"
 #include "indigo.h"
@@ -451,15 +452,18 @@ int main(int argc, char** argv) {
 
     // checkStructure distinguishes failed check from clean check with no issues
     {
-        auto runCheck = [&](const QString& mf) {
+        auto runCheck = [&](const QString& mf, QString* outReport = nullptr) {
             QString got;
             QEventLoop loop;
-            const auto c = QObject::connect(&service, &IndigoService::checkIssuesReady, &loop,
+            const auto c1 = QObject::connect(&service, &IndigoService::checkFinished, &loop,
+                [&](int, const QString& rep) { if (outReport) *outReport = rep; });
+            const auto c2 = QObject::connect(&service, &IndigoService::checkIssuesReady, &loop,
                 [&](int, const QString& json) { got = json; loop.quit(); });
             QTimer::singleShot(10000, &loop, &QEventLoop::quit);
             QTimer::singleShot(0, &loop, [&]() { service.checkStructure(mf, 999); });
             loop.exec();
-            QObject::disconnect(c);
+            QObject::disconnect(c1);
+            QObject::disconnect(c2);
             return got;
         };
         const QString emptyJson = runCheck(QString());
@@ -486,6 +490,79 @@ int main(int argc, char** argv) {
               "checkStructure returns clean issues payload without failed flag for valid benzene");
         CHECK(okJson.contains(QStringLiteral("\"valid\":true")),
               "checkStructure sets valid:true for clean laid-out benzene");
+
+        // Phase 3: granular validation rule filtering (valence/radicals/stereo/overlap/query)
+        QTemporaryDir prefDir;
+        AppPreferencesService prefs(prefDir.filePath(QStringLiteral("prefs.json")), false);
+        prefs.setCheckValence(true);
+        prefs.setCheckRadicals(true);
+        QString pentavalentC;
+        {
+            EditableMolecule em;
+            AtomId c0 = em.addAtom(QStringLiteral("C"), 0.0, 0.0);
+            for (int i = 0; i < 5; ++i) {
+                const double ang = i * (2.0 * 3.14159265358979323846 / 5.0);
+                AtomId ci = em.addAtom(QStringLiteral("C"), 1.5 * std::cos(ang), 1.5 * std::sin(ang));
+                em.addBond(c0, ci, 1);
+            }
+            pentavalentC = em.toMolfile().value;
+        }
+        QString valOnRep, valOffRep;
+        const QString valOnJson = runCheck(pentavalentC, &valOnRep);
+        CHECK(valOnRep.contains(QStringLiteral("valence")) &&
+                  valOnJson.contains(QStringLiteral("\"type\":\"valence\"")) &&
+                  valOnJson.contains(QStringLiteral("\"ids\":[0]")),
+              "checkStructure reports valence issue with 0-based atom id when checkValence enabled");
+        prefs.setCheckValence(false);
+        const QString valOffJson = runCheck(pentavalentC, &valOffRep);
+        CHECK(!valOffRep.contains(QStringLiteral("valence")) &&
+                  !valOffJson.contains(QStringLiteral("valence")) &&
+                  valOffJson.contains(QStringLiteral("\"valid\":true")),
+              "checkStructure suppresses valence issue when checkValence disabled");
+        prefs.setCheckValence(true);
+
+        QString methylRadical;
+        {
+            EditableMolecule em;
+            AtomId c0 = em.addAtom(QStringLiteral("C"), 0.0, 0.0);
+            em.setAtomRadical(c0, INDIGO_DOUBLET);
+            methylRadical = em.toMolfile().value;
+        }
+        QString radOnRep, radOffRep;
+        const QString radOnJson = runCheck(methylRadical, &radOnRep);
+        CHECK(radOnRep.contains(QStringLiteral("radicals")) &&
+                  radOnJson.contains(QStringLiteral("\"type\":\"radicals\"")) &&
+                  radOnJson.contains(QStringLiteral("\"ids\":[0]")),
+              "checkStructure reports radicals issue with 0-based atom id when checkRadicals enabled");
+        prefs.setCheckRadicals(false);
+        const QString radOffJson = runCheck(methylRadical, &radOffRep);
+        CHECK(!radOffRep.contains(QStringLiteral("radicals")) &&
+                  !radOffJson.contains(QStringLiteral("radicals")) &&
+                  radOffJson.contains(QStringLiteral("\"valid\":true")),
+              "checkStructure suppresses radicals issue when checkRadicals disabled");
+        prefs.setCheckRadicals(true);
+
+        QString overlappingAtomsMol;
+        {
+            EditableMolecule em;
+            AtomId c0 = em.addAtom(QStringLiteral("C"), 0.0, 0.0);
+            AtomId c1 = em.addAtom(QStringLiteral("C"), 0.05, 0.0);
+            AtomId c2 = em.addAtom(QStringLiteral("C"), 1.5, 0.0);
+            em.addBond(c0, c2, 1);
+            overlappingAtomsMol = em.toMolfile().value;
+        }
+        QString ovOnRep, ovOffRep;
+        const QString ovOnJson = runCheck(overlappingAtomsMol, &ovOnRep);
+        CHECK(ovOnRep.contains(QStringLiteral("overlapping_atoms")) &&
+                  ovOnJson.contains(QStringLiteral("\"type\":\"overlapping_atoms\"")),
+              "checkStructure reports overlapping_atoms when checkOverlapAtoms enabled");
+        prefs.setCheckOverlapAtoms(false);
+        const QString ovOffJson = runCheck(overlappingAtomsMol, &ovOffRep);
+        CHECK(!ovOffRep.contains(QStringLiteral("overlapping_atoms")) &&
+                  !ovOffJson.contains(QStringLiteral("overlapping_atoms")) &&
+                  ovOffJson.contains(QStringLiteral("\"valid\":true")),
+              "checkStructure suppresses overlapping_atoms when checkOverlapAtoms disabled");
+        prefs.setCheckOverlapAtoms(true);
     }
 
     std::printf("\nSummary: %d passed, %d failed.\n", g_pass, g_fail);

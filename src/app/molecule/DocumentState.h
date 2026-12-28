@@ -62,6 +62,11 @@ public:
     void markClean();
     void markDirty();
     void clearHistory();
+    void setUndoLimits(int maxSteps, size_t maxBytes);
+    int maxUndoSteps() const { return m_maxHistorySteps; }
+    size_t maxUndoBytes() const { return m_maxHistoryBytes; }
+    size_t currentHistoryBytes() const { return m_historyBytes; }
+    int historyCount() const { return static_cast<int>(m_history.size()); }
     // Call after the molecule was replaced wholesale outside the command stack (e.g. a
     // project load): bumps both revision counters, as newDocument() does.
     void markContentReplaced();
@@ -927,8 +932,12 @@ private:
     std::optional<LiveDragBioBaseline> m_bioBeforeLiveDrag;
     std::optional<LiveDragBioBaseline> m_pendingCommittedLiveDragBio;
     BiopolymerWorkspace* m_bioWorkspace = nullptr;
+    void recomputeHistoryBytes();
+    void evictExcessHistory();
+
     std::vector<EditCommand> m_history;
     int m_historyPointer = -1;
+    size_t m_historyBytes = 0;
     bool m_inCommand = false;
     bool m_dirty = false;
     quint64 m_editRevision = 0;
@@ -938,6 +947,9 @@ private:
     DrawingStyle m_drawingStyle;
     PageSettings m_pageSettings;
     static constexpr int kHistorySize = 50;
+    static constexpr size_t kDefaultHistoryBytes = 64ULL * 1024ULL * 1024ULL;
+    int m_maxHistorySteps = kHistorySize;
+    size_t m_maxHistoryBytes = kDefaultHistoryBytes;
 };
 
 #endif // DOCUMENTSTATE_H
