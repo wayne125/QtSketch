@@ -1293,6 +1293,31 @@ static void test_phase1aDrawingStyleAndPageSettingsRoundTripAndLegacyCompat() {
           std::abs(fiveStyle.bondSpacingPct - 18.0) < 1e-6 &&
           fiveStyle.carbonDisplay == DrawingStyle::CarbonDisplay::Skeletal,
           "5-field v1 drawingStyle keeps bondLength 1.5, maps monochrome=false to CPK, fills defaults");
+
+    // Extreme finite positive bondLength (> 10.0) preserved without [0.2, 10.0] clamping
+    QJsonObject extremeStyleObj = style.toJson();
+    extremeStyleObj["bondLength"] = 14.5;
+    extremeStyleObj["modelToMmScale"] = -3.0;
+    QJsonObject extremeJson = json;
+    extremeJson["drawingStyle"] = extremeStyleObj;
+    extremeJson.remove("modelToMmScale");
+    DrawingStyle extremeStyle;
+    CHECK(ProjectFile::fromJson(extremeJson, loadedMol, extremeStyle, v1Page) &&
+          std::abs(extremeStyle.bondLength - 14.5) < 1e-6 &&
+          std::abs(extremeStyle.modelToMmScale - (5.08 / 14.5)) < 1e-6,
+          "fromJson preserves bondLength=14.5 and falls back when nested modelToMmScale is invalid");
+
+    // Valid nested modelToMmScale preserved when top-level modelToMmScale is absent
+    QJsonObject nestedOkObj = style.toJson();
+    nestedOkObj["bondLength"] = 1.5;
+    nestedOkObj["modelToMmScale"] = 2.75;
+    QJsonObject nestedOkJson = json;
+    nestedOkJson["drawingStyle"] = nestedOkObj;
+    nestedOkJson.remove("modelToMmScale");
+    DrawingStyle nestedOkStyle;
+    CHECK(ProjectFile::fromJson(nestedOkJson, loadedMol, nestedOkStyle, v1Page) &&
+          std::abs(nestedOkStyle.modelToMmScale - 2.75) < 1e-6,
+          "valid nested drawingStyle.modelToMmScale is respected when top-level scale is absent");
 }
 
 int main() {

@@ -215,7 +215,7 @@ DrawingStyle DrawingStyle::fromJson(const QJsonObject& obj, const DrawingStyle& 
 
     if (obj.contains(QLatin1String("bondLength")) && obj[QLatin1String("bondLength")].isDouble()) {
         const double v = obj[QLatin1String("bondLength")].toDouble();
-        if (std::isfinite(v) && v > 0.0) ds.bondLength = std::clamp(v, 0.2, 10.0);
+        if (std::isfinite(v) && v > 0.0) ds.bondLength = v;
     }
     if (obj.contains(QLatin1String("preferredLengthUnit"))) {
         ds.preferredLengthUnit = normalizeUnit(obj[QLatin1String("preferredLengthUnit")].toString());

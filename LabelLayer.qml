@@ -178,7 +178,10 @@ Item {
                 if (aa.explicitValence !== undefined && aa.explicitValence >= 0) {
                     w += root.measureCached(ctx, "(" + aa.explicitValence + ")")
                 }
-                if (cip) w += root.measureCached(ctx, isChiralC ? cip : " " + cip)
+                if (cip) {
+                    ctx.font = "bold " + subSize + "px " + atomFamilyCss
+                    w += root.measureCached(ctx, isChiralC ? cip : " " + cip)
+                }
                 ctx.font = atomFontWeight + superSize + "px " + atomFamilyCss
                 if (aa.isotope && aa.isotope > 0) w += root.measureCached(ctx, aa.isotope.toString())
                 if (chg !== 0) {
@@ -197,7 +200,7 @@ Item {
                 const aa = canvas.sketch.primitives.atoms[ai]
                 if (aa.isSgroup) {
                     const sp = canvas.chemToCanvas(aa.x, aa.y)
-                    ctx.font = "bold " + fontSize + "px " + Theme.fontFamilyCss
+                    ctx.font = atomFontWeight + fontSize + "px " + atomFamilyCss
                     const sTw = root.measureCached(ctx, aa.label)
                     atomOccupancy.push({
                         x: sp.x,
@@ -222,7 +225,7 @@ Item {
                 if (aaBareChiral) {
                     const cDir = chiralBondDir[aa.id]
                     const cipFs = Math.max(9, 11 * root.scale)
-                    ctx.font = "bold " + cipFs + "px " + Theme.fontFamilyCss
+                    ctx.font = "bold " + cipFs + "px " + atomFamilyCss
                     const preCipW = root.measureCached(ctx, aaCip)
                     const cipOff = 10 * root.scale + Math.max(0, (preCipW - cipFs) * 0.45)
                     decorObstacles.push({

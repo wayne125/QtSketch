@@ -1245,6 +1245,33 @@ int main(int argc, char** argv) {
             const QImage imgArH = painter300.exportToImage(sArH);
             CHECK(!imgArH.isNull() && imgArH != imgArF,
                   "hollow-triangle arrow renders distinctly from filled-triangle");
+
+            // Empty scene with Infinite crop margin must be rejected before padding creates fake bounds.
+            RenderPrimitives emptyPrims;
+            RenderScene emptyScene;
+            PageSettings emptyInfPage = page;
+            emptyInfPage.canvasMode = PageSettings::CanvasMode::Infinite;
+            emptyScene.build(emptyPrims, style, emptyInfPage);
+            PdfExporter emptyPdf;
+            SvgExporter emptySvg;
+            PngExporter emptyPng;
+            QByteArray tmpBuf;
+            CHECK(!emptyPdf.exportToBuffer(emptyScene, tmpBuf) &&
+                  !emptySvg.exportToBuffer(emptyScene, tmpBuf) &&
+                  emptyPng.exportToImage(emptyScene).isNull(),
+                  "empty Infinite scene rejected by PDF/SVG/PNG exporters before crop margin padding");
+
+            // Bracket modelBounds include half-stroke padding on left/right/top/bottom.
+            RenderPrimitives brPrims;
+            BracketPrim bp; bp.minX = 0.0; bp.minY = 0.0; bp.maxX = 2.0; bp.maxY = 2.0;
+            brPrims.brackets.append(bp);
+            RenderScene brScene;
+            brScene.build(brPrims, style, page);
+            const double brPad = style.bracketPaddingPt * ptToModel;
+            const double brHalfStroke = style.lineWidth * ptToModel / 2.0;
+            CHECK(brScene.modelBounds().left() <= -brPad - brHalfStroke + 1e-6 &&
+                  brScene.modelBounds().right() >= 2.0 + brPad + brHalfStroke - 1e-6,
+                  "bracket modelBounds include bracket padding and half stroke width");
         }
     }
 

@@ -425,7 +425,6 @@ Item {
             root._syncShowExplicitHFromDoc()
             _renderVersion++
             _overlayVersion++
-            gridCanvas.requestPaint()
         }
         function onPageSettingsChanged() {
             gridCanvas.requestPaint()
@@ -1210,6 +1209,7 @@ Item {
         function onHeightChanged() { gridCanvas.requestPaint() }
         function onGridVisibleChanged() { gridCanvas.requestPaint() }
         function onGridSpacingMmChanged() { gridCanvas.requestPaint() }
+        function onDocModelToMmChanged() { gridCanvas.requestPaint() }
     }
 
     MoleculeLayer {

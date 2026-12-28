@@ -27,20 +27,20 @@ Canvas {
         return {
             bbox: { minX: -2.0, minY: -1.4, maxX: 3.4, maxY: 1.6 },
             atoms: [
-                { id: 1, x: -1.3, y: 0.75, element: "C", label: "C", degree: 2, color: "#000000" },
-                { id: 2, x: 0.0, y: 0.0, element: "C", label: "C", degree: 3, color: "#000000" },
-                { id: 3, x: 1.3, y: 0.75, element: "C", label: "C", degree: 3, color: "#000000" },
+                { id: 1, x: -1.3, y: 0.75, element: "C", label: "C", degree: 1, implicitHCount: 2, hOnLeft: true, color: "#000000" },
+                { id: 2, x: 0.0, y: 0.0, element: "C", label: "C", degree: 3, implicitHCount: 0, color: "#000000" },
+                { id: 3, x: 1.3, y: 0.75, element: "C", label: "C", degree: 3, implicitHCount: 1, color: "#000000" },
                 { id: 4, x: 1.3, y: -0.75, element: "O", label: "O", degree: 1, color: "#FF0D0D" },
                 { id: 5, x: 2.6, y: 0.0, element: "N", label: "NH2", degree: 1, color: "#3050F8" },
-                { id: 6, x: 0.0, y: -1.25, element: "C", label: "CH3", degree: 1, color: "#000000" }
+                { id: 6, x: 0.0, y: -1.25, element: "C", label: "CH3", degree: 1, implicitHCount: 3, color: "#000000" }
             ],
             atomsById: {
-                "1": { id: 1, x: -1.3, y: 0.75, element: "C", label: "C", degree: 2, color: "#000000" },
-                "2": { id: 2, x: 0.0, y: 0.0, element: "C", label: "C", degree: 3, color: "#000000" },
-                "3": { id: 3, x: 1.3, y: 0.75, element: "C", label: "C", degree: 3, color: "#000000" },
+                "1": { id: 1, x: -1.3, y: 0.75, element: "C", label: "C", degree: 1, implicitHCount: 2, hOnLeft: true, color: "#000000" },
+                "2": { id: 2, x: 0.0, y: 0.0, element: "C", label: "C", degree: 3, implicitHCount: 0, color: "#000000" },
+                "3": { id: 3, x: 1.3, y: 0.75, element: "C", label: "C", degree: 3, implicitHCount: 1, color: "#000000" },
                 "4": { id: 4, x: 1.3, y: -0.75, element: "O", label: "O", degree: 1, color: "#FF0D0D" },
                 "5": { id: 5, x: 2.6, y: 0.0, element: "N", label: "NH2", degree: 1, color: "#3050F8" },
-                "6": { id: 6, x: 0.0, y: -1.25, element: "C", label: "CH3", degree: 1, color: "#000000" }
+                "6": { id: 6, x: 0.0, y: -1.25, element: "C", label: "CH3", degree: 1, implicitHCount: 3, color: "#000000" }
             },
             bonds: [
                 { id: 1, begin: 1, end: 2, type: 2, stereo: 0 },
@@ -114,6 +114,7 @@ Canvas {
         const capPt = (ds && ds.captionFontSizePt > 0) ? ds.captionFontSizePt : atomPt
         const capBold = !!(ds && ds.captionFontBold)
         const carbonMode = (ds && ds.carbonDisplay) ? ds.carbonDisplay : "skeletal"
+        const showExpH = !!(ds && ds.showExplicitH)
 
         function toX(x) { return centerX + (x - midX) * modelToPx }
         function toY(y) { return centerY + (y - midY) * modelToPx }
@@ -189,9 +190,13 @@ Canvas {
             const a = atoms[i]
             const sym = a.element || a.label || ""
             const isC = sym === "C"
-            const showC = isC && (!bondedIds[a.id] || carbonMode === "all" || (carbonMode === "terminal" && a.degree === 1))
+            const showC = isC && (!bondedIds[a.id] || showExpH || carbonMode === "all" || (carbonMode === "terminal" && a.degree === 1))
             if (isC && !showC) continue
-            const text = a.label || sym
+            let text = a.label || sym
+            if (isC && (a.implicitHCount || 0) > 0 && (showExpH || carbonMode !== "skeletal")) {
+                const hPart = (a.implicitHCount === 1) ? "H" : ("H" + a.implicitHCount)
+                text = a.hOnLeft ? (hPart + "C") : ("C" + hPart)
+            }
             const x = toX(a.x), y = toY(a.y)
             const tw = ctx.measureText(text).width
             ctx.fillStyle = "#FFFFFF"

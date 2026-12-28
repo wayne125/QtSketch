@@ -537,6 +537,23 @@ int main() {
         CHECK(migratedLegacy.captionFontFamily == QLatin1String("Courier") &&
               std::abs(migratedLegacy.captionFontSizePt - 12.0) < 1e-4,
               "full legacy fromJson still migrates omitted caption font family and size");
+
+        // matchingPresetName compares all visual/appearance fields (ignores preferredLengthUnit)
+        QJsonObject acsJson = collideSvc.presetDrawingStyleJson("ACS Document 1996");
+        CHECK(collideSvc.matchingPresetName(acsJson) == QLatin1String("ACS Document 1996"),
+              "unmodified ACS Document 1996 matches preset name");
+        QJsonObject unitChanged = acsJson;
+        unitChanged["preferredLengthUnit"] = QStringLiteral("cm");
+        CHECK(collideSvc.matchingPresetName(unitChanged) == QLatin1String("ACS Document 1996"),
+              "changing preferredLengthUnit still matches ACS Document 1996");
+        QJsonObject stereoChanged = acsJson;
+        stereoChanged["showStereoLabels"] = !acsJson["showStereoLabels"].toBool();
+        CHECK(collideSvc.matchingPresetName(stereoChanged).isEmpty(),
+              "changing showStereoLabels clears preset match");
+        QJsonObject modeChanged = acsJson;
+        modeChanged["colorMode"] = QStringLiteral("cpk");
+        CHECK(collideSvc.matchingPresetName(modeChanged).isEmpty(),
+              "changing colorMode clears preset match");
     }
 
     std::printf("\nSummary: %d passed, %d failed.\n", g_pass, g_fail);

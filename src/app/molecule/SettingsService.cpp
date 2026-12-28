@@ -354,11 +354,28 @@ QString SettingsService::matchingPresetName(const QJsonObject& styleJson) const 
             near(probe.boldWidthPt, s.boldWidthPt) &&
             near(probe.bondSpacingPct, s.bondSpacingPct) &&
             near(probe.hashSpacingPt, s.hashSpacingPt) &&
+            near(probe.marginWidthPt, s.marginWidthPt) &&
+            near(probe.chainAngleDeg, s.chainAngleDeg) &&
+            near(probe.fixedAngleSnapDeg, s.fixedAngleSnapDeg) &&
             near(probe.effectiveAtomFontSizePt(), s.effectiveAtomFontSizePt()) &&
             probe.atomFontBold == s.atomFontBold &&
             probe.fontFamily.compare(s.fontFamily, Qt::CaseInsensitive) == 0 &&
             probe.captionFontFamily.compare(s.captionFontFamily, Qt::CaseInsensitive) == 0 &&
-            near(probe.captionFontSizePt, s.captionFontSizePt)) {
+            near(probe.captionFontSizePt, s.captionFontSizePt) &&
+            probe.captionFontBold == s.captionFontBold &&
+            probe.effectiveColorMode() == s.effectiveColorMode() &&
+            (probe.effectiveColorMode() != DrawingStyle::ColorMode::CustomForeground ||
+             probe.customForegroundHex.compare(s.customForegroundHex, Qt::CaseInsensitive) == 0) &&
+            probe.carbonDisplay == s.carbonDisplay &&
+            probe.showExplicitH == s.showExplicitH &&
+            probe.showStereoLabels == s.showStereoLabels &&
+            probe.showCheckWarningBadges == s.showCheckWarningBadges &&
+            near(probe.arrowHeadLengthPt, s.arrowHeadLengthPt) &&
+            near(probe.arrowHeadWidthPt, s.arrowHeadWidthPt) &&
+            probe.arrowHeadStyle == s.arrowHeadStyle &&
+            near(probe.rxnPlusSizePt, s.rxnPlusSizePt) &&
+            near(probe.bracketLipRatio, s.bracketLipRatio) &&
+            near(probe.bracketPaddingPt, s.bracketPaddingPt)) {
             return p.name;
         }
     }

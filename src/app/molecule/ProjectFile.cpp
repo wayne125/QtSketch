@@ -953,9 +953,13 @@ bool ProjectFile::fromJson(const QJsonObject& json,
 
     // Compute modelToMmScale even when kDrawingStyle is omitted
     const double fileScale = json.contains(kModelToMmScale) ? json[kModelToMmScale].toDouble() : 0.0;
+    const double nestedScale = (hasStyleObj && styleObj.contains(QStringLiteral("modelToMmScale")))
+        ? styleObj[QStringLiteral("modelToMmScale")].toDouble() : 0.0;
     if (std::isfinite(fileScale) && fileScale > 0.0) {
         drawingStyle.modelToMmScale = fileScale;
-    } else if (hasStyleObj && !styleObj.contains(QStringLiteral("modelToMmScale"))) {
+    } else if (std::isfinite(nestedScale) && nestedScale > 0.0) {
+        drawingStyle.modelToMmScale = nestedScale;
+    } else if (drawingStyle.bondLength > 0.0 && std::isfinite(drawingStyle.bondLength)) {
         drawingStyle.modelToMmScale = 5.08 / drawingStyle.bondLength;
     }
 

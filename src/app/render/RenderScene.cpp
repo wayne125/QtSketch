@@ -65,6 +65,10 @@ namespace {
         return mode == QStringLiteral("equilibrium-FF") || mode == QStringLiteral("equilibrium-FH");
     }
 
+    double bracketLipArm(const QRectF& rect, double lipRatio) {
+        return std::clamp(rect.height() * lipRatio, 0.08, std::max(0.12, rect.width() * 0.45));
+    }
+
     // Short crossbar of a retrosynthetic arrow, 25% along the shaft, perpendicular to it.
     QLineF retroCrossbar(const QPointF& p1, const QPointF& p2, double halfLen) {
         const QPointF d = p2 - p1;
@@ -355,8 +359,14 @@ bool RenderScene::build(const RenderPrimitives& prims,
     }
     for (const BracketPrim& br : m_prims.brackets) {
         const double pad = m_drawingStyle.bracketPaddingPt * ptToModelUnits;
-        includeRect(br.minX - pad, br.minY - pad,
-                    br.maxX + pad, br.maxY + pad);
+        const double halfStroke = m_drawingStyle.lineWidth * ptToModelUnits / 2.0;
+        QRectF rect(br.minX, br.minY, br.maxX - br.minX, br.maxY - br.minY);
+        rect = rect.marginsAdded(QMarginsF(pad, pad, pad, pad));
+        const double arm = bracketLipArm(rect, m_drawingStyle.bracketLipRatio);
+        includeRect(rect.left() - halfStroke, rect.top() - halfStroke,
+                    rect.right() + halfStroke, rect.bottom() + halfStroke);
+        includeRect(rect.left() + arm + halfStroke, rect.top() - halfStroke,
+                    rect.right() - arm - halfStroke, rect.bottom() + halfStroke);
     }
     const double arrowHeadLen = m_drawingStyle.arrowHeadLengthPt * ptToModelUnits;
     const double arrowHeadHalfW = m_drawingStyle.arrowHeadWidthPt * ptToModelUnits;
@@ -1230,8 +1240,7 @@ void RenderScene::paintBrackets(QPainter* painter, double ptToModel) const {
     for (const BracketPrim& bracket : m_prims.brackets) {
         QRectF rect(bracket.minX, bracket.minY, bracket.maxX - bracket.minX, bracket.maxY - bracket.minY);
         rect = rect.marginsAdded(QMarginsF(padding, padding, padding, padding));
-        const double arm = std::clamp(rect.height() * m_drawingStyle.bracketLipRatio,
-                                      0.08, std::max(0.12, rect.width() * 0.45));
+        const double arm = bracketLipArm(rect, m_drawingStyle.bracketLipRatio);
 
         painter->save();
         painter->setPen(QPen(fg, lineWidth));

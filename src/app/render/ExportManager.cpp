@@ -181,6 +181,7 @@ bool ExportManager::buildSceneFromMolfile(const QString& molfile, RenderScene& s
     DrawingStyle drawingStyle = drawingStyleFromOptions(options);
     PageSettings pageSettings = pageSettingsFromOptions(options);
     const bool showExplicitH = options.value(QStringLiteral("showExplicitH"), drawingStyle.showExplicitH).toBool();
+    drawingStyle.showExplicitH = showExplicitH;
     RenderPrimitives prims = RenderPrimitiveBuilder::build(mol, showExplicitH, drawingStyle.bondLength, drawingStyle.carbonDisplay);
 
     return scene.build(prims, drawingStyle, pageSettings);
@@ -205,6 +206,7 @@ bool ExportManager::buildSceneFromProjectJson(const QString& projectJson, Render
     if (!mol.isValid()) return false;
 
     const bool showExplicitH = options.value(QStringLiteral("showExplicitH"), drawingStyle.showExplicitH).toBool();
+    drawingStyle.showExplicitH = showExplicitH;
     RenderPrimitives prims = RenderPrimitiveBuilder::build(mol, showExplicitH, drawingStyle.bondLength, drawingStyle.carbonDisplay);
     return scene.build(prims, drawingStyle, pageSettings);
 }
