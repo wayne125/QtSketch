@@ -1,5 +1,6 @@
 // src/app/render/ExportManager.cpp
 #include "ExportManager.h"
+#include "app/AppPreferencesService.h"
 #include "../IndigoLoad.h"
 #include "Exporter.h"
 #include "RenderScene.h"
@@ -72,21 +73,27 @@ QStringList ExportManager::availableFormats() const {
     return {"pdf", "svg", "png"};
 }
 
-QVariantMap ExportManager::defaultOptions(const QString& format) const {
+static QVariantMap buildDefaultOptionsForFormat(const QString& format) {
     const QString fmt = format.trimmed().toLower();
     QVariantMap options;
     if (fmt == "pdf") {
-        options["pageWidthMm"] = 210;  // A4
-        options["pageHeightMm"] = 297;
-        options["landscape"] = false;
+        // Leave pageWidthMm/pageHeightMm/landscape unset unless the caller overrides them,
+        // so PdfExporter honors the scene's page size, orientation, and Infinite tight crop.
+        options["infiniteCropMarginPt"] = AppPreferencesService::exportCropMarginPtSnapshot();
     } else if (fmt == "svg") {
         options["addMetadata"] = true;
         options["textSelectable"] = true;
+        options["cropMarginPt"] = AppPreferencesService::exportCropMarginPtSnapshot();
     } else if (fmt == "png") {
-        options["dpi"] = 600;
-        options["backgroundColor"] = "white";
+        options["dpi"] = AppPreferencesService::exportPngDpiSnapshot();
+        options["backgroundColor"] = AppPreferencesService::exportPngBackgroundSnapshot();
+        options["cropMarginPt"] = AppPreferencesService::exportCropMarginPtSnapshot();
     }
     return options;
+}
+
+QVariantMap ExportManager::defaultOptions(const QString& format) const {
+    return buildDefaultOptionsForFormat(format);
 }
 
 Exporter* ExportManager::createExporter(const QString& format) {
@@ -211,6 +218,16 @@ bool ExportManager::buildSceneFromProjectJson(const QString& projectJson, Render
     return scene.build(prims, drawingStyle, pageSettings);
 }
 
+static QVariantMap prepareCapturedExportOptions(const QString& actualFormat, const QVariantMap& options,
+                                                bool& callerSetCropOut) {
+    callerSetCropOut = options.contains(QLatin1String("cropMarginPt"));
+    QVariantMap merged = buildDefaultOptionsForFormat(actualFormat);
+    for (auto it = options.constBegin(); it != options.constEnd(); ++it) {
+        merged.insert(it.key(), it.value());
+    }
+    return merged;
+}
+
 void ExportManager::exportProjectToFile(const QString& projectJson, const QUrl& fileUrl,
                                          const QString& format, const QVariantMap& options) {
     QString path = fileUrl.toLocalFile();
@@ -219,20 +236,19 @@ void ExportManager::exportProjectToFile(const QString& projectJson, const QUrl& 
         return;
     }
 
+    QString actualFormat = format.trimmed().toLower();
+    if (actualFormat.isEmpty()) actualFormat = ExportManager::detectFormatFromPath(path);
+    bool callerSetCropMargin = false;
+    const QVariantMap capturedMerged = prepareCapturedExportOptions(actualFormat, options, callerSetCropMargin);
     QPointer<ExportManager> self = this;
     const auto cancel = m_cancelEpoch;
     const quint64 ep = cancel->load(std::memory_order_acquire);
-    (void)QtConcurrent::run([self, cancel, ep, projectJson, path, format, options]() {
+    (void)QtConcurrent::run([self, cancel, ep, projectJson, path, actualFormat, capturedMerged, callerSetCropMargin]() {
         if (cancel->load(std::memory_order_acquire) != ep) return;
         QMutexLocker renderLock(&exportRenderMutex());
         bool success = false;
         QString error;
         QByteArray bytes;
-
-        QString actualFormat = format.trimmed().toLower();
-        if (actualFormat.isEmpty()) {
-            actualFormat = ExportManager::detectFormatFromPath(path);
-        }
 
         Exporter* exporter = ExportManager::createExporter(actualFormat);
         if (!exporter) {
@@ -243,10 +259,9 @@ void ExportManager::exportProjectToFile(const QString& projectJson, const QUrl& 
             return;
         }
 
-        exporter->setExportOptions(options);
-
+        QVariantMap merged = capturedMerged;
         RenderScene scene;
-        if (!ExportManager::buildSceneFromProjectJson(projectJson, scene, options)) {
+        if (!ExportManager::buildSceneFromProjectJson(projectJson, scene, merged)) {
             error = "Failed to build render scene from document snapshot";
             delete exporter;
             emitOnGuiThread(self, [success, error](ExportManager* m) {
@@ -254,6 +269,11 @@ void ExportManager::exportProjectToFile(const QString& projectJson, const QUrl& 
             });
             return;
         }
+        if (actualFormat == QLatin1String("pdf") && !callerSetCropMargin
+            && scene.pageSettings().canvasMode == PageSettings::CanvasMode::Infinite) {
+            merged.insert(QStringLiteral("cropMarginPt"), merged.value(QStringLiteral("infiniteCropMarginPt"), 6.0));
+        }
+        exporter->setExportOptions(merged);
 
         if (scene.fontSubstituted()) {
             qWarning() << "Font substitution detected:"
@@ -281,21 +301,19 @@ void ExportManager::exportToFile(const QString& molfile, const QUrl& fileUrl,
         return;
     }
 
+    QString actualFormat = format.trimmed().toLower();
+    if (actualFormat.isEmpty()) actualFormat = ExportManager::detectFormatFromPath(path);
+    bool callerSetCropMargin = false;
+    const QVariantMap capturedMerged = prepareCapturedExportOptions(actualFormat, options, callerSetCropMargin);
     QPointer<ExportManager> self = this;
     const auto cancel = m_cancelEpoch;
     const quint64 ep = cancel->load(std::memory_order_acquire);
-    (void)QtConcurrent::run([self, cancel, ep, molfile, path, format, options]() {
+    (void)QtConcurrent::run([self, cancel, ep, molfile, path, actualFormat, capturedMerged, callerSetCropMargin]() {
         if (cancel->load(std::memory_order_acquire) != ep) return;
         QMutexLocker renderLock(&exportRenderMutex());
         bool success = false;
         QString error;
         QByteArray bytes;
-
-        // Detect format from path if not specified
-        QString actualFormat = format.trimmed().toLower();
-        if (actualFormat.isEmpty()) {
-            actualFormat = ExportManager::detectFormatFromPath(path);
-        }
 
         // Create exporter
         Exporter* exporter = ExportManager::createExporter(actualFormat);
@@ -307,12 +325,10 @@ void ExportManager::exportToFile(const QString& molfile, const QUrl& fileUrl,
             return;
         }
 
-        // Set options
-        exporter->setExportOptions(options);
-
+        QVariantMap merged = capturedMerged;
         // Build scene from molfile
         RenderScene scene;
-        if (!ExportManager::buildSceneFromMolfile(molfile, scene, options)) {
+        if (!ExportManager::buildSceneFromMolfile(molfile, scene, merged)) {
             error = "Failed to build render scene from molfile";
             delete exporter;
             emitOnGuiThread(self, [success, error](ExportManager* m) {
@@ -320,6 +336,11 @@ void ExportManager::exportToFile(const QString& molfile, const QUrl& fileUrl,
             });
             return;
         }
+        if (actualFormat == QLatin1String("pdf") && !callerSetCropMargin
+            && scene.pageSettings().canvasMode == PageSettings::CanvasMode::Infinite) {
+            merged.insert(QStringLiteral("cropMarginPt"), merged.value(QStringLiteral("infiniteCropMarginPt"), 6.0));
+        }
+        exporter->setExportOptions(merged);
 
         // Check for font substitution
         if (scene.fontSubstituted()) {

@@ -291,6 +291,7 @@ Rectangle {
                         MenuItemRow { text: "Export Reaction Scheme (Grid)…"; iconSource: "file-thumbnail.svg"; onTriggered: root.win.gridSaveDialog.open() }
                         Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: Theme.outline; opacity: 0.6 }
                         MenuItemRow { text: "Keyboard Shortcuts"; onTriggered: root.win.taskDialogsGroup.shortcutsDialog.open() }
+                        MenuItemRow { text: "Options\u2026"; shortcutHint: "Ctrl+,"; onTriggered: root.win.openAppOptions(0) }
                         MenuItemRow { text: "Clear Canvas"; iconSource: "clear.svg"; enabled: !!(root.win && root.win.activeCanvas) && !root._isBusy; onTriggered: if (root.win.activeCanvas) root.win.activeCanvas.clearCanvas() }
                     }
                 }
@@ -382,6 +383,42 @@ Rectangle {
             }
 
             Item { Layout.fillWidth: true }
+
+            // Application Options gear button (accessible on all platforms)
+            T.AbstractButton {
+                id: tabStripOptionsBtn
+                visible: !Theme.isWindows
+                Layout.alignment: Qt.AlignVCenter
+                implicitWidth: 24
+                implicitHeight: 22
+                hoverEnabled: true
+                focusPolicy: Qt.TabFocus
+                Accessible.role: Accessible.Button
+                Accessible.name: "Application Options"
+                Accessible.onPressAction: if (enabled) clicked()
+                Keys.onReturnPressed: if (enabled) clicked()
+                Keys.onEnterPressed: if (enabled) clicked()
+                ToolTip.text: "Options (" + Theme.formatShortcut("Ctrl+,") + ")"
+                ToolTip.visible: hovered
+                ToolTip.delay: 500
+                onClicked: root.win.openAppOptions(0)
+                background: Rectangle {
+                    radius: Theme.radiusControl
+                    color: tabStripOptionsBtn.hovered ? Theme.hover : "transparent"
+                }
+                FocusRing {
+                    anchors.fill: parent
+                    visible: tabStripOptionsBtn.activeFocus
+                    radius: Theme.radiusControl
+                }
+                contentItem: Text {
+                    text: Theme.icon(0xE713, 0xF0493)
+                    color: Theme.textSecondary
+                    font { family: Theme.fontIcons; pixelSize: 13 }
+                    horizontalAlignment: Text.AlignHCenter
+                    verticalAlignment: Text.AlignVCenter
+                }
+            }
 
             // Visible in Show Tabs Only mode so user can always restore or switch ribbon layout
             T.AbstractButton {
@@ -1551,6 +1588,13 @@ Rectangle {
                                 compact: root.collapsed
                                 onClicked: { root.win.settingsDialogsGroup.settingsDialog.open(); root._afterCommand() }
                             }
+                            RibbonButton {
+                                iconSource: "icons/layout.svg"
+                                label: "Options"
+                                tip: "Application Options (" + Theme.formatShortcut("Ctrl+,") + ")"
+                                compact: root.collapsed
+                                onClicked: { root.win.openAppOptions(0); root._afterCommand() }
+                            }
                         }
                     }
 
@@ -1639,6 +1683,18 @@ Rectangle {
                                             const nextH = !root._activeSketch.docShowExplicitH
                                             root._activeSketch.setDrawingStyle({ showExplicitH: nextH })
                                         }
+                                        root._afterCommand()
+                                    }
+                                }
+                                RibbonButton {
+                                    iconSource: "icons/layout.svg"
+                                    label: "Rulers"
+                                    tip: "Toggle horizontal and vertical rulers"
+                                    sizeMode: "middle"
+                                    compact: root.collapsed
+                                    activeState: !!(root.win && root.win.rulersVisible)
+                                    onClicked: {
+                                        if (root.win) root.win.rulersVisible = !root.win.rulersVisible
                                         root._afterCommand()
                                     }
                                 }

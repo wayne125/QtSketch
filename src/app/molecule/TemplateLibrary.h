@@ -49,8 +49,11 @@
 
 class TemplateLibrary {
 public:
+    TemplateLibrary();
     TemplateLibrary(const QString& fgSdfPath, const QString& librarySdfPath, const QString& saltsSdfPath);
     ~TemplateLibrary();
+
+    bool reload(const QString& fgSdfPath, const QString& librarySdfPath, const QString& saltsSdfPath, QString* errorOut = nullptr);
 
     TemplateLibrary(const TemplateLibrary&) = delete;
     TemplateLibrary& operator=(const TemplateLibrary&) = delete;
@@ -119,7 +122,7 @@ private:
     QHash<QString, QString> m_libraryGroups;
 
     void activateSession() const;
-    void loadSdf(const QString& path, QHash<QString, int>& target, QList<QString>& order);
+    bool loadSdf(const QString& path, QHash<QString, int>& target, QList<QString>& order, QString* errorOut = nullptr);
     void loadLibraryBondIdx(const QHash<QString, int>& libraryStructs, QHash<QString, int>& target);
     void loadGroupMeta(const QHash<QString, int>& structs, QHash<QString, QString>& target);
 };

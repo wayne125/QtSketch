@@ -1,0 +1,395 @@
+// src/app/AppPreferencesServiceIO.cpp
+#include "AppPreferencesService.h"
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QGuiApplication>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QSaveFile>
+#include <QStandardPaths>
+#include <QStyleHints>
+#include <algorithm>
+#include <cmath>
+
+namespace {
+QString normalizeThemeMode(const QString& raw) {
+    const QString v = raw.trimmed().toLower();
+    if (v == QLatin1String("dark")) return QStringLiteral("dark");
+    if (v == QLatin1String("system")) return QStringLiteral("system");
+    return QStringLiteral("light");
+}
+
+QString normalizeRibbonMode(const QString& raw) {
+    const QString v = raw.trimmed().toLower();
+    if (v == QLatin1String("simplified")) return QStringLiteral("simplified");
+    if (v == QLatin1String("minimized")) return QStringLiteral("minimized");
+    return QStringLiteral("classic");
+}
+
+QString normalizeStartupBehavior(const QString& raw) {
+    return raw.trimmed().toLower() == QLatin1String("restore")
+        ? QStringLiteral("restore")
+        : QStringLiteral("blank");
+}
+
+QString normalizeColorModeOverride(const QString& raw) {
+    const QString v = raw.trimmed().toLower();
+    if (v == QLatin1String("monochrome")) return QStringLiteral("monochrome");
+    if (v == QLatin1String("cpk")) return QStringLiteral("cpk");
+    return QString();
+}
+
+QString normalizePngBackground(const QString& raw) {
+    return raw.trimmed().toLower() == QLatin1String("transparent")
+        ? QStringLiteral("transparent")
+        : QStringLiteral("white");
+}
+
+int normalizeAutosaveSec(int sec) {
+    if (sec == 0 || sec == 30 || sec == 60 || sec == 300) return sec;
+    if (sec < 0) return 0;
+    if (sec <= 45) return 30;
+    if (sec <= 180) return 60;
+    return 300;
+}
+
+int normalizePngDpi(int dpi) {
+    if (dpi == 150 || dpi == 300 || dpi == 600 || dpi == 1200) return dpi;
+    if (dpi < 225) return 150;
+    if (dpi < 450) return 300;
+    if (dpi < 900) return 600;
+    return 1200;
+}
+
+double clampCropMarginPt(double pt) {
+    return std::isfinite(pt) ? std::clamp(pt, 0.0, 36.0) : 6.0;
+}
+
+void applyThemeToStyleHints(const QString& mode) {
+    if (!qobject_cast<QGuiApplication*>(QCoreApplication::instance())) return;
+    QStyleHints* sh = QGuiApplication::styleHints();
+    if (!sh) return;
+    if (mode == QLatin1String("dark")) sh->setColorScheme(Qt::ColorScheme::Dark);
+    else if (mode == QLatin1String("system")) sh->unsetColorScheme();
+    else sh->setColorScheme(Qt::ColorScheme::Light);
+}
+} // namespace
+
+void AppPreferencesService::applyStartupColorScheme(const QString& prefsPath) {
+    const QString path = prefsPath.isEmpty() ? defaultPreferencesFilePath() : prefsPath;
+    AppPreferencesService bootstrap(path, prefsPath.isEmpty());
+    Q_UNUSED(bootstrap);
+}
+
+void AppPreferencesService::applyColorSchemeHint() {
+    applyThemeToStyleHints(m_themeMode);
+    if (m_themeMode == QLatin1String("dark")) {
+        setEffectiveDarkMode(true);
+    } else if (m_themeMode == QLatin1String("system")) {
+        bool dark = false;
+        if (qobject_cast<QGuiApplication*>(QCoreApplication::instance())) {
+            if (QStyleHints* sh = QGuiApplication::styleHints()) dark = (sh->colorScheme() == Qt::ColorScheme::Dark);
+        }
+        setEffectiveDarkMode(dark);
+    } else {
+        setEffectiveDarkMode(false);
+    }
+}
+
+void AppPreferencesService::applyDefaults() {
+    m_themeMode = QStringLiteral("light");
+    m_keepCanvasPaperWhiteInDarkMode = false;
+    m_compactDensity = false;
+    m_defaultRibbonMode = QStringLiteral("classic");
+    m_reducedMotion = false;
+    m_defaultShowRulers = true;
+    m_defaultShowGrid = false;
+    m_defaultShowPageFrame = true;
+    m_defaultShowInspector = true;
+    m_startupBehavior = QStringLiteral("blank");
+    m_lastSessionFiles.clear();
+
+    m_defaultStylePreset = QStringLiteral("ACD/ChemSketch");
+    m_newDocColorModeOverride.clear();
+    m_defaultFgExpanded = true;
+
+    m_crashRecoveryIntervalSec = 60;
+    m_autoSaveSavedFilesInPlace = false;
+    m_customTemplatesDir.clear();
+    m_customMonomerKetPath.clear();
+    m_exportPngDpi = 600;
+    m_exportPngBackground = QStringLiteral("white");
+    m_exportCropMarginPt = 6.0;
+
+    m_strictOfflineMode = false;
+    m_allowPubChemNameLookup = false;
+}
+
+QJsonObject AppPreferencesService::toJsonObject() const {
+    QJsonObject obj;
+    obj.insert(QStringLiteral("schemaVersion"), kSchemaVersion);
+    obj.insert(QStringLiteral("migratedFromQtSettings"), m_migratedFromQtSettings);
+    obj.insert(QStringLiteral("themeMode"), m_themeMode);
+    obj.insert(QStringLiteral("keepCanvasPaperWhiteInDarkMode"), m_keepCanvasPaperWhiteInDarkMode);
+    obj.insert(QStringLiteral("compactDensity"), m_compactDensity);
+    obj.insert(QStringLiteral("defaultRibbonMode"), m_defaultRibbonMode);
+    obj.insert(QStringLiteral("reducedMotion"), m_reducedMotion);
+    obj.insert(QStringLiteral("defaultShowRulers"), m_defaultShowRulers);
+    obj.insert(QStringLiteral("defaultShowGrid"), m_defaultShowGrid);
+    obj.insert(QStringLiteral("defaultShowPageFrame"), m_defaultShowPageFrame);
+    obj.insert(QStringLiteral("defaultShowInspector"), m_defaultShowInspector);
+    obj.insert(QStringLiteral("startupBehavior"), m_startupBehavior);
+
+    QJsonArray sessionArr;
+    for (const QString& p : m_lastSessionFiles) sessionArr.append(p);
+    obj.insert(QStringLiteral("lastSessionFiles"), sessionArr);
+
+    obj.insert(QStringLiteral("defaultStylePreset"), m_defaultStylePreset);
+    obj.insert(QStringLiteral("newDocColorModeOverride"), m_newDocColorModeOverride);
+    obj.insert(QStringLiteral("defaultFgExpanded"), m_defaultFgExpanded);
+
+    obj.insert(QStringLiteral("crashRecoveryIntervalSec"), m_crashRecoveryIntervalSec);
+    obj.insert(QStringLiteral("autoSaveSavedFilesInPlace"), m_autoSaveSavedFilesInPlace);
+    obj.insert(QStringLiteral("customTemplatesDir"), m_customTemplatesDir);
+    obj.insert(QStringLiteral("customMonomerKetPath"), m_customMonomerKetPath);
+    obj.insert(QStringLiteral("exportPngDpi"), m_exportPngDpi);
+    obj.insert(QStringLiteral("exportPngBackground"), m_exportPngBackground);
+    obj.insert(QStringLiteral("exportCropMarginPt"), m_exportCropMarginPt);
+
+    obj.insert(QStringLiteral("strictOfflineMode"), m_strictOfflineMode);
+    obj.insert(QStringLiteral("allowPubChemNameLookup"), m_allowPubChemNameLookup);
+    return obj;
+}
+
+void AppPreferencesService::applyJsonObject(const QJsonObject& obj, bool includeMigratedFlag) {
+    if (includeMigratedFlag && obj.contains(QLatin1String("migratedFromQtSettings"))) {
+        m_migratedFromQtSettings = obj.value(QLatin1String("migratedFromQtSettings")).toBool();
+    }
+    if (obj.contains(QLatin1String("themeMode"))) m_themeMode = normalizeThemeMode(obj.value(QLatin1String("themeMode")).toString());
+    if (obj.contains(QLatin1String("keepCanvasPaperWhiteInDarkMode"))) m_keepCanvasPaperWhiteInDarkMode = obj.value(QLatin1String("keepCanvasPaperWhiteInDarkMode")).toBool();
+    if (obj.contains(QLatin1String("compactDensity"))) m_compactDensity = obj.value(QLatin1String("compactDensity")).toBool();
+    if (obj.contains(QLatin1String("defaultRibbonMode"))) m_defaultRibbonMode = normalizeRibbonMode(obj.value(QLatin1String("defaultRibbonMode")).toString());
+    if (obj.contains(QLatin1String("reducedMotion"))) m_reducedMotion = obj.value(QLatin1String("reducedMotion")).toBool();
+    if (obj.contains(QLatin1String("defaultShowRulers"))) m_defaultShowRulers = obj.value(QLatin1String("defaultShowRulers")).toBool();
+    if (obj.contains(QLatin1String("defaultShowGrid"))) m_defaultShowGrid = obj.value(QLatin1String("defaultShowGrid")).toBool();
+    if (obj.contains(QLatin1String("defaultShowPageFrame"))) m_defaultShowPageFrame = obj.value(QLatin1String("defaultShowPageFrame")).toBool();
+    if (obj.contains(QLatin1String("defaultShowInspector"))) m_defaultShowInspector = obj.value(QLatin1String("defaultShowInspector")).toBool();
+    if (obj.contains(QLatin1String("startupBehavior"))) m_startupBehavior = normalizeStartupBehavior(obj.value(QLatin1String("startupBehavior")).toString());
+    if (obj.contains(QLatin1String("lastSessionFiles")) && obj.value(QLatin1String("lastSessionFiles")).isArray()) {
+        QStringList files;
+        for (const QJsonValue& v : obj.value(QLatin1String("lastSessionFiles")).toArray()) {
+            const QString s = v.toString();
+            if (!s.isEmpty() && !files.contains(s)) files.append(s);
+        }
+        m_lastSessionFiles = files;
+    }
+
+    if (obj.contains(QLatin1String("defaultStylePreset"))) {
+        const QString preset = obj.value(QLatin1String("defaultStylePreset")).toString().trimmed();
+        if (!preset.isEmpty()) m_defaultStylePreset = preset;
+    }
+    if (obj.contains(QLatin1String("newDocColorModeOverride"))) {
+        m_newDocColorModeOverride = normalizeColorModeOverride(obj.value(QLatin1String("newDocColorModeOverride")).toString());
+    }
+    if (obj.contains(QLatin1String("defaultFgExpanded"))) m_defaultFgExpanded = obj.value(QLatin1String("defaultFgExpanded")).toBool();
+
+    if (obj.contains(QLatin1String("crashRecoveryIntervalSec"))) m_crashRecoveryIntervalSec = normalizeAutosaveSec(obj.value(QLatin1String("crashRecoveryIntervalSec")).toInt(60));
+    if (obj.contains(QLatin1String("autoSaveSavedFilesInPlace"))) m_autoSaveSavedFilesInPlace = obj.value(QLatin1String("autoSaveSavedFilesInPlace")).toBool();
+    if (obj.contains(QLatin1String("customTemplatesDir"))) m_customTemplatesDir = obj.value(QLatin1String("customTemplatesDir")).toString();
+    if (obj.contains(QLatin1String("customMonomerKetPath"))) m_customMonomerKetPath = obj.value(QLatin1String("customMonomerKetPath")).toString();
+    if (obj.contains(QLatin1String("exportPngDpi"))) m_exportPngDpi = normalizePngDpi(obj.value(QLatin1String("exportPngDpi")).toInt(600));
+    if (obj.contains(QLatin1String("exportPngBackground"))) m_exportPngBackground = normalizePngBackground(obj.value(QLatin1String("exportPngBackground")).toString());
+    if (obj.contains(QLatin1String("exportCropMarginPt"))) m_exportCropMarginPt = clampCropMarginPt(obj.value(QLatin1String("exportCropMarginPt")).toDouble(6.0));
+
+    if (obj.contains(QLatin1String("strictOfflineMode"))) m_strictOfflineMode = obj.value(QLatin1String("strictOfflineMode")).toBool();
+    if (obj.contains(QLatin1String("allowPubChemNameLookup"))) m_allowPubChemNameLookup = obj.value(QLatin1String("allowPubChemNameLookup")).toBool();
+}
+
+void AppPreferencesService::loadFromDisk(bool migrateLegacySettings) {
+    applyDefaults();
+    m_migratedFromQtSettings = false;
+
+    bool loadedOk = false;
+    bool needRewrite = false;
+    if (!m_filePath.isEmpty() && QFile::exists(m_filePath)) {
+        QFile f(m_filePath);
+        if (!f.open(QIODevice::ReadOnly)) {
+            setLastError(QStringLiteral("Could not read existing preferences file: %1").arg(m_filePath));
+            return;
+        }
+        QJsonParseError pe;
+        const QJsonDocument doc = QJsonDocument::fromJson(f.readAll(), &pe);
+        f.close();
+        if (pe.error == QJsonParseError::NoError && doc.isObject()) {
+            applyJsonObject(doc.object(), true);
+            loadedOk = true;
+        } else {
+            const QString corruptPath = m_filePath + QStringLiteral(".corrupt");
+            QFile::remove(corruptPath);
+            if (!QFile::copy(m_filePath, corruptPath)) {
+                setLastError(QStringLiteral("Corrupt preferences file could not be backed up to %1; original preserved").arg(corruptPath));
+                return;
+            }
+            setLastError(QStringLiteral("Corrupt preferences file backed up to %1").arg(corruptPath));
+            needRewrite = true;
+        }
+    }
+
+    if (migrateLegacySettings && !m_migratedFromQtSettings) {
+        QSettings legacy;
+        migrateFromQSettings(legacy);
+    } else if (needRewrite || !loadedOk) {
+        if (!m_filePath.isEmpty()) saveToDisk(m_filePath, false);
+    }
+}
+
+void AppPreferencesService::migrateFromQSettings(QSettings& settings) {
+    settings.beginGroup(QStringLiteral("ui"));
+    if (settings.contains(QLatin1String("cpkColorsEnabled")) &&
+        !settings.value(QLatin1String("cpkColorsEnabled")).toBool()) {
+        m_newDocColorModeOverride = QStringLiteral("monochrome");
+    }
+    if (settings.contains(QLatin1String("allowPubChemNameLookup"))) {
+        m_allowPubChemNameLookup = settings.value(QLatin1String("allowPubChemNameLookup")).toBool();
+    }
+    if (settings.contains(QLatin1String("compactDensityV2"))) {
+        m_compactDensity = settings.value(QLatin1String("compactDensityV2")).toBool();
+    }
+    if (settings.contains(QLatin1String("ribbonMode"))) {
+        const QString rm = settings.value(QLatin1String("ribbonMode")).toString().trimmed();
+        if (!rm.isEmpty()) m_defaultRibbonMode = normalizeRibbonMode(rm);
+    } else if (settings.value(QLatin1String("ribbonCollapsed")).toBool()) {
+        m_defaultRibbonMode = QStringLiteral("simplified");
+    }
+    if (settings.contains(QLatin1String("fgFullStructure"))) {
+        m_defaultFgExpanded = settings.value(QLatin1String("fgFullStructure")).toBool();
+    }
+    if (settings.contains(QLatin1String("panelState"))) {
+        m_defaultShowInspector = settings.value(QLatin1String("panelState")).toString() != QLatin1String("collapsed");
+    }
+    settings.endGroup();
+
+    const QString presetsPath = (m_filePath == defaultPreferencesFilePath())
+        ? (QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + QStringLiteral("/presets/drawing_style_presets.json"))
+        : (QFileInfo(m_filePath).absolutePath() + QStringLiteral("/presets/drawing_style_presets.json"));
+    QFile presetsFile(presetsPath);
+    if (presetsFile.open(QIODevice::ReadOnly)) {
+        const QJsonDocument pDoc = QJsonDocument::fromJson(presetsFile.readAll());
+        presetsFile.close();
+        if (pDoc.isObject()) {
+            const QString defPreset = pDoc.object().value(QLatin1String("defaultNewDocumentPreset")).toString().trimmed();
+            if (!defPreset.isEmpty()) m_defaultStylePreset = defPreset;
+        }
+    }
+
+    m_migratedFromQtSettings = true;
+    syncProcessSnapshots();
+    if (!m_filePath.isEmpty()) saveToDisk(m_filePath, false);
+    emit migratedFromQtSettingsChanged();
+    emitAllChanged();
+}
+
+bool AppPreferencesService::saveToDisk(const QString& path, bool recordError) {
+    if (path.isEmpty()) return false;
+    QDir().mkpath(QFileInfo(path).absolutePath());
+    QSaveFile out(path);
+    const QByteArray payload = QJsonDocument(toJsonObject()).toJson(QJsonDocument::Indented);
+    if (!out.open(QIODevice::WriteOnly) || out.write(payload) != payload.size() || !out.commit()) {
+        out.cancelWriting();
+        if (recordError) setLastError(QStringLiteral("Could not save preferences to %1").arg(path));
+        return false;
+    }
+    if (recordError) setLastError(QString());
+    return true;
+}
+
+bool AppPreferencesService::exportPreferencesToFile(const QUrl& fileUrl) {
+    return exportPreferencesJson(urlToLocalPath(fileUrl));
+}
+
+bool AppPreferencesService::importPreferencesFromFile(const QUrl& fileUrl) {
+    return importPreferencesJson(urlToLocalPath(fileUrl));
+}
+
+bool AppPreferencesService::exportPreferencesJson(const QString& filePath) {
+    if (filePath.isEmpty()) {
+        setLastError(QStringLiteral("Export path is empty."));
+        return false;
+    }
+    return saveToDisk(filePath, true);
+}
+
+bool AppPreferencesService::importPreferencesJson(const QString& filePath) {
+    if (filePath.isEmpty()) {
+        setLastError(QStringLiteral("Import path is empty."));
+        return false;
+    }
+    QFile f(filePath);
+    if (!f.open(QIODevice::ReadOnly)) {
+        setLastError(QStringLiteral("Could not open preferences file: %1").arg(filePath));
+        return false;
+    }
+    QJsonParseError pe;
+    const QJsonDocument doc = QJsonDocument::fromJson(f.readAll(), &pe);
+    if (pe.error != QJsonParseError::NoError || !doc.isObject()) {
+        setLastError(QStringLiteral("Invalid preferences JSON file: %1").arg(pe.errorString()));
+        return false;
+    }
+    const QJsonObject prevJson = toJsonObject();
+    const bool prevMigrated = m_migratedFromQtSettings;
+    applyJsonObject(doc.object(), false);
+    m_migratedFromQtSettings = true;
+    if (!m_filePath.isEmpty() && !saveToDisk(m_filePath, false)) {
+        applyDefaults();
+        applyJsonObject(prevJson, false);
+        m_migratedFromQtSettings = prevMigrated;
+        applyColorSchemeHint();
+        syncProcessSnapshots();
+        setLastError(QStringLiteral("Could not save imported preferences to %1; previous options were restored.").arg(m_filePath));
+        return false;
+    }
+    setLastError(QString());
+    applyColorSchemeHint();
+    syncProcessSnapshots();
+    if (!prevMigrated) emit migratedFromQtSettingsChanged();
+    emitAllChanged();
+    return true;
+}
+
+void AppPreferencesService::resetToFactoryDefaults() {
+    const bool prevMigrated = m_migratedFromQtSettings;
+    applyDefaults();
+    m_migratedFromQtSettings = true;
+    applyColorSchemeHint();
+    syncProcessSnapshots();
+    saveToDisk(m_filePath, true);
+    if (!prevMigrated) emit migratedFromQtSettingsChanged();
+    emitAllChanged();
+}
+
+QString AppPreferencesService::normalizeThemeMode(const QString& raw) {
+    return ::normalizeThemeMode(raw);
+}
+QString AppPreferencesService::normalizeRibbonMode(const QString& raw) {
+    return ::normalizeRibbonMode(raw);
+}
+QString AppPreferencesService::normalizeStartupBehavior(const QString& raw) {
+    return ::normalizeStartupBehavior(raw);
+}
+QString AppPreferencesService::normalizeColorModeOverride(const QString& raw) {
+    return ::normalizeColorModeOverride(raw);
+}
+QString AppPreferencesService::normalizePngBackground(const QString& raw) {
+    return ::normalizePngBackground(raw);
+}
+int AppPreferencesService::normalizeAutosaveSec(int sec) {
+    return ::normalizeAutosaveSec(sec);
+}
+int AppPreferencesService::normalizePngDpi(int dpi) {
+    return ::normalizePngDpi(dpi);
+}
+double AppPreferencesService::clampCropMarginPt(double pt) {
+    return ::clampCropMarginPt(pt);
+}

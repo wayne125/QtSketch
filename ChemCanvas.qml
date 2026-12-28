@@ -1184,7 +1184,7 @@ Item {
             if (!(gridSize > 0)) return
             while (gridSize < 8) gridSize *= 2
             const dotRadius = Math.max(0.8, 1.2 * root.scale)
-            ctx.fillStyle = Theme.rulerColor
+            ctx.fillStyle = Theme.canvasGridColor
             ctx.globalAlpha = 0.25
             const startX = ((root.offsetX % gridSize) + gridSize) % gridSize
             const startY = ((root.offsetY % gridSize) + gridSize) % gridSize
@@ -1210,6 +1210,12 @@ Item {
         function onGridVisibleChanged() { gridCanvas.requestPaint() }
         function onGridSpacingMmChanged() { gridCanvas.requestPaint() }
         function onDocModelToMmChanged() { gridCanvas.requestPaint() }
+    }
+
+    Connections {
+        target: Theme
+        function onDarkCanvasActiveChanged() { gridCanvas.requestPaint() }
+        function onIsDarkChanged() { gridCanvas.requestPaint() }
     }
 
     MoleculeLayer {

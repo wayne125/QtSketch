@@ -1,10 +1,17 @@
 #include "DocumentManager.h"
+#include "AppPreferencesService.h"
 #include "app/molecule/BiopolymerWorkspace.h"
+#include "app/molecule/ProjectFile.h"
 #include "app/molecule/SettingsService.h"
 #include <QCoreApplication>
+#include <QCryptographicHash>
 #include <QDebug>
 #include <QDir>
 #include <QFile>
+#include <QFileInfo>
+#include <QJsonDocument>
+#include <QLockFile>
+#include <QSaveFile>
 #include <QTimer>
 #include <QUuid>
 
@@ -33,6 +40,65 @@ QString findTemplatesDir() {
                << "- the template library will be empty.";
     return QString();
 }
+
+struct ResolvedTemplatePaths {
+    QString fg;
+    QString library;
+    QString salts;
+    QString bundledFg;
+    QString bundledLibrary;
+    QString bundledSalts;
+    QString customDir;
+};
+
+ResolvedTemplatePaths resolveTemplatePaths() {
+    ResolvedTemplatePaths out;
+    const QString dir = findTemplatesDir();
+    out.customDir = AppPreferencesService::customTemplatesDirSnapshot();
+    const auto bundled = [&](const QString &name) {
+        return dir.isEmpty() ? QString() : (dir + QLatin1Char('/') + name);
+    };
+    const auto pick = [&](const QString &name, const QString &bundledPath) {
+        if (!out.customDir.isEmpty()) {
+            const QString customCandidate = QDir(out.customDir).filePath(name);
+            if (QFileInfo::exists(customCandidate)) return customCandidate;
+        }
+        return bundledPath;
+    };
+    out.bundledFg = bundled(QStringLiteral("fg.sdf"));
+    out.bundledLibrary = bundled(QStringLiteral("library.sdf"));
+    out.bundledSalts = bundled(QStringLiteral("salts-and-solvents.sdf"));
+    out.fg = pick(QStringLiteral("fg.sdf"), out.bundledFg);
+    out.library = pick(QStringLiteral("library.sdf"), out.bundledLibrary);
+    out.salts = pick(QStringLiteral("salts-and-solvents.sdf"), out.bundledSalts);
+    return out;
+}
+
+QString computeFileFingerprint(const QString &path) {
+    const QFileInfo fi(path);
+    if (!fi.exists() || !fi.isFile()) return QString();
+    constexpr qint64 kMaxHashBytes = 50 * 1024 * 1024;
+    if (fi.size() > kMaxHashBytes) {
+        return QStringLiteral("%1:%2").arg(fi.lastModified().toMSecsSinceEpoch()).arg(fi.size());
+    }
+    QFile f(path);
+    if (!f.open(QIODevice::ReadOnly)) return QString();
+    QCryptographicHash hash(QCryptographicHash::Sha256);
+    if (!hash.addData(&f)) return QString();
+    f.close();
+    return QString::fromLatin1(hash.result().toHex());
+}
+
+QString resolveSaveTargetPath(const QString &rawPath) {
+    const QFileInfo targetInfo(rawPath);
+    QString resolved = targetInfo.canonicalFilePath();
+    if (resolved.isEmpty()) {
+        const QString canonDir = QFileInfo(targetInfo.dir().absolutePath()).canonicalFilePath();
+        const QString baseDir = canonDir.isEmpty() ? targetInfo.dir().absolutePath() : canonDir;
+        resolved = QDir::cleanPath(baseDir + QLatin1Char('/') + targetInfo.fileName());
+    }
+    return resolved;
+}
 }
 
 DocumentManager::DocumentManager(QObject *parent) : QObject(parent) {
@@ -60,27 +126,106 @@ void DocumentManager::setActiveDocId(int docId) {
     emit activeDocIdChanged();
 }
 
+QString DocumentManager::reloadTemplateLibrary() {
+    if (!m_templateLibrary) return QString();
+    const ResolvedTemplatePaths paths = resolveTemplatePaths();
+    QString err;
+    if (!m_templateLibrary->reload(paths.fg, paths.library, paths.salts, &err)) {
+        return err;
+    }
+    m_loadedCustomTemplatesDir = paths.customDir;
+    emit templateLibraryReloaded();
+    if (err.isEmpty()) return QString();
+    QStringList customWarnings;
+    for (const QString& line : err.split(QLatin1Char('\n'), Qt::SkipEmptyParts)) {
+        if ((paths.fg != paths.bundledFg && line.contains(paths.fg)) ||
+            (paths.library != paths.bundledLibrary && line.contains(paths.library)) ||
+            (paths.salts != paths.bundledSalts && line.contains(paths.salts))) {
+            customWarnings.append(line);
+        }
+    }
+    return customWarnings.join(QLatin1Char('\n'));
+}
+
+QVariantMap DocumentManager::saveDocumentProject(int docId, const QUrl &fileUrl, const QString &expectedFingerprint) {
+    QVariantMap out{{QStringLiteral("ok"), false}, {QStringLiteral("conflict"), false}};
+    V8Process *proc = m_documents.value(docId, nullptr);
+    DocumentState *ds = proc ? proc->docState() : nullptr;
+    const QString filePath = fileUrl.isLocalFile() ? fileUrl.toLocalFile() : fileUrl.toString();
+    if (!ds || filePath.isEmpty()) return out;
+
+    const QJsonObject json = ProjectFile::toJsonWithBiopolymer(
+        ds->molecule(), ds->drawingStyle(), ds->pageSettings(), ds->biopolymerState());
+    if (json.isEmpty()) return out;
+    const QByteArray bytes = QJsonDocument(json).toJson(QJsonDocument::Indented);
+
+    const QString targetPath = resolveSaveTargetPath(filePath);
+    QLockFile lock(targetPath + QStringLiteral(".lock"));
+    lock.setStaleLockTime(5000);
+    if (!lock.tryLock(250)) return out;
+
+    QSaveFile saveFile(targetPath);
+    if (!saveFile.open(QIODevice::WriteOnly) ||
+        saveFile.write(bytes) != bytes.size()) {
+        saveFile.cancelWriting();
+        return out;
+    }
+    if (!expectedFingerprint.isEmpty()) {
+        const QString curFp = computeFileFingerprint(targetPath);
+        if (curFp != expectedFingerprint) {
+            saveFile.cancelWriting();
+            out.insert(QStringLiteral("conflict"), true);
+            out.insert(QStringLiteral("fingerprint"), curFp);
+            return out;
+        }
+    }
+    if (!saveFile.commit()) return out;
+    constexpr qint64 kMaxHashBytes = 50 * 1024 * 1024;
+    const QString writtenFp = (bytes.size() <= kMaxHashBytes)
+        ? QString::fromLatin1(QCryptographicHash::hash(bytes, QCryptographicHash::Sha256).toHex())
+        : computeFileFingerprint(targetPath);
+    out.insert(QStringLiteral("ok"), true);
+    out.insert(QStringLiteral("fingerprint"), writtenFp);
+    return out;
+}
+
 int DocumentManager::addDocument() {
     int docId = m_nextDocId++;
+    const ResolvedTemplatePaths paths = resolveTemplatePaths();
     if (!m_templateLibrary) {
-        // TemplateLibrary::loadSdf gracefully leaves a hash empty for a missing/
-        // unreadable path (confirmed: TemplateLibrary.cpp:27-33, "missing/unreadable
-        // file: leave target empty") -- constructing with a not-found directory (empty
-        // findTemplatesDir() result, so these paths won't exist either) is safe and
-        // never crashes. No existence check needed here; TemplateLibrary already does
-        // the only check that matters, per file, internally.
-        const QString dir = findTemplatesDir();
-        const auto tplPath = [&](const QString &name) {
-            return dir.isEmpty() ? QString() : (dir + QLatin1Char('/') + name);
-        };
-        m_templateLibrary = std::make_unique<TemplateLibrary>(
-            tplPath(QStringLiteral("fg.sdf")),
-            tplPath(QStringLiteral("library.sdf")),
-            tplPath(QStringLiteral("salts-and-solvents.sdf")));
+        auto lib = std::make_unique<TemplateLibrary>();
+        QString err;
+        if (lib->reload(paths.fg, paths.library, paths.salts, &err)) {
+            m_loadedCustomTemplatesDir = paths.customDir;
+        } else {
+            lib->reload(paths.bundledFg, paths.bundledLibrary, paths.bundledSalts);
+            m_loadedCustomTemplatesDir.clear();
+        }
+        m_templateLibrary = std::move(lib);
+    } else if (m_loadedCustomTemplatesDir != paths.customDir) {
+        QString err;
+        if (m_templateLibrary->reload(paths.fg, paths.library, paths.salts, &err)) {
+            m_loadedCustomTemplatesDir = paths.customDir;
+            emit templateLibraryReloaded();
+        }
     }
     auto *proc = new V8Process(this, m_templateLibrary.get());
     if (proc->docState()) {
-        const StylePreset preset = SettingsService::resolveDefaultNewDocumentPreset();
+        StylePreset preset = SettingsService::resolveDefaultNewDocumentPreset(AppPreferencesService::defaultStylePresetSnapshot());
+        const QString colorOverride = AppPreferencesService::newDocColorModeOverrideSnapshot();
+        if (colorOverride == QLatin1String("monochrome")) {
+            preset.drawingStyle.setColorMode(DrawingStyle::ColorMode::Monochrome);
+        } else if (colorOverride == QLatin1String("cpk")) {
+            preset.drawingStyle.setColorMode(DrawingStyle::ColorMode::CPK);
+        }
+        // Preset-first contract: custom presets with gridVisible=true or Infinite canvasMode
+        // keep those values unless overridden by enabled app-level workspace toggles.
+        if (AppPreferencesService::defaultShowGridSnapshot()) {
+            preset.pageSettings.gridVisible = true;
+        }
+        if (!AppPreferencesService::defaultShowPageFrameSnapshot()) {
+            preset.pageSettings.canvasMode = PageSettings::CanvasMode::Infinite;
+        }
         proc->docState()->setDrawingStyleDirect(preset.drawingStyle);
         proc->docState()->setPageSettingsDirect(preset.pageSettings);
     }

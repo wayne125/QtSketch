@@ -122,7 +122,7 @@ public:
 
     // Built-in catalog & startup preset resolution for DocumentManager::addDocument()
     static QList<StylePreset> builtInPresets();
-    static StylePreset resolveDefaultNewDocumentPreset();
+    static StylePreset resolveDefaultNewDocumentPreset(const QString& preferredPresetName = QString());
     static QString defaultPresetsFilePath();
 
 Q_SIGNALS:

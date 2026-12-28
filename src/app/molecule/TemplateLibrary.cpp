@@ -1,17 +1,75 @@
 #include "TemplateLibrary.h"
 #include "indigo.h"
+#include <QDebug>
 #include <QRegularExpression>
 #include <QFile>
 
+TemplateLibrary::TemplateLibrary() {
+    m_session = indigoAllocSessionId();
+}
+
 TemplateLibrary::TemplateLibrary(const QString& fgSdfPath, const QString& librarySdfPath, const QString& saltsSdfPath) {
     m_session = indigoAllocSessionId();
+    reload(fgSdfPath, librarySdfPath, saltsSdfPath);
+}
+
+bool TemplateLibrary::reload(const QString& fgSdfPath, const QString& librarySdfPath, const QString& saltsSdfPath, QString* errorOut) {
     activateSession();
-    loadSdf(fgSdfPath, m_fgStructs, m_fgNamesInOrder);
-    loadSdf(librarySdfPath, m_libraryStructs, m_libraryNamesInOrder);
-    loadSdf(saltsSdfPath, m_saltsStructs, m_saltsNamesInOrder);
+    QHash<QString, int> nextFgStructs;
+    QHash<QString, int> nextLibStructs;
+    QHash<QString, int> nextSaltsStructs;
+    QList<QString> nextFgOrder;
+    QList<QString> nextLibOrder;
+    QList<QString> nextSaltsOrder;
+
+    auto freeTemp = [&]() {
+        for (int h : std::as_const(nextFgStructs)) indigoFree(h);
+        for (int h : std::as_const(nextLibStructs)) indigoFree(h);
+        for (int h : std::as_const(nextSaltsStructs)) indigoFree(h);
+    };
+
+    QStringList warnings;
+    QString stepMsg;
+    if (!loadSdf(fgSdfPath, nextFgStructs, nextFgOrder, &stepMsg)) {
+        if (errorOut) *errorOut = stepMsg;
+        freeTemp();
+        return false;
+    }
+    if (!stepMsg.isEmpty()) warnings.append(stepMsg);
+    stepMsg.clear();
+    if (!loadSdf(librarySdfPath, nextLibStructs, nextLibOrder, &stepMsg)) {
+        if (errorOut) *errorOut = stepMsg;
+        freeTemp();
+        return false;
+    }
+    if (!stepMsg.isEmpty()) warnings.append(stepMsg);
+    stepMsg.clear();
+    if (!loadSdf(saltsSdfPath, nextSaltsStructs, nextSaltsOrder, &stepMsg)) {
+        if (errorOut) *errorOut = stepMsg;
+        freeTemp();
+        return false;
+    }
+    if (!stepMsg.isEmpty()) warnings.append(stepMsg);
+
+    for (int h : std::as_const(m_fgStructs)) indigoFree(h);
+    for (int h : std::as_const(m_libraryStructs)) indigoFree(h);
+    for (int h : std::as_const(m_saltsStructs)) indigoFree(h);
+
+    m_fgStructs = std::move(nextFgStructs);
+    m_libraryStructs = std::move(nextLibStructs);
+    m_saltsStructs = std::move(nextSaltsStructs);
+    m_fgNamesInOrder = std::move(nextFgOrder);
+    m_libraryNamesInOrder = std::move(nextLibOrder);
+    m_saltsNamesInOrder = std::move(nextSaltsOrder);
+    m_libraryBondIdx.clear();
+    m_fgGroups.clear();
+    m_libraryGroups.clear();
+
     loadLibraryBondIdx(m_libraryStructs, m_libraryBondIdx);
     loadGroupMeta(m_fgStructs, m_fgGroups);
     loadGroupMeta(m_libraryStructs, m_libraryGroups);
+    if (errorOut) *errorOut = warnings.join(QLatin1Char('\n'));
+    return true;
 }
 
 TemplateLibrary::~TemplateLibrary() {
@@ -27,10 +85,11 @@ void TemplateLibrary::activateSession() const {
     indigoSetSessionId(m_session);
 }
 
-void TemplateLibrary::loadSdf(const QString& path, QHash<QString, int>& target, QList<QString>& order) {
+bool TemplateLibrary::loadSdf(const QString& path, QHash<QString, int>& target, QList<QString>& order, QString* errorOut) {
     static const QRegularExpression kGLine(QStringLiteral("^G[ \\t]+\\d+[ \\t]+\\d+[ \\t]*\\r?\\n?"),
                                             QRegularExpression::MultilineOption);
 
+    if (path.isEmpty()) return true;
     activateSession();
 
     // Records are split MANUALLY on the "$$$$" delimiter line, rather than via
@@ -47,7 +106,12 @@ void TemplateLibrary::loadSdf(const QString& path, QHash<QString, int>& target, 
     // every prior caller only ever looked up a name from the front of a file (which the
     // buggy iterator does yield correctly).
     QFile file(path);
-    if (!file.open(QIODevice::ReadOnly | QIODevice::Text)) return;   // missing/unreadable file: leave target empty
+    if (!file.open(QIODevice::ReadOnly | QIODevice::Text)) {
+        const QString msg = QStringLiteral("Could not open template SDF '%1': %2").arg(path, file.errorString());
+        qWarning().noquote() << "TemplateLibrary:" << msg;
+        if (errorOut) *errorOut = msg;
+        return false;
+    }
     const QString content = QString::fromUtf8(file.readAll());
     file.close();
 
@@ -57,6 +121,7 @@ void TemplateLibrary::loadSdf(const QString& path, QHash<QString, int>& target, 
     int pos = 0;
     QRegularExpressionMatchIterator recordIt = kRecordDelim.globalMatch(content);
     bool more = true;
+    int invalidCount = 0;
     while (more) {
         QString rawRecord;
         if (recordIt.hasNext()) {
@@ -81,7 +146,7 @@ void TemplateLibrary::loadSdf(const QString& path, QHash<QString, int>& target, 
         if (text.trimmed().isEmpty()) continue;   // trailing empty chunk after the last "$$$$"
         text.remove(kGLine);
         int mol = indigoLoadMoleculeFromString(text.toUtf8().constData());
-        if (mol < 0) continue;   // record failed to reparse: skipped, matching the real try/catch swallow
+        if (mol < 0) { ++invalidCount; continue; }
         const char* name = indigoName(mol);
         if (name && *name) {
             QString qname = QString::fromUtf8(name);
@@ -92,9 +157,26 @@ void TemplateLibrary::loadSdf(const QString& path, QHash<QString, int>& target, 
                 indigoFree(mol);   // duplicate name in the file: keep the first
             }
         } else {
+            ++invalidCount;
             indigoFree(mol);
         }
     }
+    if (target.isEmpty()) {
+        const QString msg = QStringLiteral("Template SDF '%1' contains no valid named structures (%2 invalid record(s)).")
+                                .arg(path).arg(invalidCount);
+        qWarning().noquote() << "TemplateLibrary:" << msg;
+        if (errorOut) *errorOut = msg;
+        return false;
+    }
+    if (invalidCount > 0) {
+        const QString msg = QStringLiteral("Skipped %1 invalid record(s) in template SDF '%2'.")
+                                .arg(invalidCount).arg(path);
+        qWarning().noquote() << "TemplateLibrary:" << msg;
+        if (errorOut) *errorOut = msg;
+    } else if (errorOut) {
+        errorOut->clear();
+    }
+    return true;
 }
 
 void TemplateLibrary::loadLibraryBondIdx(const QHash<QString, int>& libraryStructs, QHash<QString, int>& target) {

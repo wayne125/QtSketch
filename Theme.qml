@@ -2,7 +2,9 @@ pragma Singleton
 import QtQuick
 
 QtObject {
-    // Toggled from the View tab / status bar; persisted via MainWindow's ui Settings.
+    // Toggled from the View tab / status bar; persisted via AppPreferencesService.
+    property bool isDark: false
+    property bool keepCanvasPaperWhiteInDarkMode: false
     property bool compactDensity: false
     property bool cpkColorsEnabled: true
 
@@ -22,35 +24,44 @@ QtObject {
     readonly property int selectionFeedbackDuration: 100  // Always enabled for selection
     readonly property int operationProgressDuration: 200  // Always enabled for progress
 
-    // ── Fluent (Windows 11) light palette ──────────────────────────────────
+    // ── Fluent (Windows 11) Light / Dark palette ───────────────────────────
     // Names on the right are the WinUI 3 resource keys these mirror, so any
     // value here can be checked against the Fluent design token it comes from.
-    readonly property color surface: "#FFFFFF"            // LayerFillColorDefault
-    readonly property color paneBackground: "#F9F9F9"     // Fluent side task pane fill
-    readonly property color background: "#F3F3F3"         // SolidBackgroundFillColorBase
-    readonly property color cardShadow: "#12000000"       // Subtle floating card elevation
-    readonly property color accent: "#0067C0"             // AccentFillColorDefault
-    readonly property color accentLight: "#EFF6FC"        // AccentFillColorSelectedBackground
-    readonly property color outline: "#E5E5E5"            // CardStrokeColorDefault
-    readonly property color textPrimary: "#1B1B1B"        // TextFillColorPrimary
-    readonly property color textSecondary: "#5D5D5D"      // TextFillColorSecondary
-    readonly property color textTertiary: "#767676"       // TextFillColorTertiary
-    readonly property color rgroupColor: "#8764B8"        // Fluent purple
-    readonly property color hover: "#F5F5F5"              // ControlFillColorSecondary
-    readonly property color pressed: "#EDEDED"            // ControlFillColorTertiary
-    readonly property color selected: "#EFF6FC"           // SubtleFillColorSelected
-    // Ruler numerals are 12px text on `background`; TextFillColorSecondary
-    // clears 4.5:1 there, the old warm gray (#9E9E8E) measured 2.40:1.
-    readonly property color rulerColor: "#5D5D5D"
-    readonly property color workspaceBackground: "#EAEAEA" // canvas surround, one step under base
-    readonly property color error: "#C42B1C"              // SystemFillColorCritical
-    readonly property color success: "#0F7B0F"            // SystemFillColorSuccess
-    readonly property color caution: "#9D5D00"            // SystemFillColorCaution
+    readonly property color surface: isDark ? "#2C2C2C" : "#FFFFFF"            // LayerFillColorDefault
+    readonly property color paneBackground: isDark ? "#252525" : "#F9F9F9"     // Fluent side task pane fill
+    readonly property color background: isDark ? "#202020" : "#F3F3F3"         // SolidBackgroundFillColorBase
+    readonly property color cardShadow: isDark ? "#33000000" : "#12000000"     // Subtle floating card elevation
+    readonly property color accent: isDark ? "#4CC2FF" : "#0067C0"             // AccentFillColorDefault
+    readonly property color accentLight: isDark ? "#1E3A52" : "#EFF6FC"        // AccentFillColorSelectedBackground
+    readonly property color outline: isDark ? "#3D3D3D" : "#E5E5E5"            // CardStrokeColorDefault
+    readonly property color textPrimary: isDark ? "#F3F3F3" : "#1B1B1B"        // TextFillColorPrimary
+    readonly property color textSecondary: isDark ? "#C5C5C5" : "#5D5D5D"      // TextFillColorSecondary
+    readonly property color textTertiary: isDark ? "#8A8A8A" : "#767676"       // TextFillColorTertiary
+    readonly property color rgroupColor: isDark ? "#B4A0FF" : "#8764B8"        // Fluent purple
+    readonly property color hover: isDark ? "#383838" : "#F5F5F5"              // ControlFillColorSecondary
+    readonly property color pressed: isDark ? "#303030" : "#EDEDED"            // ControlFillColorTertiary
+    readonly property color selected: isDark ? "#263B4D" : "#EFF6FC"           // SubtleFillColorSelected
+    // Ruler numerals are 12px text on `background`; clears 4.5:1 in both modes.
+    readonly property color rulerColor: isDark ? "#B8B8B8" : "#5D5D5D"
+    readonly property color workspaceBackground: isDark ? "#161616" : "#EAEAEA" // canvas surround, one step under base
+    readonly property color error: isDark ? "#E03E2D" : "#C42B1C"              // SystemFillColorCritical
+    readonly property color success: isDark ? "#2EA043" : "#0F7B0F"            // SystemFillColorSuccess
+    readonly property color caution: isDark ? "#D29922" : "#9D5D00"            // SystemFillColorCaution
     readonly property color closeButtonHover: "#C42B1C"   // Fluent caption close
-    readonly property color smokeFill: "#4D000000"        // SmokeFillColorDefault (30% black)
+    readonly property color smokeFill: isDark ? "#73000000" : "#4D000000"      // SmokeFillColorDefault
     readonly property color badgeAam: "#B7540A"
-    readonly property color badgeReactingCenter: "#8764B8"
+    readonly property color badgeReactingCenter: isDark ? "#B4A0FF" : "#8764B8"
     readonly property color badgeText: "#FFFFFF"
+
+    // ── Canvas sheet tokens (decoupled from UI chrome for white-paper option) ─
+    readonly property bool darkCanvasActive: isDark && !keepCanvasPaperWhiteInDarkMode
+    readonly property color canvasPaperColor: darkCanvasActive ? "#1E1E1E" : "#FFFFFF"
+    readonly property color canvasPageBorderColor: darkCanvasActive ? "#3D3D3D" : "#D8D8D8"
+    readonly property color canvasStrokeColor: darkCanvasActive ? "#F3F3F3" : "#1B1B1B"
+    readonly property color canvasSecondaryTextColor: darkCanvasActive ? "#C5C5C5" : "#5D5D5D"
+    readonly property color canvasPillFillColor: darkCanvasActive ? "#2B2B2B" : "#F3F3F3"
+    readonly property color canvasGridColor: darkCanvasActive ? "#9E9E9E" : "#5D5D5D"
+    readonly property color canvasAccentColor: darkCanvasActive ? "#60CDFF" : "#0067C0"
 
     // ── Typography — Windows 11 type ramp ──────────────────────────────────
     // Segoe UI Variable is the Windows 11 UI face; Text and Display are its
@@ -238,10 +249,27 @@ QtObject {
     }
 
     readonly property var elementColorMap: { "H": "#000000", "C": "#000000", "N": "#3050F8", "O": "#FF0D0D", "F": "#90E050", "P": "#FF8000", "S": "#C39A00", "Cl": "#1FF01F", "Br": "#A62929", "I": "#940094" }
+    readonly property var darkCpkColorMap: ({ "H": "#F3F3F3", "C": "#F3F3F3", "N": "#7EA6FF", "O": "#FF6B6B", "S": "#FFD43B", "P": "#FFA94D", "F": "#8CE99A", "Cl": "#69DB7C", "Br": "#E599F7", "I": "#DA77F2" })
 
     function getElementColor(label) {
-        if (!cpkColorsEnabled) return textPrimary;
-        return elementColorMap[label] || textPrimary;
+        if (!cpkColorsEnabled) return canvasStrokeColor;
+        const map = darkCanvasActive ? darkCpkColorMap : elementColorMap;
+        return map[label] || canvasStrokeColor;
+    }
+
+    function isDefaultBlackColor(rawColor) {
+        const c = String(rawColor || "").trim().toLowerCase();
+        return !c || c === "black" || c === "#000" || c === "#000000" || c === "#ff000000" || c === "#1b1b1b" || c === "#ff1b1b1b";
+    }
+
+    function getCanvasElementColor(element, rawPrimColor) {
+        if (darkCanvasActive) {
+            const mapped = darkCpkColorMap[element];
+            if (mapped) return mapped;
+            if (isDefaultBlackColor(rawPrimColor)) return canvasStrokeColor;
+            return rawPrimColor;
+        }
+        return rawPrimColor || elementColorMap[element] || canvasStrokeColor;
     }
 
     readonly property var elementsList: [

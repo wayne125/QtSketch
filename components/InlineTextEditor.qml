@@ -211,8 +211,8 @@ Item {
 
     Rectangle {
         anchors.fill: parent
-        color: Theme.surface
-        border.color: Theme.accent
+        color: Theme.canvasPaperColor
+        border.color: Theme.canvasAccentColor
         border.width: 1.5
         radius: 4
     }
@@ -269,7 +269,13 @@ Item {
             selectByMouse: true
             wrapMode: TextArea.NoWrap
             onCursorRectangleChanged: editorFlick.ensureCursorVisible(cursorRectangle)
-        color: (root.textColor && root.textColor.length > 0) ? root.textColor : Theme.textPrimary
+        color: {
+            const raw = String(root.textColor || "").trim()
+            if (!raw || (Theme.darkCanvasActive && Theme.isDefaultBlackColor(raw))) {
+                return Theme.canvasStrokeColor
+            }
+            return raw
+        }
         selectionColor: Theme.accentLight
         selectedTextColor: Theme.textPrimary
         font.family: root.fontFamily

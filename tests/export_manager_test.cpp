@@ -1,8 +1,10 @@
 // tests/export_manager_test.cpp
 // Tests for ExportManager class
+#include <cmath>
 #include <cstdio>
 #include <QGuiApplication>
 #include <QEventLoop>
+#include <QRegularExpression>
 #include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QFile>
@@ -11,6 +13,7 @@
 #include <QVariantMap>
 #include <QTimer>
 #include <QThreadPool>
+#include "app/AppPreferencesService.h"
 #include "app/render/ExportManager.h"
 
 static int g_pass = 0, g_fail = 0;
@@ -256,6 +259,83 @@ int main(int argc, char** argv) {
         CHECK(spyGrid.count() == 1 && spyGrid.takeFirst()[0].toBool(), "exportBatchGridToFile succeeded");
         CHECK(QFileInfo(gridPngPath).size() > 0, "grid PNG output file is non-empty");
         QFile::remove(gridPngPath);
+
+        {
+            const QString prefsPath = tempDir.filePath("export_prefs.json");
+            AppPreferencesService prefs(prefsPath, false);
+            prefs.setThemeMode("dark");
+            prefs.setKeepCanvasPaperWhiteInDarkMode(false);
+            prefs.setExportPngDpi(150);
+            prefs.setExportPngBackground("transparent");
+            prefs.setExportCropMarginPt(24.0);
+
+            QString prefPngPath = tempDir.filePath("test_pref_export.png");
+            QSignalSpy spyPref(&manager, &ExportManager::exportFinished);
+            manager.exportToFile(benzeneMolfile, QUrl::fromLocalFile(prefPngPath), "png");
+            CHECK(waitForExport(manager, spyPref, 10000), "pref-driven PNG export finished");
+            CHECK(spyPref.count() == 1 && spyPref.takeFirst()[0].toBool(), "pref-driven PNG export succeeded");
+            QImage prefImg(prefPngPath);
+            CHECK(!prefImg.isNull(), "pref-driven PNG loads");
+            CHECK(prefImg.pixelColor(0, 0).alpha() == 0, "transparent background preference yields alpha=0 corner");
+
+            // Verify dark strokes (not dark-mode light strokes) are rendered even with Dark Mode active.
+            bool foundDarkStroke = false;
+            for (int y = 0; y < prefImg.height() && !foundDarkStroke; ++y) {
+                for (int x = 0; x < prefImg.width(); ++x) {
+                    const QColor c = prefImg.pixelColor(x, y);
+                    if (c.alpha() > 200 && c.red() < 60 && c.green() < 60 && c.blue() < 60) {
+                        foundDarkStroke = true;
+                        break;
+                    }
+                }
+            }
+            CHECK(foundDarkStroke, "export always renders dark publication strokes even in Dark Mode");
+
+            // Explicit caller override still beats preference default.
+            QString overridePath = tempDir.filePath("test_override_export.png");
+            QVariantMap overrideOpts;
+            overrideOpts["dpi"] = 600;
+            overrideOpts["backgroundColor"] = "white";
+            QSignalSpy spyOvr(&manager, &ExportManager::exportFinished);
+            manager.exportToFile(benzeneMolfile, QUrl::fromLocalFile(overridePath), "png", overrideOpts);
+            CHECK(waitForExport(manager, spyOvr, 10000) && spyOvr.takeFirst()[0].toBool(), "explicit override PNG succeeded");
+            QImage ovrImg(overridePath);
+            CHECK(!ovrImg.isNull() && ovrImg.width() > prefImg.width() * 3, "explicit dpi=600 overrides pref dpi=150");
+            CHECK(ovrImg.pixelColor(0, 0).alpha() == 255 && ovrImg.pixelColor(0, 0).red() == 255,
+                  "explicit white background overrides transparent pref");
+
+            QFile::remove(prefPngPath);
+            QFile::remove(overridePath);
+            prefs.resetToFactoryDefaults();
+        }
+
+        // Regression: PDF export must NOT force portrait A4 when caller omits page-size options.
+        {
+            QString landPath = tempDir.filePath("test_landscape.pdf");
+            QVariantMap pageSettings;
+            pageSettings["canvasMode"] = "paged";
+            pageSettings["widthMm"] = 150.0;
+            pageSettings["heightMm"] = 100.0;
+            QVariantMap opts;
+            opts["pageSettings"] = pageSettings;
+            QSignalSpy spyLand(&manager, &ExportManager::exportFinished);
+            manager.exportToFile(benzeneMolfile, QUrl::fromLocalFile(landPath), "pdf", opts);
+            CHECK(waitForExport(manager, spyLand, 10000) && spyLand.takeFirst()[0].toBool(),
+                  "landscape 150x100 mm PDF export succeeded");
+            QFile lf(landPath);
+            CHECK(lf.open(QIODevice::ReadOnly), "landscape PDF readable");
+            const QByteArray pdfBytes = lf.readAll();
+            lf.close();
+            // 150 mm = 425.2 pt, 100 mm = 283.5 pt (must NOT be A4 595 x 842 pt)
+            static const QRegularExpression mbRe(
+                QStringLiteral("/MediaBox\\s*\\[\\s*([-0-9.]+)\\s+([-0-9.]+)\\s+([-0-9.]+)\\s+([-0-9.]+)\\s*\\]"));
+            const QRegularExpressionMatch mb = mbRe.match(QString::fromLatin1(pdfBytes));
+            const double wPt = mb.hasMatch() ? (mb.captured(3).toDouble() - mb.captured(1).toDouble()) : -1.0;
+            const double hPt = mb.hasMatch() ? (mb.captured(4).toDouble() - mb.captured(2).toDouble()) : -1.0;
+            CHECK(mb.hasMatch() && std::abs(wPt - (150.0 * 72.0 / 25.4)) < 1.5 && std::abs(hPt - (100.0 * 72.0 / 25.4)) < 1.5,
+                  "PDF export preserves custom 150x100 mm landscape MediaBox instead of forcing A4 portrait");
+            QFile::remove(landPath);
+        }
 
         {
             ExportManager transient;

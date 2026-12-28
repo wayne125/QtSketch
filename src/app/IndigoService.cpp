@@ -1,6 +1,7 @@
 #include "IndigoServiceInternal.h"
 #include "BondStereoPerception.h"
 #include "NameToStructure.h"
+#include "AppPreferencesService.h"
 #include <QClipboard>
 #include <QDebug>
 #include <QGuiApplication>
@@ -1758,8 +1759,11 @@ void IndigoService::resolveNameToStructure(const QString &name, bool allowOnline
         return;
     }
 
+    const bool strictOffline = AppPreferencesService::isStrictOfflineModeActive();
+    const bool effectiveAllowOnline = allowOnlinePubChem && !strictOffline;
+
     QPointer<IndigoService> self = this;
-    (void)QtConcurrent::run([self, trimmed, allowOnlinePubChem]() {
+    (void)QtConcurrent::run([self, trimmed, strictOffline, effectiveAllowOnline]() {
         QString molfile;
         QString source;
         QString error;
@@ -1805,10 +1809,13 @@ void IndigoService::resolveNameToStructure(const QString &name, bool allowOnline
             return;
         }
 
-        if (!allowOnlinePubChem) {
-            const QString msg = QStringLiteral(
-                "Could not resolve \"%1\" offline (checked bundled dictionary and Indigo name parser). "
-                "Enable \"Allow online PubChem lookup\" or use Load from SMILES / InChI.").arg(trimmed);
+        if (!effectiveAllowOnline) {
+            const QString msg = strictOffline
+                ? QStringLiteral(
+                    "Could not resolve \"%1\" offline. Online PubChem lookup is blocked by Strict Offline Mode in Application Options.").arg(trimmed)
+                : QStringLiteral(
+                    "Could not resolve \"%1\" offline (checked bundled dictionary and Indigo name parser). "
+                    "Enable \"Allow online PubChem lookup\" or use Load from SMILES / InChI.").arg(trimmed);
             emitOnGuiThread(self, [msg](IndigoService *s) {
                 emit s->nameToStructureFinished(QString(), QString(), msg);
             });
@@ -1817,6 +1824,12 @@ void IndigoService::resolveNameToStructure(const QString &name, bool allowOnline
 
         // Tier 3: Opt-in online PubChem PUG-REST lookup (dispatched onto GUI thread for QNetworkAccessManager)
         emitOnGuiThread(self, [trimmed](IndigoService *s) {
+            if (AppPreferencesService::isStrictOfflineModeActive()) {
+                emit s->nameToStructureFinished(
+                    QString(), QString(),
+                    QStringLiteral("Could not resolve \"%1\" offline. Online PubChem lookup is blocked by Strict Offline Mode in Application Options.").arg(trimmed));
+                return;
+            }
             if (!s->m_nam) {
                 s->m_nam = new QNetworkAccessManager(s);
             }

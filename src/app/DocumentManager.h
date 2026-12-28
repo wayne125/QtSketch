@@ -38,6 +38,8 @@ public:
     // reused across sessions, so that collision class cannot happen. Callers must
     // look this up BEFORE closeDocument(docId) removes the mapping.
     Q_INVOKABLE QString recoveryIdFor(int docId) const;
+    Q_INVOKABLE QString reloadTemplateLibrary();
+    Q_INVOKABLE QVariantMap saveDocumentProject(int docId, const QUrl& fileUrl, const QString& expectedFingerprint = QString());
 
     // BiopolymerTabHost interface (tab-level OpenAsNew + non-destructive recovery)
     int activeTabId() const override;
@@ -49,6 +51,7 @@ public:
 signals:
     void docIdsChanged();
     void activeDocIdChanged();
+    void templateLibraryReloaded();
 
 private:
     QMap<int, V8Process*> m_documents;
@@ -66,4 +69,5 @@ private:
     // constructed eagerly, never destroyed early -- lives for the process lifetime once
     // it exists.
     std::unique_ptr<TemplateLibrary> m_templateLibrary;
+    QString m_loadedCustomTemplatesDir;
 };

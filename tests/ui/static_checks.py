@@ -367,6 +367,31 @@ def phase1b_chemdraw_style_import_wired():
         require(token in sd, f"missing {token} in dialogs/SettingsDialogs.qml")
 
 
+@rule
+def phase2_app_options_and_dark_mode_wired():
+    require(os.path.exists(os.path.join(ROOT, "dialogs", "AppOptionsDialog.qml")),
+            "dialogs/AppOptionsDialog.qml missing")
+    opt = read("dialogs/AppOptionsDialog.qml")
+    for token in ("AppPreferencesService", "keepCanvasPaperWhiteInDarkMode", "strictOfflineMode",
+                  "exportPreferencesToFile", "importPreferencesFromFile", "resetToFactoryDefaults"):
+        require(token in opt, f"missing {token} in dialogs/AppOptionsDialog.qml")
+    theme = read("Theme.qml")
+    for token in ("isDark", "darkCanvasActive", "canvasPaperColor", "canvasStrokeColor",
+                  "darkCpkColorMap", "#7EA6FF", "#FF6B6B"):
+        require(token in theme, f"missing {token} in Theme.qml")
+    ml = read("MoleculeLayer.qml")
+    require("Theme.canvasStrokeColor" in ml, "MoleculeLayer.qml must use Theme.canvasStrokeColor")
+    ll = read("LabelLayer.qml")
+    for token in ("Theme.canvasStrokeColor", "Theme.canvasPaperColor", "Theme.getCanvasElementColor"):
+        require(token in ll, f"missing {token} in LabelLayer.qml")
+    td = read("dialogs/TaskDialogs.qml")
+    require("Disabled by Strict Offline Mode in Options" in td,
+            "dialogs/TaskDialogs.qml missing Strict Offline helper text")
+    mw = read("MainWindow.qml")
+    for token in ("AppOptionsDialog {", '"Ctrl+,"', '"Strict Offline"'):
+        require(token in mw, f"missing {token} in MainWindow.qml")
+
+
 def main():
     failed = 0
     for fn in RULES:

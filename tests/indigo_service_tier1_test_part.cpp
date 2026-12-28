@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <cmath>
 #include <QEventLoop>
+#include <QFile>
+#include <QTemporaryDir>
 #include <QHash>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -11,6 +13,7 @@
 #include <QTimer>
 #include <QUrl>
 #include "app/IndigoService.h"
+#include "app/AppPreferencesService.h"
 #include "app/NameToStructure.h"
 #include "molecule/EditableMolecule.h"
 #include "indigo.h"
@@ -160,6 +163,18 @@ void test_nameToStructure() {
         CHECK(encodedSlash.contains(QLatin1String("/compound/name/property/"))
               && encodedSlash.contains(QLatin1String("?name=cis%2Ftrans-but-2-ene")),
               "PubChem URL uses ?name= query parameter when name contains slash");
+    }
+
+    // 8. Strict Offline Mode C++ enforcement blocks outbound HTTP even when allowOnlinePubChem == true
+    {
+        AppPreferencesService::setStrictOfflineModeForTesting(true);
+        auto [aspMol, aspSrc, aspErr] = resolveSync(QStringLiteral("aspirin"), true);
+        CHECK(!aspMol.isEmpty() && aspSrc == QLatin1String("dictionary") && aspErr.isEmpty(),
+              "Strict Offline Mode still resolves bundled offline dictionary names");
+        auto [blkMol, blkSrc, blkErr] = resolveSync(QStringLiteral("totally_nonexistent_xyz_compound_9999"), true);
+        CHECK(blkMol.isEmpty() && blkSrc.isEmpty() && blkErr.contains(QLatin1String("Strict Offline Mode")),
+              "Strict Offline Mode blocks online PubChem lookup even when caller passes allowOnline=true");
+        AppPreferencesService::setStrictOfflineModeForTesting(false);
     }
 }
 
@@ -466,7 +481,36 @@ void test_stereoisomers() {
 }
 
 
+static void test_malformedCustomMonomerFallback() {
+    QTemporaryDir tmp;
+    if (!tmp.isValid()) { CHECK(false, "temp dir for malformed monomer test"); return; }
+    const QString badKet = tmp.filePath(QStringLiteral("bad_monomers.ket"));
+    QFile f(badKet);
+    if (!f.open(QIODevice::WriteOnly) || f.write("{") != 1) {
+        CHECK(false, "write malformed monomer .ket fixture");
+        return;
+    }
+    f.close();
+    AppPreferencesService prefs(tmp.filePath(QStringLiteral("prefs.json")), false);
+    prefs.setCustomMonomerKetPath(badKet);
+    QString gotMol, gotErr;
+    QEventLoop loop;
+    const auto cOk = QObject::connect(g_service, &IndigoService::biopolymerLoaded, &loop,
+        [&](const QString& mf) { gotMol = mf; loop.quit(); });
+    const auto cErr = QObject::connect(g_service, &IndigoService::biopolymerLoadError, &loop,
+        [&](const QString& err) { gotErr = err; loop.quit(); });
+    QTimer::singleShot(10000, &loop, &QEventLoop::quit);
+    QTimer::singleShot(0, &loop, [&]() { g_service->loadBioSequence(QStringLiteral("ACDE"), QStringLiteral("PEPTIDE")); });
+    loop.exec();
+    QObject::disconnect(cOk);
+    QObject::disconnect(cErr);
+    prefs.setCustomMonomerKetPath(QString());
+    CHECK(!gotMol.isEmpty() && gotErr.isEmpty(),
+          "malformed custom monomer .ket falls back to bundled library for biopolymer import");
+}
+
 void runTier1IndigoServiceTests() {
     test_nameToStructure();
     test_stereoisomers();
+    test_malformedCustomMonomerFallback();
 }

@@ -23,6 +23,7 @@
 #include "ImagoService.h"
 #include "FileIO.h"
 #include "AppController.h"
+#include "AppPreferencesService.h"
 
 static QFile* g_logFile = nullptr;
 static QTextStream* g_logStream = nullptr;
@@ -113,14 +114,11 @@ int main(int argc, char *argv[])
     QQuickStyle::setStyle("FluentWinUI3");
 
     QGuiApplication app(argc, argv);
-    // The app ships a single light theme. Without pinning the colour scheme the
-    // Fluent style follows the OS setting, so every stock control (dialogs,
-    // text fields, combo boxes) rendered dark inside the light app on a machine
-    // set to dark mode -- the defect that made the dialogs look foreign.
-    app.styleHints()->setColorScheme(Qt::ColorScheme::Light);
     // Required for the QML Settings backing store (tool-panel section states)
     app.setOrganizationName("sketch");
     app.setApplicationName("sketch");
+    // Apply persisted Fluent Light/Dark/System color scheme before QML loads.
+    AppPreferencesService::applyStartupColorScheme();
 
     QIcon appIcon;
     appIcon.addFile(":/qt/qml/Sketch/App/icons/app_icon_16.png", QSize(16, 16));

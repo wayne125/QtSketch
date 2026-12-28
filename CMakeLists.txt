@@ -296,7 +296,7 @@ set(IUPAC_NAMING_SOURCES
 
 set_source_files_properties(Theme.qml PROPERTIES QT_QML_SINGLETON_TYPE TRUE)
 
-qt_add_executable(sketch src/app/main.cpp src/app/IndigoService.h src/app/IndigoServiceInternal.h src/app/IndigoService.cpp src/app/IndigoServiceAnalysis.cpp src/app/IndigoServiceBatch.cpp src/app/IndigoServiceScaffold.cpp src/app/IndigoServiceBio.cpp src/app/NameToStructure.h src/app/NameToStructure.cpp src/app/ImagoService.h src/app/ImagoService.cpp src/v8_process.h src/v8_process.cpp src/app/FileIO.h src/app/PlacementEngines.h src/app/PlacementEngines.cpp src/app/PlacementPreviewManager.h src/app/PlacementPreviewManager.cpp src/app/AppController.h src/app/AppController.cpp src/app/DocumentManager.h src/app/DocumentManager.cpp src/app/molecule/SettingsService.h src/app/molecule/SettingsService.cpp src/app/molecule/SettingsServicePresets.cpp src/app/molecule/ChemDrawStyleImporter.h src/app/molecule/ChemDrawStyleImporter.cpp src/app/render/ExportManager.h src/app/render/ExportManager.cpp src/app/ms/SpectrumPlotItem.h src/app/ms/SpectrumPlotItem.cpp src/app/ms/SpectrumPlotInteraction.cpp src/app/ms/MSFacade.h src/app/ms/MSFacade.cpp)
+qt_add_executable(sketch src/app/main.cpp src/app/AppPreferencesService.h src/app/AppPreferencesService.cpp src/app/AppPreferencesServiceIO.cpp src/app/IndigoService.h src/app/IndigoServiceInternal.h src/app/IndigoService.cpp src/app/IndigoServiceAnalysis.cpp src/app/IndigoServiceBatch.cpp src/app/IndigoServiceScaffold.cpp src/app/IndigoServiceBio.cpp src/app/NameToStructure.h src/app/NameToStructure.cpp src/app/ImagoService.h src/app/ImagoService.cpp src/v8_process.h src/v8_process.cpp src/app/FileIO.h src/app/PlacementEngines.h src/app/PlacementEngines.cpp src/app/PlacementPreviewManager.h src/app/PlacementPreviewManager.cpp src/app/AppController.h src/app/AppController.cpp src/app/DocumentManager.h src/app/DocumentManager.cpp src/app/molecule/SettingsService.h src/app/molecule/SettingsService.cpp src/app/molecule/SettingsServicePresets.cpp src/app/molecule/ChemDrawStyleImporter.h src/app/molecule/ChemDrawStyleImporter.cpp src/app/render/ExportManager.h src/app/render/ExportManager.cpp src/app/ms/SpectrumPlotItem.h src/app/ms/SpectrumPlotItem.cpp src/app/ms/SpectrumPlotInteraction.cpp src/app/ms/MSFacade.h src/app/ms/MSFacade.cpp)
 if (WIN32)
     target_sources(sketch PRIVATE src/app/app_icon.rc)
 endif()
@@ -344,6 +344,7 @@ qt_add_qml_module(sketch
         dialogs/TaskDialogs.qml
         dialogs/MessageDialogs.qml
         dialogs/SettingsDialogs.qml
+        dialogs/AppOptionsDialog.qml
         ChemCanvas.qml
         MoleculeLayer.qml
         SelectionLayer.qml
@@ -874,8 +875,17 @@ target_include_directories(render_scene_test PRIVATE
 target_link_libraries(render_scene_test PRIVATE Qt6::Core Qt6::Gui molecule_model)
 add_test(NAME render_scene_test COMMAND render_scene_test)
 
+# AppPreferencesService test
+qt_add_executable(app_preferences_service_test tests/app_preferences_service_test.cpp src/app/AppPreferencesService.h src/app/AppPreferencesService.cpp src/app/AppPreferencesServiceIO.cpp)
+target_include_directories(app_preferences_service_test PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/app
+)
+target_link_libraries(app_preferences_service_test PRIVATE Qt6::Core Qt6::Gui Qt6::Qml Qt6::Test molecule_model)
+add_test(NAME app_preferences_service_test COMMAND app_preferences_service_test)
+
 # ExportManager test
-qt_add_executable(export_manager_test tests/export_manager_test.cpp src/app/render/ExportManager.h src/app/render/ExportManager.cpp)
+qt_add_executable(export_manager_test tests/export_manager_test.cpp src/app/render/ExportManager.h src/app/render/ExportManager.cpp src/app/AppPreferencesService.h src/app/AppPreferencesService.cpp src/app/AppPreferencesServiceIO.cpp)
 target_include_directories(export_manager_test PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src
     ${CMAKE_CURRENT_SOURCE_DIR}/src/app
@@ -967,7 +977,7 @@ target_include_directories(imago_service_stub_test PRIVATE
 target_link_libraries(imago_service_stub_test PRIVATE Qt6::Core Qt6::Gui Qt6::Qml Qt6::Concurrent ${INDIGO_LIB})
 add_test(NAME imago_service_stub_test COMMAND imago_service_stub_test)
 
-qt_add_executable(indigo_service_test tests/indigo_service_test.cpp tests/indigo_service_tier1_test_part.cpp src/app/IndigoService.h src/app/IndigoServiceInternal.h src/app/IndigoService.cpp src/app/IndigoServiceAnalysis.cpp src/app/IndigoServiceBatch.cpp src/app/IndigoServiceScaffold.cpp src/app/IndigoServiceBio.cpp src/app/NameToStructure.h src/app/NameToStructure.cpp)
+qt_add_executable(indigo_service_test tests/indigo_service_test.cpp tests/indigo_service_tier1_test_part.cpp src/app/AppPreferencesService.h src/app/AppPreferencesService.cpp src/app/AppPreferencesServiceIO.cpp src/app/IndigoService.h src/app/IndigoServiceInternal.h src/app/IndigoService.cpp src/app/IndigoServiceAnalysis.cpp src/app/IndigoServiceBatch.cpp src/app/IndigoServiceScaffold.cpp src/app/IndigoServiceBio.cpp src/app/NameToStructure.h src/app/NameToStructure.cpp)
 target_include_directories(indigo_service_test PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src
     ${CMAKE_CURRENT_SOURCE_DIR}/src/app

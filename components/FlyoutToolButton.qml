@@ -107,6 +107,7 @@ IconCell {
 
     // 6x6 bottom-right flyout cue triangle.
     Canvas {
+        id: flyoutCueTriangle
         anchors.right: parent.right
         anchors.bottom: parent.bottom
         anchors.rightMargin: 1.5
@@ -115,6 +116,10 @@ IconCell {
         height: 6
         z: 2
         opacity: root.enabled ? 1.0 : Theme.disabledOpacity
+        Connections {
+            target: Theme
+            function onIsDarkChanged() { flyoutCueTriangle.requestPaint() }
+        }
         onPaint: {
             const ctx = getContext("2d")
             ctx.clearRect(0, 0, width, height)

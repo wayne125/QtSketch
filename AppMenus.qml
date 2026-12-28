@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
+import QtQuick.Effects
 import "js/Selection.js" as Selection
 import "js/RecentFiles.js" as RecentFiles
 
@@ -45,6 +46,7 @@ AppMenuBar {
         MenuItemRow { text: "Export as PDF…"; iconSource: "file-thumbnail.svg"; onTriggered: root.win.printToPdf() }
         MenuItemRow { text: "Export Reaction Scheme (Grid)…"; iconSource: "file-thumbnail.svg"; onTriggered: root.win.gridSaveDialog.open() }
         Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: Theme.outline; opacity: 0.6 }
+        MenuItemRow { text: "Options\u2026"; shortcutHint: "Ctrl+,"; onTriggered: root.win.openAppOptions(0) }
         MenuItemRow { text: "Clear Canvas"; iconSource: "clear.svg"; enabled: !!root.win.activeCanvas; onTriggered: if (root.win.activeCanvas) root.win.activeCanvas.clearCanvas() }
     }
     AppMenuBarItem {
@@ -87,6 +89,10 @@ AppMenuBar {
         MenuItemRow {
             text: ((root.win.activeSketch ? !root.win.activeSketch.docMonochrome : root.win.uiSettings.cpkColorsEnabled) ? "☑ " : "☐ ") + "CPK Atom Colors"
             onTriggered: root.win.toggleDocumentCpkColors()
+        }
+        MenuItemRow {
+            text: (root.win.rulersVisible ? "☑ " : "☐ ") + "Rulers"
+            onTriggered: root.win.rulersVisible = !root.win.rulersVisible
         }
     }
     AppMenuBarItem {
@@ -139,6 +145,7 @@ AppMenuBar {
                     Image {
                         id: amRowIcon
                         anchors { left: parent ? parent.left : undefined; leftMargin: 6; verticalCenter: parent ? parent.verticalCenter : undefined }
+                        visible: !Theme.isDark
                         source: "icons/" + amRow.modelData.icon
                         width: 18
                         height: 18
@@ -148,6 +155,14 @@ AppMenuBar {
                                 console.warn("Failed to load icon:", amRow.modelData.icon)
                             }
                         }
+                    }
+                    MultiEffect {
+                        anchors.fill: amRowIcon
+                        visible: Theme.isDark
+                        source: amRowIcon
+                        brightness: 1.0
+                        colorization: 1.0
+                        colorizationColor: !!(root.win.activeCanvas && root.win.activeCanvas.currentArrowMode === amRow.modelData.mode) ? Theme.accent : Theme.textPrimary
                     }
                     Text {
                         anchors { left: amRowIcon.right; leftMargin: 6; verticalCenter: parent ? parent.verticalCenter : undefined }

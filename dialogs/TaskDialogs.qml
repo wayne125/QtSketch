@@ -369,8 +369,22 @@ Item {
             CheckBox {
                 id: pubchemFallbackCheck
                 text: "Allow online PubChem lookup if offline parser cannot resolve"
-                checked: !!(win && win.uiSettings && win.uiSettings.allowPubChemNameLookup)
-                onToggled: if (win && win.uiSettings) win.uiSettings.allowPubChemNameLookup = checked
+                enabled: !AppPreferencesService.strictOfflineMode
+                checked: !AppPreferencesService.strictOfflineMode && AppPreferencesService.allowPubChemNameLookup
+                onToggled: {
+                    AppPreferencesService.allowPubChemNameLookup = checked
+                    if (win && win.uiSettings) win.uiSettings.allowPubChemNameLookup = checked
+                }
+            }
+
+            Text {
+                Layout.fillWidth: true
+                visible: AppPreferencesService.strictOfflineMode
+                textFormat: Text.PlainText
+                wrapMode: Text.WordWrap
+                text: "Disabled by Strict Offline Mode in Options"
+                color: Theme.caution
+                font.pixelSize: Theme.fontSizeCaption
             }
 
             Text {
@@ -385,7 +399,7 @@ Item {
 
         onOpened: {
             nameToStructureInput.text = ""
-            if (win && win.uiSettings) pubchemFallbackCheck.checked = win.uiSettings.allowPubChemNameLookup
+            pubchemFallbackCheck.checked = !AppPreferencesService.strictOfflineMode && AppPreferencesService.allowPubChemNameLookup
             nameToStructureInput.forceActiveFocus()
         }
         onAccepted: {
@@ -393,7 +407,7 @@ Item {
             if (name && win.beginJob()) {
                 win._loadInputLabel = "Name \u2192 Structure"
                 win.tagAsync("load_input")
-                win.indigoSvc.resolveNameToStructure(name, pubchemFallbackCheck.checked)
+                win.indigoSvc.resolveNameToStructure(name, AppPreferencesService.effectiveOnlineLookupAllowed)
             }
         }
     }

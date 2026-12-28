@@ -10,6 +10,7 @@
 #include <QFileInfo>
 #include <QDir>
 #include <QBuffer>
+#include <QCryptographicHash>
 #include <QImageReader>
 #include <QStandardPaths>
 #include <QtQml/qqml.h>
@@ -71,6 +72,37 @@ public:
 
     Q_INVOKABLE bool exists(const QString& fileUrl) {
         return QFile::exists(resolvePath(fileUrl));
+    }
+
+    Q_INVOKABLE QString canonicalKey(const QUrl& fileUrl) const {
+        const QString path = resolveUrl(fileUrl);
+        if (path.isEmpty()) return QString();
+        const QFileInfo fi(path);
+        QString resolved = fi.canonicalFilePath();
+        if (resolved.isEmpty()) {
+            const QString canonDir = QFileInfo(fi.dir().absolutePath()).canonicalFilePath();
+            const QString baseDir = canonDir.isEmpty() ? fi.dir().absolutePath() : canonDir;
+            resolved = QDir::cleanPath(baseDir + QLatin1Char('/') + fi.fileName());
+        }
+#ifdef Q_OS_WIN
+        resolved = resolved.toLower();
+#endif
+        return resolved;
+    }
+
+    Q_INVOKABLE QString fileFingerprint(const QUrl& fileUrl) const {
+        const QString path = resolveUrl(fileUrl);
+        const QFileInfo fi(path);
+        if (!fi.exists() || !fi.isFile()) return QString();
+        constexpr qint64 kMaxHashBytes = 50 * 1024 * 1024;
+        if (fi.size() > kMaxHashBytes) {
+            return QStringLiteral("%1:%2").arg(fi.lastModified().toMSecsSinceEpoch()).arg(fi.size());
+        }
+        QFile f(path);
+        if (!f.open(QIODevice::ReadOnly)) return QString();
+        QCryptographicHash hash(QCryptographicHash::Sha256);
+        if (!hash.addData(&f)) return QString();
+        return QString::fromLatin1(hash.result().toHex());
     }
 
     Q_INVOKABLE bool remove(const QString& fileUrl) {
