@@ -18,16 +18,20 @@ inline constexpr const char* kDaylightSmilesMime = "chemical/x-daylight-smiles";
 inline constexpr const char* kSvgMime = "image/svg+xml";
 inline constexpr const char* kPngMime = "image/png";
 
+struct ClipboardMimeOptions {
+    DrawingStyle docStyle = DrawingStyle::defaults();
+    bool docShowExplicitH = false;
+    AppPreferencesService::ClipboardFormatsSnapshot formats{};
+    int pngDpi = 600;
+    QString pngBackground = QStringLiteral("white");
+    double cropMarginPt = 6.0;
+};
+
 std::unique_ptr<QMimeData> buildFragmentMimeData(
     const EditableMolecule& fragmentMol,
     const QString& molfile,
     const QJsonObject& extras,
-    const DrawingStyle& docStyle,
-    bool docShowExplicitH,
-    const AppPreferencesService::ClipboardFormatsSnapshot& formats,
-    int pngDpi,
-    const QString& pngBackground,
-    double cropMarginPt);
+    const ClipboardMimeOptions& options);
 } // namespace ClipboardMimeBuilder
 
 #endif // CLIPBOARDMIMEBUILDER_H

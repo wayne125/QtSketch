@@ -33,7 +33,7 @@ bool AddChainCommand::isValid() const {
 // ========== RemoveChainCommand ==========
 
 void RemoveChainCommand::execute(EditableMolecule& molecule, BiopolymerState& bioState) {
-    m_prevMolSnap = std::make_shared<MoleculeSnapshot>(molecule.snapshot());
+    m_prevMolSnap = std::make_shared<MoleculeSnapshot>(molecule.untrackedSnapshot());
     m_prevBioSnap = std::make_shared<BiopolymerState>(bioState);
 
     for (BondId bondId : bondIds) {
@@ -134,7 +134,7 @@ bool AddResidueCommand::isValid() const {
 // ========== InsertResidueCommand ==========
 
 void InsertResidueCommand::execute(EditableMolecule& molecule, BiopolymerState& bioState) {
-    m_prevMolSnap = std::make_shared<MoleculeSnapshot>(molecule.snapshot());
+    m_prevMolSnap = std::make_shared<MoleculeSnapshot>(molecule.untrackedSnapshot());
     m_prevBioSnap = std::make_shared<BiopolymerState>(bioState);
     PolymerType type = BiopolymerState::polymerTypeFromString(polymerTypeStr);
 
@@ -194,7 +194,7 @@ bool InsertResidueCommand::isValid() const {
 // ========== ReplaceResidueCommand ==========
 
 void ReplaceResidueCommand::execute(EditableMolecule& molecule, BiopolymerState& bioState) {
-    m_prevMolSnap = std::make_shared<MoleculeSnapshot>(molecule.snapshot());
+    m_prevMolSnap = std::make_shared<MoleculeSnapshot>(molecule.untrackedSnapshot());
     m_prevBioSnap = std::make_shared<BiopolymerState>(bioState);
 
     for (BondId bondId : oldBondIds) {
@@ -244,7 +244,7 @@ bool ReplaceResidueCommand::isValid() const {
 // ========== DeleteResidueCommand ==========
 
 void DeleteResidueCommand::execute(EditableMolecule& molecule, BiopolymerState& bioState) {
-    m_prevMolSnap = std::make_shared<MoleculeSnapshot>(molecule.snapshot());
+    m_prevMolSnap = std::make_shared<MoleculeSnapshot>(molecule.untrackedSnapshot());
     m_prevBioSnap = std::make_shared<BiopolymerState>(bioState);
 
     for (BondId bondId : deletedBondIds) {
@@ -286,7 +286,7 @@ bool DeleteResidueCommand::isValid() const {
 // ========== DeleteResidueRangeCommand ==========
 
 void DeleteResidueRangeCommand::execute(EditableMolecule& molecule, BiopolymerState& bioState) {
-    m_prevMolSnap = std::make_shared<MoleculeSnapshot>(molecule.snapshot());
+    m_prevMolSnap = std::make_shared<MoleculeSnapshot>(molecule.untrackedSnapshot());
     m_prevBioSnap = std::make_shared<BiopolymerState>(bioState);
 
     for (BondId bondId : deletedBondIds) {
@@ -325,7 +325,7 @@ bool DeleteResidueRangeCommand::isValid() const {
 // ========== ConnectResiduesCommand ==========
 
 void ConnectResiduesCommand::execute(EditableMolecule& molecule, BiopolymerState& bioState) {
-    m_prevMolSnap = std::make_shared<MoleculeSnapshot>(molecule.snapshot());
+    m_prevMolSnap = std::make_shared<MoleculeSnapshot>(molecule.untrackedSnapshot());
     m_prevBioSnap = std::make_shared<BiopolymerState>(bioState);
     if (bondId != -1 && molecule.bondOrder(bondId) < 0 && fromAtomId != -1 && toAtomId != -1) {
         bondId = molecule.addBond(fromAtomId, toAtomId, 1);

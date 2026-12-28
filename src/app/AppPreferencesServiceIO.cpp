@@ -237,10 +237,7 @@ QJsonObject AppPreferencesService::toJsonObject() const {
     return obj;
 }
 
-void AppPreferencesService::applyJsonObject(const QJsonObject& obj, bool includeMigratedFlag) {
-    if (includeMigratedFlag && obj.contains(QLatin1String("migratedFromQtSettings"))) {
-        m_migratedFromQtSettings = obj.value(QLatin1String("migratedFromQtSettings")).toBool();
-    }
+void AppPreferencesService::applyAppearanceJson(const QJsonObject& obj) {
     if (obj.contains(QLatin1String("themeMode"))) m_themeMode = normalizeThemeMode(obj.value(QLatin1String("themeMode")).toString());
     if (obj.contains(QLatin1String("keepCanvasPaperWhiteInDarkMode"))) m_keepCanvasPaperWhiteInDarkMode = obj.value(QLatin1String("keepCanvasPaperWhiteInDarkMode")).toBool();
     if (obj.contains(QLatin1String("compactDensity"))) m_compactDensity = obj.value(QLatin1String("compactDensity")).toBool();
@@ -259,28 +256,9 @@ void AppPreferencesService::applyJsonObject(const QJsonObject& obj, bool include
         }
         m_lastSessionFiles = files;
     }
+}
 
-    if (obj.contains(QLatin1String("defaultStylePreset"))) {
-        const QString preset = obj.value(QLatin1String("defaultStylePreset")).toString().trimmed();
-        if (!preset.isEmpty()) m_defaultStylePreset = preset;
-    }
-    if (obj.contains(QLatin1String("newDocColorModeOverride"))) {
-        m_newDocColorModeOverride = normalizeColorModeOverride(obj.value(QLatin1String("newDocColorModeOverride")).toString());
-    }
-    if (obj.contains(QLatin1String("defaultFgExpanded"))) m_defaultFgExpanded = obj.value(QLatin1String("defaultFgExpanded")).toBool();
-    if (obj.contains(QLatin1String("undoMaxSteps"))) m_undoMaxSteps = normalizeUndoMaxSteps(obj.value(QLatin1String("undoMaxSteps")).toInt(200));
-    if (obj.contains(QLatin1String("undoMaxMemoryMiB"))) m_undoMaxMemoryMiB = normalizeUndoMaxMemoryMiB(obj.value(QLatin1String("undoMaxMemoryMiB")).toInt(64));
-    if (obj.contains(QLatin1String("wheelMode"))) m_wheelMode = normalizeWheelMode(obj.value(QLatin1String("wheelMode")).toString());
-    if (obj.contains(QLatin1String("wheelZoomFactor"))) m_wheelZoomFactor = clampWheelZoomFactor(obj.value(QLatin1String("wheelZoomFactor")).toDouble(1.15));
-    if (obj.contains(QLatin1String("atomSnapRadiusPx"))) m_atomSnapRadiusPx = normalizeAtomSnapRadiusPx(obj.value(QLatin1String("atomSnapRadiusPx")).toInt(14));
-    if (obj.contains(QLatin1String("validationMode"))) m_validationMode = normalizeValidationMode(obj.value(QLatin1String("validationMode")).toString());
-    if (obj.contains(QLatin1String("checkValence"))) m_checkValence = obj.value(QLatin1String("checkValence")).toBool(true);
-    if (obj.contains(QLatin1String("checkStereo"))) m_checkStereo = obj.value(QLatin1String("checkStereo")).toBool(true);
-    if (obj.contains(QLatin1String("checkOverlapAtoms"))) m_checkOverlapAtoms = obj.value(QLatin1String("checkOverlapAtoms")).toBool(true);
-    if (obj.contains(QLatin1String("checkOverlapBonds"))) m_checkOverlapBonds = obj.value(QLatin1String("checkOverlapBonds")).toBool(true);
-    if (obj.contains(QLatin1String("checkRadicals"))) m_checkRadicals = obj.value(QLatin1String("checkRadicals")).toBool(true);
-    if (obj.contains(QLatin1String("checkQueryRGroups"))) m_checkQueryRGroups = obj.value(QLatin1String("checkQueryRGroups")).toBool(true);
-
+void AppPreferencesService::applyFilesAndPrivacyJson(const QJsonObject& obj) {
     if (obj.contains(QLatin1String("crashRecoveryIntervalSec"))) m_crashRecoveryIntervalSec = normalizeAutosaveSec(obj.value(QLatin1String("crashRecoveryIntervalSec")).toInt(60));
     if (obj.contains(QLatin1String("autoSaveSavedFilesInPlace"))) m_autoSaveSavedFilesInPlace = obj.value(QLatin1String("autoSaveSavedFilesInPlace")).toBool();
     // Preserve stored UNC paths across restarts/rollbacks even when Strict Offline is on;
@@ -301,9 +279,17 @@ void AppPreferencesService::applyJsonObject(const QJsonObject& obj, bool include
     if (obj.contains(QLatin1String("clipboardCopySvg"))) m_clipboardCopySvg = obj.value(QLatin1String("clipboardCopySvg")).toBool(true);
     if (obj.contains(QLatin1String("clipboardCopyMolfile"))) m_clipboardCopyMolfile = obj.value(QLatin1String("clipboardCopyMolfile")).toBool(true);
     if (obj.contains(QLatin1String("clipboardCopySmiles"))) m_clipboardCopySmiles = obj.value(QLatin1String("clipboardCopySmiles")).toBool(true);
-
     if (obj.contains(QLatin1String("strictOfflineMode"))) m_strictOfflineMode = obj.value(QLatin1String("strictOfflineMode")).toBool();
     if (obj.contains(QLatin1String("allowPubChemNameLookup"))) m_allowPubChemNameLookup = obj.value(QLatin1String("allowPubChemNameLookup")).toBool();
+}
+
+void AppPreferencesService::applyJsonObject(const QJsonObject& obj, bool includeMigratedFlag) {
+    if (includeMigratedFlag && obj.contains(QLatin1String("migratedFromQtSettings"))) {
+        m_migratedFromQtSettings = obj.value(QLatin1String("migratedFromQtSettings")).toBool();
+    }
+    applyAppearanceJson(obj);
+    applyEditorJson(obj);
+    applyFilesAndPrivacyJson(obj);
 }
 
 void AppPreferencesService::loadFromDisk(bool migrateLegacySettings) {

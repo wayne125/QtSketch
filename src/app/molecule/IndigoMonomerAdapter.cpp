@@ -728,7 +728,7 @@ ExpansionResult IndigoMonomerAdapter::expandMonomer(EditableMolecule& molecule,
         return result;
     }
 
-    const MoleculeSnapshot beforeSnap = molecule.snapshot();
+    const MoleculeSnapshot beforeSnap = molecule.untrackedSnapshot();
     LayoutExport layout;
     {
         ScratchIndigoSession session(&molecule);
@@ -857,7 +857,7 @@ ChainExpansionResult IndigoMonomerAdapter::expandChain(EditableMolecule& molecul
         chainTemplates.append(tpl);
     }
 
-    const MoleculeSnapshot beforeMol = molecule.snapshot();
+    const MoleculeSnapshot beforeMol = molecule.untrackedSnapshot();
     const BiopolymerState beforeBio(state);
 
     LayoutExport layout;
@@ -1175,7 +1175,7 @@ ChainExpansionResult IndigoMonomerAdapter::insertResidueInChain(EditableMolecule
         return result;
     }
 
-    const MoleculeSnapshot beforeMol = molecule.snapshot();
+    const MoleculeSnapshot beforeMol = molecule.untrackedSnapshot();
     const BiopolymerState beforeBio(state);
     const QList<AtomId> preInsertAtomsList = molecule.atomIds();
     const QSet<AtomId> preInsertAtomIds(preInsertAtomsList.begin(), preInsertAtomsList.end());
@@ -1632,7 +1632,7 @@ ChainExpansionResult IndigoMonomerAdapter::deleteResidueRangeInChain(EditableMol
         }
     }
 
-    const MoleculeSnapshot beforeMol = molecule.snapshot();
+    const MoleculeSnapshot beforeMol = molecule.untrackedSnapshot();
     const EditableMolecule::IdCounters beforeMolCounters = molecule.idCounters();
     const BiopolymerState beforeBio(state);
     const double safeBondLen = (bondLength > 1e-3) ? bondLength : 1.5;
@@ -1934,7 +1934,7 @@ ChainExpansionResult IndigoMonomerAdapter::replaceResidueRangeInChain(EditableMo
         }
     }
 
-    const MoleculeSnapshot beforeMol = molecule.snapshot();
+    const MoleculeSnapshot beforeMol = molecule.untrackedSnapshot();
     const EditableMolecule::IdCounters beforeMolCounters = molecule.idCounters();
     const BiopolymerState beforeBio(state);
     const double safeBondLen = (bondLength > 1e-3) ? bondLength : 1.5;
@@ -2036,7 +2036,7 @@ ExpansionResult IndigoMonomerAdapter::expandNTerminus(EditableMolecule& molecule
         result.errorMessage = QStringLiteral("Target attachment atom %1 does not exist").arg(attachTo);
         return result;
     }
-    const MoleculeSnapshot beforeMol = molecule.snapshot();
+    const MoleculeSnapshot beforeMol = molecule.untrackedSnapshot();
     const EditableMolecule::IdCounters beforeCounters = molecule.idCounters();
     EditableMolecule::InsertResult ins;
     QMap<int, AtomId> map;
@@ -2076,7 +2076,7 @@ ExpansionResult IndigoMonomerAdapter::expandCTerminus(EditableMolecule& molecule
         result.errorMessage = QStringLiteral("Target attachment atom %1 does not exist").arg(attachTo);
         return result;
     }
-    const MoleculeSnapshot beforeMol = molecule.snapshot();
+    const MoleculeSnapshot beforeMol = molecule.untrackedSnapshot();
     const EditableMolecule::IdCounters beforeCounters = molecule.idCounters();
     EditableMolecule::InsertResult ins;
     QMap<int, AtomId> map;
@@ -2116,7 +2116,7 @@ ExpansionResult IndigoMonomerAdapter::expandPhosphate5Prime(EditableMolecule& mo
         result.errorMessage = QStringLiteral("Target attachment atom %1 does not exist").arg(attachTo);
         return result;
     }
-    const MoleculeSnapshot beforeMol = molecule.snapshot();
+    const MoleculeSnapshot beforeMol = molecule.untrackedSnapshot();
     const EditableMolecule::IdCounters beforeCounters = molecule.idCounters();
     EditableMolecule::InsertResult ins;
     QMap<int, AtomId> map;

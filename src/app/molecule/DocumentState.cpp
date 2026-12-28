@@ -1011,8 +1011,28 @@ QString DocumentState::copySelection(bool forNaming, bool forClipboard, QJsonObj
                 rcArr.append(rcObj);
             }
         }
+        QJsonArray sgArr;
+        for (SGroupId sgId : m_molecule.sgroupIds()) {
+            const QList<AtomId> members = m_molecule.sgroupMemberAtomIds(sgId);
+            if (members.isEmpty()) continue;
+            QJsonArray memberOrds;
+            bool allIncluded = true;
+            for (AtomId mid : members) {
+                const auto pit = position.constFind(mid);
+                if (pit == position.constEnd()) { allIncluded = false; break; }
+                memberOrds.append(pit.value());
+            }
+            if (!allIncluded) continue;
+            QJsonObject sgObj;
+            sgObj[QStringLiteral("atoms")] = memberOrds;
+            sgObj[QStringLiteral("expanded")] = m_molecule.sgroupExpanded(sgId);
+            const QString label = m_molecule.sgroupLabel(sgId);
+            if (!label.isEmpty()) sgObj[QStringLiteral("label")] = label;
+            sgArr.append(sgObj);
+        }
         if (!atomsObj.isEmpty()) (*outExtras)[QStringLiteral("atoms")] = atomsObj;
         if (!rcArr.isEmpty()) (*outExtras)[QStringLiteral("reactingCenters")] = rcArr;
+        if (!sgArr.isEmpty()) (*outExtras)[QStringLiteral("sgroups")] = sgArr;
     }
     return r.value;
 }
@@ -1680,6 +1700,7 @@ bool DocumentState::importBiopolymerReplace(const BiopolymerImportSession& sessi
     }
 
     commitPendingLiveTransform();
+    EditableMolecule::PendingSnapshotTransaction snapTx(m_molecule);
     auto beforeMol = std::make_shared<MoleculeSnapshot>(m_molecule.snapshot());
     auto beforeBio = std::make_shared<BiopolymerState>(m_biopolymerState);
     const QList<AnnotationLink> beforeLinks = m_annotationLinks;
@@ -1727,6 +1748,7 @@ bool DocumentState::importBiopolymerReplace(const BiopolymerImportSession& sessi
         m_selection.clear();
     };
     cmd.changed = [restoreOk]() { return *restoreOk; };
+    snapTx.commit();
     executeCommand(std::move(cmd));
     if (!*restoreOk) {
         if (outError) *outError = QStringLiteral("Failed to apply imported molecule snapshot");
@@ -1737,6 +1759,7 @@ bool DocumentState::importBiopolymerReplace(const BiopolymerImportSession& sessi
 
 bool DocumentState::applyBiopolymerPayloadReplace(const QJsonObject& payload, QString* outError) {
     commitPendingLiveTransform();
+    EditableMolecule::PendingSnapshotTransaction snapTx(m_molecule);
     auto beforeMol = std::make_shared<MoleculeSnapshot>(m_molecule.snapshot());
     auto beforeBio = std::make_shared<BiopolymerState>(m_biopolymerState);
     const QList<AnnotationLink> beforeLinks = m_annotationLinks;
@@ -1787,6 +1810,7 @@ bool DocumentState::applyBiopolymerPayloadReplace(const QJsonObject& payload, QS
         m_selection.clear();
     };
     cmd.changed = [restoreOk]() { return *restoreOk; };
+    snapTx.commit();
     executeCommand(std::move(cmd));
     if (!*restoreOk) {
         if (outError) *outError = QStringLiteral("Failed to apply imported molecule snapshot");
@@ -3109,6 +3133,7 @@ bool DocumentState::spliceStructures(const QList<StructureInfo>& oldStructures, 
     }
 
     EditableMolecule& mol = m_molecule;
+    EditableMolecule::PendingSnapshotTransaction snapTx(mol);
     auto before = std::make_shared<MoleculeSnapshot>(mol.snapshot());
     const QList<AnnotationLink> beforeLinks = m_annotationLinks;
 
@@ -3428,6 +3453,7 @@ bool DocumentState::spliceStructures(const QList<StructureInfo>& oldStructures, 
         mol.restore(*before);
         m_annotationLinks = beforeLinks;
     };
+    snapTx.commit();
     executeCommand(std::move(cmd));
     return true;
 }
@@ -3850,6 +3876,11 @@ void DocumentState::commitMove() {
         DocumentState* self = this;   // safe: m_history is a member, so `this` outlives every command in it
 
         EditCommand cmd;
+        cmd.estimatedBytes = 256
+            + static_cast<size_t>(atomIds.size()) * sizeof(AtomId)
+            + static_cast<size_t>(arrowIds.size()) * sizeof(RxnArrowId)
+            + static_cast<size_t>(plusIds.size()) * sizeof(RxnPlusId)
+            + static_cast<size_t>(mtaIds.size()) * sizeof(MultitailArrowId);
         cmd.execute = [self, isFirst, atomIds, arrowIds, plusIds, mtaIds, dx, dy]() {
             // The live calls already applied the delta, so executeCommand's own
             // synchronous first execute() must be a no-op -- exactly the real
@@ -5088,35 +5119,7 @@ void DocumentState::insertStructureAt(const QString& sourceMolfile, double cx, d
         EditableMolecule::InsertResult result = mol.insertStructure(sourceMolfile, [dx, dy](double x, double y) {
             return QPointF(x + dx, y + dy);
         });
-        const QJsonObject atomsObj = extras.value(QStringLiteral("atoms")).toObject();
-        for (auto it = atomsObj.constBegin(); it != atomsObj.constEnd(); ++it) {
-            bool ok = false;
-            const int srcIdx = it.key().toInt(&ok);
-            if (!ok) continue;
-            const AtomId id = result.sourceIndexToNewAtomId.value(srcIdx, -1);
-            if (id < 0) continue;
-            const QJsonObject atomObj = it.value().toObject();
-            const int aam = atomObj.value(QStringLiteral("aam")).toInt(0);
-            const int rxnRole = atomObj.value(QStringLiteral("rxnRole")).toInt(-1);
-            QList<int> queryNumbers;
-            for (const QJsonValue& nv : atomObj.value(QStringLiteral("queryNumbers")).toArray()) {
-                queryNumbers.append(nv.toInt());
-            }
-            const bool queryNot = atomObj.value(QStringLiteral("queryNot")).toBool(false);
-            if (aam != 0) mol.setAtomAAM(id, aam);
-            if (rxnRole >= 0) mol.setAtomRxnRole(id, rxnRole);
-            if (!queryNumbers.isEmpty()) mol.setAtomQueryListFromNumbers(id, queryNumbers, queryNot);
-        }
-        const QJsonArray rcArr = extras.value(QStringLiteral("reactingCenters")).toArray();
-        for (const QJsonValue& rcVal : rcArr) {
-            const QJsonObject rcObj = rcVal.toObject();
-            const int atomA = rcObj.value(QStringLiteral("atomA")).toInt(-1);
-            const int atomB = rcObj.value(QStringLiteral("atomB")).toInt(-1);
-            const int val = rcObj.value(QStringLiteral("value")).toInt(0);
-            const BondId bid = mol.findBond(result.sourceIndexToNewAtomId.value(atomA, -1),
-                                            result.sourceIndexToNewAtomId.value(atomB, -1));
-            if (bid >= 0 && val != 0) mol.setBondReactingCenter(bid, val);
-        }
+        EditableMolecule::applyFragmentExtras(mol, result, extras);
         *createdAtoms = result.createdAtoms;
         *createdBonds = result.createdBonds;
         *createdSGroups = result.createdSGroups;
@@ -6166,6 +6169,7 @@ bool DocumentState::importBiopolymerFromSession(BiopolymerImportSession& session
     
     // Snapshot full document state (including all extension data) for rollback / undo
     commitPendingLiveTransform();
+    EditableMolecule::PendingSnapshotTransaction snapTx(m_molecule);
     auto beforeSnap = std::make_shared<MoleculeSnapshot>(m_molecule.snapshot());
     auto beforeBio = std::make_shared<BiopolymerState>(m_biopolymerState);
     const QList<AnnotationLink> beforeLinks = m_annotationLinks;
@@ -6217,6 +6221,7 @@ bool DocumentState::importBiopolymerFromSession(BiopolymerImportSession& session
         m_annotationLinks = beforeLinks;
         setBiopolymerStateAuthoritative(*beforeBio);
     };
+    snapTx.commit();
     executeCommand(std::move(cmd));
     return true;
 }

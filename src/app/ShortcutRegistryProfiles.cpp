@@ -2,6 +2,7 @@
 #include "ShortcutRegistry.h"
 #include <QJsonObject>
 #include <QJsonValue>
+#include <QKeySequence>
 
 const QList<ShortcutActionDef>& ShortcutRegistry::actionCatalog() {
     static const QList<ShortcutActionDef> kCatalog = {
@@ -128,7 +129,31 @@ bool ShortcutRegistry::isTextFormatKeyAvailable(int key, int modifiers) const {
     return true;
 }
 
-bool ShortcutRegistry::validateKeymapJson(const QJsonObject& obj, QString* outError) {
+bool ShortcutRegistry::scopesOverlap(const ShortcutActionDef& a, const ShortcutActionDef& b) {
+    const QString scopeA = QString::fromUtf8(a.scope);
+    const QString scopeB = QString::fromUtf8(b.scope);
+    if (scopeA == scopeB) return true;
+    const bool isHoverA = (scopeA == QLatin1String("hover_atom") || scopeA == QLatin1String("hover_bond"));
+    const bool isHoverB = (scopeB == QLatin1String("hover_atom") || scopeB == QLatin1String("hover_bond"));
+    return (isWindowLevelAction(a) && isHoverB) || (isHoverA && isWindowLevelAction(b));
+}
+
+bool ShortcutRegistry::sequencesConflict(const QString& seqA, const QString& seqB) {
+    if (seqA.isEmpty() || seqB.isEmpty()) return false;
+    if (seqA.compare(seqB, Qt::CaseInsensitive) == 0) return true;
+    const QKeySequence ksA = QKeySequence::fromString(seqA, QKeySequence::PortableText);
+    const QKeySequence ksB = QKeySequence::fromString(seqB, QKeySequence::PortableText);
+    if (!ksA.isEmpty() && !ksB.isEmpty()) {
+        if (ksA.matches(ksB) != QKeySequence::NoMatch || ksB.matches(ksA) != QKeySequence::NoMatch) {
+            return true;
+        }
+    }
+    const QString loA = seqA.toLower();
+    const QString loB = seqB.toLower();
+    return loB.startsWith(loA + QLatin1String(", ")) || loA.startsWith(loB + QLatin1String(", "));
+}
+
+bool ShortcutRegistry::validateKeymapHeader(const QJsonObject& obj, QString* outError) {
     const QJsonValue sv = obj.value(QStringLiteral("schemaVersion"));
     if (!sv.isDouble() || sv.toInt(-1) != kSchemaVersion) {
         if (outError) *outError = QStringLiteral("Unsupported or missing keymap schemaVersion (expected %1).").arg(kSchemaVersion);
@@ -144,12 +169,63 @@ bool ShortcutRegistry::validateKeymapJson(const QJsonObject& obj, QString* outEr
         if (outError) *outError = QStringLiteral("Unknown activeProfile '%1'.").arg(profVal.toString());
         return false;
     }
-    const QJsonValue profilesVal = obj.value(QStringLiteral("profiles"));
-    if (!profilesVal.isObject()) {
+    if (!obj.value(QStringLiteral("profiles")).isObject()) {
         if (outError) *outError = QStringLiteral("Keymap JSON missing object profiles field.");
         return false;
     }
-    const QJsonObject profilesObj = profilesVal.toObject();
+    return true;
+}
+
+bool ShortcutRegistry::validateProfileMap(const QString& pName, const QJsonObject& mapObj,
+                                          QHash<QString, QString>& mergedOut, QString* outError) {
+    for (auto it = mapObj.constBegin(); it != mapObj.constEnd(); ++it) {
+        if (!it.value().isString()) {
+            if (outError) *outError = QStringLiteral("Shortcut binding for '%1' must be a string.").arg(it.key());
+            return false;
+        }
+    }
+    for (const ShortcutActionDef& def : actionCatalog()) {
+        const QString id = QString::fromUtf8(def.id);
+        const bool overridden = mapObj.contains(id);
+        const QString norm = normalizeSequenceString(overridden ? mapObj.value(id).toString() : builtInSequence(def, pName));
+        if (overridden) {
+            if (isReservedCanvasSequence(norm)) {
+                if (outError) *outError = QStringLiteral("Binding '%1' for '%2' uses a reserved canvas key.").arg(norm, id);
+                return false;
+            }
+            const bool isCanvasAction = QLatin1String(def.actionKind) != QLatin1String("window_app");
+            if (isCanvasAction && norm.contains(QLatin1String(", "))) {
+                if (outError) *outError = QStringLiteral("Multi-stroke binding '%1' is not supported for canvas action '%2'.").arg(norm, id);
+                return false;
+            }
+        }
+        if (!norm.isEmpty()) mergedOut.insert(id, norm);
+    }
+    return true;
+}
+
+bool ShortcutRegistry::validateProfileConflicts(const QString& pName,
+                                                const QHash<QString, QString>& merged, QString* outError) {
+    for (const ShortcutActionDef& a : actionCatalog()) {
+        const QString idA = QString::fromUtf8(a.id);
+        const QString seqA = merged.value(idA);
+        if (seqA.isEmpty()) continue;
+        for (const ShortcutActionDef& b : actionCatalog()) {
+            const QString idB = QString::fromUtf8(b.id);
+            if (idB <= idA || !scopesOverlap(a, b)) continue;
+            const QString seqB = merged.value(idB);
+            if (sequencesConflict(seqA, seqB)) {
+                if (outError) *outError = QStringLiteral("Conflicting shortcut '%1' between '%2' and '%3' in profile '%4'.").arg(seqA, idA, idB, pName);
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+bool ShortcutRegistry::validateKeymapJson(const QJsonObject& obj, QString* outError) {
+    if (!validateKeymapHeader(obj, outError)) return false;
+    const QJsonObject profilesObj = obj.value(QStringLiteral("profiles")).toObject();
     for (auto pit = profilesObj.constBegin(); pit != profilesObj.constEnd(); ++pit) {
         const QString pName = pit.key().trimmed().toLower();
         if (pName != QLatin1String("default") && pName != QLatin1String("chemdraw") && pName != QLatin1String("marvin")) {
@@ -160,57 +236,9 @@ bool ShortcutRegistry::validateKeymapJson(const QJsonObject& obj, QString* outEr
             if (outError) *outError = QStringLiteral("Profile '%1' entries must be a JSON object.").arg(pit.key());
             return false;
         }
-        const QJsonObject mapObj = pit.value().toObject();
         QHash<QString, QString> mergedProfile;
-        for (const ShortcutActionDef& def : actionCatalog()) {
-            const QString id = QString::fromUtf8(def.id);
-            const QString rawVal = mapObj.contains(id) ? mapObj.value(id).toString() : builtInSequence(def, pName);
-            if (!mapObj.isEmpty() && mapObj.contains(id) && !mapObj.value(id).isString()) {
-                if (outError) *outError = QStringLiteral("Shortcut binding for '%1' must be a string.").arg(id);
-                return false;
-            }
-            const QString norm = normalizeSequenceString(rawVal);
-            if (mapObj.contains(id)) {
-                if (isReservedCanvasSequence(norm)) {
-                    if (outError) *outError = QStringLiteral("Binding '%1' for '%2' uses a reserved canvas key.").arg(norm, id);
-                    return false;
-                }
-                const bool isCanvasAction = QLatin1String(def.actionKind) != QLatin1String("window_app");
-                if (isCanvasAction && norm.contains(QLatin1String(", "))) {
-                    if (outError) *outError = QStringLiteral("Multi-stroke binding '%1' is not supported for canvas action '%2'.").arg(norm, id);
-                    return false;
-                }
-            }
-            if (!norm.isEmpty()) mergedProfile.insert(id, norm);
-        }
-        for (auto it = mapObj.constBegin(); it != mapObj.constEnd(); ++it) {
-            if (!it.value().isString()) {
-                if (outError) *outError = QStringLiteral("Shortcut binding for '%1' must be a string.").arg(it.key());
-                return false;
-            }
-        }
-        // Check effective binding conflicts within the merged profile.
-        for (const ShortcutActionDef& a : actionCatalog()) {
-            const QString idA = QString::fromUtf8(a.id);
-            const QString seqA = mergedProfile.value(idA);
-            if (seqA.isEmpty()) continue;
-            const QString scopeA = QString::fromUtf8(a.scope);
-            const bool isWinA = isWindowLevelAction(a);
-            const bool isHoverA = (scopeA == QLatin1String("hover_atom") || scopeA == QLatin1String("hover_bond"));
-            for (const ShortcutActionDef& b : actionCatalog()) {
-                const QString idB = QString::fromUtf8(b.id);
-                if (idB <= idA) continue;
-                const QString seqB = mergedProfile.value(idB);
-                if (seqB.isEmpty() || seqA.compare(seqB, Qt::CaseInsensitive) != 0) continue;
-                const QString scopeB = QString::fromUtf8(b.scope);
-                const bool isWinB = isWindowLevelAction(b);
-                const bool isHoverB = (scopeB == QLatin1String("hover_atom") || scopeB == QLatin1String("hover_bond"));
-                if (scopeA == scopeB || (isWinA && isHoverB) || (isHoverA && isWinB)) {
-                    if (outError) *outError = QStringLiteral("Conflicting shortcut '%1' between '%2' and '%3' in profile '%4'.").arg(seqA, idA, idB, pName);
-                    return false;
-                }
-            }
-        }
+        if (!validateProfileMap(pName, pit.value().toObject(), mergedProfile, outError)) return false;
+        if (!validateProfileConflicts(pName, mergedProfile, outError)) return false;
     }
     return true;
 }

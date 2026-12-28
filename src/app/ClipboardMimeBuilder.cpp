@@ -14,12 +14,7 @@ std::unique_ptr<QMimeData> buildFragmentMimeData(
     const EditableMolecule& fragmentMol,
     const QString& molfile,
     const QJsonObject& extras,
-    const DrawingStyle& docStyle,
-    bool docShowExplicitH,
-    const AppPreferencesService::ClipboardFormatsSnapshot& formats,
-    int pngDpi,
-    const QString& pngBackground,
-    double cropMarginPt)
+    const ClipboardMimeOptions& options)
 {
     auto mime = std::make_unique<QMimeData>();
 
@@ -29,19 +24,33 @@ std::unique_ptr<QMimeData> buildFragmentMimeData(
     if (!extras.isEmpty()) payload.insert(QStringLiteral("extras"), extras);
     mime->setData(QLatin1String(kQtSketchFragmentMime), QJsonDocument(payload).toJson(QJsonDocument::Compact));
 
+    // Apply fragment extras (incl. S-group expanded/label state) onto an isolated copy when needed.
+    std::unique_ptr<EditableMolecule> localMol;
+    const EditableMolecule* renderMol = &fragmentMol;
+    if (!extras.isEmpty() && !molfile.isEmpty()) {
+        localMol = std::make_unique<EditableMolecule>();
+        const EditableMolecule::InsertResult ins =
+            localMol->insertStructure(molfile, [](double x, double y) { return QPointF(x, y); });
+        if (!ins.createdAtoms.isEmpty()) {
+            EditableMolecule::applyFragmentExtras(*localMol, ins, extras);
+            renderMol = localMol.get();
+        }
+    }
+
     // Publication-safe tight-cropped image/vector representations (always light-safe).
-    if (formats.png || formats.svg) {
+    if (options.formats.png || options.formats.svg) {
         RenderPrimitives prims = RenderPrimitiveBuilder::build(
-            fragmentMol, docShowExplicitH || docStyle.showExplicitH, docStyle.bondLength, docStyle.carbonDisplay);
+            *renderMol, options.docShowExplicitH || options.docStyle.showExplicitH,
+            options.docStyle.bondLength, options.docStyle.carbonDisplay);
         PageSettings tightPage = PageSettings::defaults();
         tightPage.canvasMode = PageSettings::CanvasMode::Infinite;
         RenderScene scene;
-        if (scene.build(prims, docStyle, tightPage)) {
-            if (formats.png) {
+        if (scene.build(prims, options.docStyle, tightPage)) {
+            if (options.formats.png) {
                 PngExporter pngExp;
-                pngExp.setResolution(pngDpi);
-                pngExp.setBackgroundColor(pngBackground == QLatin1String("transparent") ? Qt::transparent : Qt::white);
-                pngExp.setCropMarginPt(cropMarginPt);
+                pngExp.setResolution(options.pngDpi);
+                pngExp.setBackgroundColor(options.pngBackground == QLatin1String("transparent") ? Qt::transparent : Qt::white);
+                pngExp.setCropMarginPt(options.cropMarginPt);
                 const QImage img = pngExp.exportToImage(scene);
                 if (!img.isNull()) {
                     mime->setImageData(img);
@@ -52,9 +61,9 @@ std::unique_ptr<QMimeData> buildFragmentMimeData(
                     }
                 }
             }
-            if (formats.svg) {
+            if (options.formats.svg) {
                 SvgExporter svgExp;
-                svgExp.setCropMarginPt(cropMarginPt);
+                svgExp.setCropMarginPt(options.cropMarginPt);
                 QByteArray svgBytes;
                 if (svgExp.exportToBuffer(scene, svgBytes) && !svgBytes.isEmpty()) {
                     mime->setData(QLatin1String(kSvgMime), svgBytes);
@@ -63,22 +72,22 @@ std::unique_ptr<QMimeData> buildFragmentMimeData(
         }
     }
 
-    if (formats.molfile) {
+    if (options.formats.molfile) {
         mime->setData(QLatin1String(kMdlMolfileMime), molfile.toUtf8());
     }
 
     QString smiles;
-    if (formats.smiles) {
-        const StringResult smiRes = fragmentMol.toSmiles();
+    if (options.formats.smiles) {
+        const StringResult smiRes = renderMol->toSmiles();
         if (smiRes.success && !smiRes.value.isEmpty()) {
             smiles = smiRes.value;
             mime->setData(QLatin1String(kDaylightSmilesMime), smiles.toUtf8());
         }
     }
 
-    if (formats.smiles && !smiles.isEmpty()) {
+    if (options.formats.smiles && !smiles.isEmpty()) {
         mime->setText(smiles);
-    } else if (formats.molfile) {
+    } else if (options.formats.molfile) {
         mime->setText(molfile);
     }
     return mime;

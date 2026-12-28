@@ -1,6 +1,7 @@
 // src/app/AppPreferencesServicePhase3.cpp
 #include "AppPreferencesService.h"
 #include "AppPreferencesSnapshotsInternal.h"
+#include <QJsonObject>
 #include <QMutexLocker>
 #include <algorithm>
 #include <cmath>
@@ -53,6 +54,29 @@ AppPreferencesService::ValidationRulesSnapshot AppPreferencesService::validation
 AppPreferencesService::ClipboardFormatsSnapshot AppPreferencesService::clipboardFormatsSnapshot() {
     QMutexLocker lock(&AppPrefsInternal::snapshotMutex());
     return AppPrefsInternal::processSnapshots().clipboardFormats;
+}
+
+void AppPreferencesService::applyEditorJson(const QJsonObject& obj) {
+    if (obj.contains(QLatin1String("defaultStylePreset"))) {
+        const QString preset = obj.value(QLatin1String("defaultStylePreset")).toString().trimmed();
+        if (!preset.isEmpty()) m_defaultStylePreset = preset;
+    }
+    if (obj.contains(QLatin1String("newDocColorModeOverride"))) {
+        m_newDocColorModeOverride = normalizeColorModeOverride(obj.value(QLatin1String("newDocColorModeOverride")).toString());
+    }
+    if (obj.contains(QLatin1String("defaultFgExpanded"))) m_defaultFgExpanded = obj.value(QLatin1String("defaultFgExpanded")).toBool();
+    if (obj.contains(QLatin1String("undoMaxSteps"))) m_undoMaxSteps = clampUndoSteps(obj.value(QLatin1String("undoMaxSteps")).toInt(200));
+    if (obj.contains(QLatin1String("undoMaxMemoryMiB"))) m_undoMaxMemoryMiB = clampUndoMemoryMiB(obj.value(QLatin1String("undoMaxMemoryMiB")).toInt(64));
+    if (obj.contains(QLatin1String("wheelMode"))) m_wheelMode = normWheelMode(obj.value(QLatin1String("wheelMode")).toString());
+    if (obj.contains(QLatin1String("wheelZoomFactor"))) m_wheelZoomFactor = clampZoomFactor(obj.value(QLatin1String("wheelZoomFactor")).toDouble(1.15));
+    if (obj.contains(QLatin1String("atomSnapRadiusPx"))) m_atomSnapRadiusPx = clampSnapRadiusPx(obj.value(QLatin1String("atomSnapRadiusPx")).toInt(14));
+    if (obj.contains(QLatin1String("validationMode"))) m_validationMode = normValidationMode(obj.value(QLatin1String("validationMode")).toString());
+    if (obj.contains(QLatin1String("checkValence"))) m_checkValence = obj.value(QLatin1String("checkValence")).toBool(true);
+    if (obj.contains(QLatin1String("checkStereo"))) m_checkStereo = obj.value(QLatin1String("checkStereo")).toBool(true);
+    if (obj.contains(QLatin1String("checkOverlapAtoms"))) m_checkOverlapAtoms = obj.value(QLatin1String("checkOverlapAtoms")).toBool(true);
+    if (obj.contains(QLatin1String("checkOverlapBonds"))) m_checkOverlapBonds = obj.value(QLatin1String("checkOverlapBonds")).toBool(true);
+    if (obj.contains(QLatin1String("checkRadicals"))) m_checkRadicals = obj.value(QLatin1String("checkRadicals")).toBool(true);
+    if (obj.contains(QLatin1String("checkQueryRGroups"))) m_checkQueryRGroups = obj.value(QLatin1String("checkQueryRGroups")).toBool(true);
 }
 
 void AppPreferencesService::syncPhase3Snapshots() const {

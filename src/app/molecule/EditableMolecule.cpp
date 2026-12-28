@@ -8,6 +8,8 @@
 #include <utility>
 #include <cmath>
 #include <QColor>
+#include <QJsonArray>
+#include <QJsonObject>
 #include <QRegularExpression>
 #include <QSet>
 #include <map>
@@ -1861,6 +1863,69 @@ int EditableMolecule::dataSGroupCount() const {
         indigoFree(iter);
     }
     return n;
+}
+
+void EditableMolecule::applyFragmentExtras(EditableMolecule& mol,
+                                           const InsertResult& result,
+                                           const QJsonObject& extras) {
+    const QJsonObject atomsObj = extras.value(QStringLiteral("atoms")).toObject();
+    for (auto it = atomsObj.constBegin(); it != atomsObj.constEnd(); ++it) {
+        bool ok = false;
+        const int srcIdx = it.key().toInt(&ok);
+        if (!ok) continue;
+        const AtomId id = result.sourceIndexToNewAtomId.value(srcIdx, -1);
+        if (id < 0) continue;
+        const QJsonObject atomObj = it.value().toObject();
+        const int aam = atomObj.value(QStringLiteral("aam")).toInt(0);
+        const int rxnRole = atomObj.value(QStringLiteral("rxnRole")).toInt(-1);
+        QList<int> queryNumbers;
+        for (const QJsonValue& nv : atomObj.value(QStringLiteral("queryNumbers")).toArray()) {
+            queryNumbers.append(nv.toInt());
+        }
+        const bool queryNot = atomObj.value(QStringLiteral("queryNot")).toBool(false);
+        if (aam != 0) mol.setAtomAAM(id, aam);
+        if (rxnRole >= 0) mol.setAtomRxnRole(id, rxnRole);
+        if (!queryNumbers.isEmpty()) mol.setAtomQueryListFromNumbers(id, queryNumbers, queryNot);
+    }
+    const QJsonArray rcArr = extras.value(QStringLiteral("reactingCenters")).toArray();
+    for (const QJsonValue& rcVal : rcArr) {
+        const QJsonObject rcObj = rcVal.toObject();
+        const int atomA = rcObj.value(QStringLiteral("atomA")).toInt(-1);
+        const int atomB = rcObj.value(QStringLiteral("atomB")).toInt(-1);
+        const int val = rcObj.value(QStringLiteral("value")).toInt(0);
+        const BondId bid = mol.findBond(result.sourceIndexToNewAtomId.value(atomA, -1),
+                                        result.sourceIndexToNewAtomId.value(atomB, -1));
+        if (bid >= 0 && val != 0) mol.setBondReactingCenter(bid, val);
+    }
+    const QJsonArray sgArr = extras.value(QStringLiteral("sgroups")).toArray();
+    for (const QJsonValue& sgVal : sgArr) {
+        const QJsonObject sgObj = sgVal.toObject();
+        QList<AtomId> mappedAtoms;
+        QSet<AtomId> mappedSet;
+        for (const QJsonValue& av : sgObj.value(QStringLiteral("atoms")).toArray()) {
+            const AtomId id = result.sourceIndexToNewAtomId.value(av.toInt(-1), -1);
+            if (id >= 0 && !mappedSet.contains(id)) {
+                mappedSet.insert(id);
+                mappedAtoms.append(id);
+            }
+        }
+        if (mappedAtoms.isEmpty()) continue;
+        SGroupId targetSg = -1;
+        for (SGroupId sgId : result.createdSGroups) {
+            const QList<AtomId> members = mol.sgroupMemberAtomIds(sgId);
+            const QSet<AtomId> memberSet(members.begin(), members.end());
+            if (memberSet == mappedSet) {
+                targetSg = sgId;
+                break;
+            }
+        }
+        if (targetSg < 0) targetSg = mol.createSuperatomFromAtoms(mappedAtoms);
+        if (targetSg >= 0) {
+            mol.setSGroupExpanded(targetSg, sgObj.value(QStringLiteral("expanded")).toBool(true));
+            const QString label = sgObj.value(QStringLiteral("label")).toString();
+            if (!label.isEmpty()) mol.setSGroupLabel(targetSg, label);
+        }
+    }
 }
 
 MoleculeSnapshot EditableMolecule::snapshot() const {

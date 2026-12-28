@@ -877,7 +877,7 @@ target_link_libraries(render_scene_test PRIVATE Qt6::Core Qt6::Gui molecule_mode
 add_test(NAME render_scene_test COMMAND render_scene_test)
 
 # AppPreferencesService test
-qt_add_executable(app_preferences_service_test tests/app_preferences_service_test.cpp tests/app_preferences_service_io_test_part.cpp src/app/AppPreferencesService.h src/app/AppPreferencesSnapshotsInternal.h src/app/AppPreferencesService.cpp src/app/AppPreferencesServiceIO.cpp src/app/AppPreferencesServicePhase3.cpp src/app/ClipboardMimeBuilder.h src/app/ClipboardMimeBuilder.cpp)
+qt_add_executable(app_preferences_service_test tests/app_preferences_service_test.cpp tests/app_preferences_service_io_test_part.cpp tests/app_preferences_service_phase3_test_part.cpp src/app/AppPreferencesService.h src/app/AppPreferencesSnapshotsInternal.h src/app/AppPreferencesService.cpp src/app/AppPreferencesServiceIO.cpp src/app/AppPreferencesServicePhase3.cpp src/app/ClipboardMimeBuilder.h src/app/ClipboardMimeBuilder.cpp)
 target_include_directories(app_preferences_service_test PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src
     ${CMAKE_CURRENT_SOURCE_DIR}/src/app

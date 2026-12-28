@@ -43,6 +43,7 @@ EditCommand BiopolymerStateMutator::removeChain(int chainId) {
     }
 
     EditableMolecule& mol = m_document.molecule();
+    EditableMolecule::PendingSnapshotTransaction snapTx(mol);
     auto beforeMol = std::make_shared<MoleculeSnapshot>(mol.snapshot());
     const EditableMolecule::IdCounters beforeMolCounters = mol.idCounters();
 
@@ -63,6 +64,7 @@ EditCommand BiopolymerStateMutator::removeChain(int chainId) {
     auto afterMol = std::make_shared<MoleculeSnapshot>(mol.snapshot());
     mol.restore(*beforeMol);
     mol.setIdCounters(beforeMolCounters);
+    snapTx.commit();
     return makeMolAndBioCommand(m_document, beforeMol, afterMol, beforeBio, candidateBio);
 }
 
@@ -202,6 +204,7 @@ std::pair<EditCommand, QList<int>> BiopolymerStateMutator::replaceResidueRange(
     }
 
     EditableMolecule& mol = m_document.molecule();
+    EditableMolecule::PendingSnapshotTransaction snapTx(mol);
     auto beforeMol = std::make_shared<MoleculeSnapshot>(mol.snapshot());
     const EditableMolecule::IdCounters beforeMolCounters = mol.idCounters();
     BiopolymerState beforeBio(liveBio);
@@ -220,6 +223,7 @@ std::pair<EditCommand, QList<int>> BiopolymerStateMutator::replaceResidueRange(
     auto afterMol = std::make_shared<MoleculeSnapshot>(mol.snapshot());
     mol.restore(*beforeMol);
     mol.setIdCounters(beforeMolCounters);
+    snapTx.commit();
     return {makeMolAndBioCommand(m_document, beforeMol, afterMol, beforeBio, candidateBio), exp.residueIds};
 }
 
@@ -241,6 +245,7 @@ EditCommand BiopolymerStateMutator::deleteResidueRange(int chainId, int startPos
     }
 
     EditableMolecule& mol = m_document.molecule();
+    EditableMolecule::PendingSnapshotTransaction snapTx(mol);
     auto beforeMol = std::make_shared<MoleculeSnapshot>(mol.snapshot());
     const EditableMolecule::IdCounters beforeMolCounters = mol.idCounters();
     BiopolymerState beforeBio(liveBio);
@@ -259,6 +264,7 @@ EditCommand BiopolymerStateMutator::deleteResidueRange(int chainId, int startPos
     auto afterMol = std::make_shared<MoleculeSnapshot>(mol.snapshot());
     mol.restore(*beforeMol);
     mol.setIdCounters(beforeMolCounters);
+    snapTx.commit();
     return makeMolAndBioCommand(m_document, beforeMol, afterMol, beforeBio, candidateBio);
 }
 

@@ -122,6 +122,8 @@
 #include "ExtensionData.h"
 #include "MoleculeSnapshot.h"
 
+class QJsonObject;
+
 using AtomId = int;
 using BondId = int;
 using SGroupId = int;
@@ -549,6 +551,7 @@ public:
     };
     InsertResult insertStructure(const QString& sourceMolfile,
                                   const std::function<QPointF(double, double)>& transform);
+    static void applyFragmentExtras(EditableMolecule& mol, const InsertResult& result, const QJsonObject& extras);
 
     // Superatom (SUP sgroup) support. A new stable, never-reused SGroupId
     // (like AtomId/BondId) rather than the existing addDataSGroup precedent's
@@ -625,6 +628,18 @@ public:
         }
     };
     SnapshotAccountingPauseGuard pauseSnapshotAccounting() const { return SnapshotAccountingPauseGuard(this); }
+    MoleculeSnapshot untrackedSnapshot() const { auto g = pauseSnapshotAccounting(); return snapshot(); }
+    struct PendingSnapshotTransaction {
+        const EditableMolecule* mol = nullptr;
+        size_t baseline = 0;
+        bool committed = false;
+        explicit PendingSnapshotTransaction(const EditableMolecule& m)
+            : mol(&m), baseline(m.m_pendingSnapshotBytes) {}
+        void commit() { committed = true; }
+        ~PendingSnapshotTransaction() {
+            if (!committed && mol) mol->m_pendingSnapshotBytes = baseline;
+        }
+    };
 
 private:
     // One Indigo session per instance, held for the object's lifetime

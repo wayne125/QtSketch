@@ -279,6 +279,9 @@ private:
     bool saveToDisk(const QString& path, bool recordError = true);
     QJsonObject toJsonObject() const;
     void applyJsonObject(const QJsonObject& obj, bool includeMigratedFlag);
+    void applyAppearanceJson(const QJsonObject& obj);
+    void applyEditorJson(const QJsonObject& obj);
+    void applyFilesAndPrivacyJson(const QJsonObject& obj);
     void applyColorSchemeHint();
     void setEffectiveDarkMode(bool dark);
     void syncProcessSnapshots() const;

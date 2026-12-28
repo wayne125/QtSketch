@@ -8050,6 +8050,54 @@ static void test_phase3DualUndoBudget() {
     }
 }
 
+static void test_phase3SnapshotLeakAndCommitMoveBytes() {
+    // Failed spliceStructures must clear any pending snapshot bytes so the next edit does not inherit them.
+    {
+        DocumentState doc;
+        doc.setUndoLimits(200, 64ULL * 1024ULL * 1024ULL);
+        doc.molecule().addBenzeneRing(0.0, 0.0);
+        doc.molecule().addBenzeneRing(12.0, 0.0);
+        const QByteArray img512k(512 * 1024, 'L');
+        doc.molecule().addImage(0.0, 0.0, 1.0, 1.0, img512k);
+        auto structs = StructureScope::structures(doc.molecule(), doc.drawingStyle().bondLength);
+        CHECK(structs.size() == 2, "snapshotLeak: two structures present");
+        const StringResult emptyV2000 = EditableMolecule().toMolfile();
+        CHECK(emptyV2000.success && !doc.spliceStructures({structs[1]}, emptyV2000.value),
+              "snapshotLeak: empty V2000 splice returns false");
+        doc.addAtom(QStringLiteral("N"), 20.0, 0.0);
+        CHECK(doc.currentHistoryBytes() < 64ULL * 1024ULL,
+              "snapshotLeak: subsequent addAtom does not inherit leaked 512 KiB snapshot bytes");
+        CHECK(doc.molecule().takePendingSnapshotBytes() == 0,
+              "snapshotLeak: failed spliceStructures leaves zero pending snapshot bytes");
+    }
+    // Failed ProjectFile::fromJson must not leave pending snapshot bytes on the destination molecule.
+    {
+        EditableMolecule dst;
+        const QByteArray img512k(512 * 1024, 'P');
+        dst.addAtom(QStringLiteral("C"), 0.0, 0.0);
+        dst.addImage(0.0, 0.0, 1.0, 1.0, img512k);
+        DrawingStyle style;
+        PageSettings page;
+        const bool ok = ProjectFile::fromJson(QJsonObject{}, dst, style, page);
+        CHECK(!ok && dst.takePendingSnapshotBytes() == 0,
+              "snapshotLeak: failed ProjectFile::fromJson leaves zero pending snapshot bytes");
+    }
+    // commitMove records non-trivial estimatedBytes proportional to moved selection.
+    {
+        DocumentState doc;
+        doc.setUndoLimits(200, 64ULL * 1024ULL * 1024ULL);
+        for (int i = 0; i < 6; ++i) {
+            AtomId a = doc.molecule().addAtom(QStringLiteral("C"), i * 2.0, 0.0);
+            if (i == 0) doc.selectAtom(a);
+            else doc.addAtomToSelection(a);
+        }
+        doc.moveSelectionLive(1.5, -0.5);
+        doc.commitMove();
+        CHECK(doc.canUndo() && doc.currentHistoryBytes() > 256,
+              "commitMoveBytes: multi-atom commitMove records estimatedBytes > 256");
+    }
+}
+
 int main() {
     test_pr31ChemistryAndAnnotationRegressions();
     test_newAtomDoesNotInheritFromDeletedAtom();
@@ -8307,6 +8355,7 @@ int main() {
         QFile::remove(saltPath);
     }
     test_phase3DualUndoBudget();
+    test_phase3SnapshotLeakAndCommitMoveBytes();
     std::printf("Summary: %d passed, %d failed.\n", g_pass, g_fail);
     return g_fail == 0 ? 0 : 1;
 }

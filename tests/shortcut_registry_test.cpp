@@ -212,6 +212,48 @@ static void testConflictsPersistenceAndIO() {
         CHECK(QFile::exists(path + QStringLiteral(".corrupt")), "corrupt shortcuts backup created");
         CHECK(recovered.activeProfile() == QLatin1String("default"), "corrupt file recovers to default profile");
     }
+
+    // resetKey rollback when saveToDisk fails (unwritable parent file blocks directory creation)
+    {
+        QTemporaryDir rbTmp;
+        const QString blocker = rbTmp.filePath(QStringLiteral("blocker"));
+        QFile bf(blocker);
+        if (bf.open(QIODevice::WriteOnly)) { bf.write("x"); bf.close(); }
+        ShortcutRegistry rb(blocker + QStringLiteral("/shortcuts.json"));
+        // Seed an in-memory override by first writing to a writable path then switching? Use import on valid file:
+        const QString okPath = rbTmp.filePath(QStringLiteral("ok/shortcuts.json"));
+        ShortcutRegistry okReg(okPath);
+        CHECK(okReg.assignBinding(QStringLiteral("app.new_doc"), QStringLiteral("Ctrl+Shift+N")),
+              "assignBinding persists custom binding for resetKey rollback test");
+        const QString dirBlocker = okPath + QStringLiteral(".lockdir");
+        QDir().mkpath(dirBlocker);
+        QFile::remove(okPath);
+        QDir().mkpath(okPath); // turn target file path into a directory so QSaveFile::commit fails
+        CHECK(!okReg.resetKey(QStringLiteral("app.new_doc")) &&
+                  okReg.sequenceFor(QStringLiteral("app.new_doc")) == QLatin1String("Ctrl+Shift+N"),
+              "resetKey rolls back override cleanly when saveToDisk fails");
+    }
+
+    // Multi-stroke prefix conflict vs sibling chords vs bare +/- keys
+    {
+        QTemporaryDir cfTmp;
+        ShortcutRegistry cf(cfTmp.filePath(QStringLiteral("prefix/shortcuts.json")));
+        // app.command_palette is default Ctrl+K; assigning Ctrl+K, Ctrl+C to app.clean_2d must conflict
+        const QVariantMap prefixRes = cf.checkConflict(QStringLiteral("app.clean_2d"), QStringLiteral("Ctrl+K, Ctrl+C"));
+        CHECK(prefixRes.value(QStringLiteral("hasConflict")).toBool(),
+              "multi-stroke Ctrl+K, Ctrl+C conflicts with single-stroke Ctrl+K");
+        CHECK(cf.assignBinding(QStringLiteral("app.command_palette"), QStringLiteral("Ctrl+K, Ctrl+D")),
+              "rebind app.command_palette to Ctrl+K, Ctrl+D");
+        const QVariantMap siblingRes = cf.checkConflict(QStringLiteral("app.clean_2d"), QStringLiteral("Ctrl+K, Ctrl+C"));
+        CHECK(!siblingRes.value(QStringLiteral("hasConflict")).toBool(),
+              "sibling multi-stroke chords Ctrl+K, Ctrl+C and Ctrl+K, Ctrl+D do not conflict");
+        const QVariantMap plusMinusRes = cf.checkConflict(QStringLiteral("atom.charge_plus"), QStringLiteral("-"));
+        CHECK(plusMinusRes.value(QStringLiteral("hasConflict")).toBool() &&
+                  plusMinusRes.value(QStringLiteral("conflictId")).toString() == QLatin1String("atom.charge_minus"),
+              "bare '-' conflicts only with atom.charge_minus, not via empty QKeySequence match");
+        CHECK(!cf.checkConflict(QStringLiteral("atom.charge_plus"), QStringLiteral("+")).value(QStringLiteral("hasConflict")).toBool(),
+              "bare '+' does not false-conflict with atom.charge_minus");
+    }
 }
 
 int main(int argc, char** argv) {

@@ -170,22 +170,11 @@ QStringList ShortcutRegistry::conflictingIds(const QString& actionId, const QStr
     const ShortcutActionDef* target = findAction(actionId);
     if (!target) return conflicts;
 
-    const QString targetScope = QString::fromUtf8(target->scope);
-    const bool targetIsWinApp = isWindowLevelAction(*target);
-    const bool targetIsHover = (targetScope == QLatin1String("hover_atom") || targetScope == QLatin1String("hover_bond"));
-
     for (const ShortcutActionDef& other : actionCatalog()) {
         const QString otherId = QString::fromUtf8(other.id);
         if (otherId == actionId) continue;
-        const QString otherScope = QString::fromUtf8(other.scope);
-        const bool otherIsWinApp = isWindowLevelAction(other);
-        const bool otherIsHover = (otherScope == QLatin1String("hover_atom") || otherScope == QLatin1String("hover_bond"));
-
-        const bool sameScope = (targetScope == otherScope);
-        const bool windowVsHover = (targetIsWinApp && otherIsHover) || (targetIsHover && otherIsWinApp);
-        if (!sameScope && !windowVsHover) continue;
-
-        if (sequenceFor(otherId).compare(normSeq, Qt::CaseInsensitive) == 0) {
+        if (!scopesOverlap(*target, other)) continue;
+        if (sequencesConflict(sequenceFor(otherId), normSeq)) {
             conflicts.append(otherId);
         }
     }
@@ -249,8 +238,8 @@ bool ShortcutRegistry::assignBinding(const QString& actionId, const QString& seq
 bool ShortcutRegistry::resetKey(const QString& actionId) {
     const ShortcutActionDef* def = findAction(actionId);
     if (!def) return false;
-    auto it = m_profileOverrides.find(m_activeProfile);
-    if (it == m_profileOverrides.end() || !it->contains(actionId)) return true;
+    const auto it = m_profileOverrides.constFind(m_activeProfile);
+    if (it == m_profileOverrides.constEnd() || !it->contains(actionId)) return true;
 
     const QString defSeq = builtInSequence(*def, m_activeProfile);
     const QStringList conflicts = conflictingIds(actionId, defSeq);
@@ -262,7 +251,7 @@ bool ShortcutRegistry::resetKey(const QString& actionId) {
         return false;
     }
     const auto prevOverrides = m_profileOverrides;
-    it->remove(actionId);
+    m_profileOverrides[m_activeProfile].remove(actionId);
     if (!m_filePath.isEmpty() && !saveToDisk(m_filePath, true)) {
         m_profileOverrides = prevOverrides;
         return false;

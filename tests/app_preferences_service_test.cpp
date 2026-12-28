@@ -10,10 +10,11 @@
 #include <QSignalSpy>
 #include <QTemporaryDir>
 #include "app/AppPreferencesService.h"
-#include "app/ClipboardMimeBuilder.h"
 #include "app/molecule/EditableMolecule.h"
 
 void runAppPreferencesIoTests(const QTemporaryDir& dir, int& passCount, int& failCount);
+
+void runAppPreferencesPhase3Tests(int& pass, int& fail);
 
 static int g_pass = 0, g_fail = 0;
 #define CHECK(cond, name) do { \
@@ -365,47 +366,7 @@ int main(int argc, char** argv) {
               "phase3 preferences round-trip cleanly from disk");
     }
 
-    // 18. ClipboardMimeBuilder multi-format MIME assembly
-    {
-        EditableMolecule mol(QStringLiteral("CCO"));
-        CHECK(mol.isValid(), "ethanol valid for ClipboardMimeBuilder test");
-        const QString molfile = mol.toMolfile().value;
-        DrawingStyle ds = DrawingStyle::defaults();
-
-        AppPreferencesService::ClipboardFormatsSnapshot allOn{true, true, true, true};
-        auto mimeAll = ClipboardMimeBuilder::buildFragmentMimeData(
-            mol, molfile, QJsonObject(), ds, false, allOn, 150, QStringLiteral("white"), 6.0);
-        CHECK(mimeAll->hasFormat(QLatin1String(ClipboardMimeBuilder::kQtSketchFragmentMime)),
-              "clipboard has internal QtSketch fragment MIME");
-        CHECK(mimeAll->hasFormat(QLatin1String(ClipboardMimeBuilder::kPngMime)) && mimeAll->hasImage(),
-              "clipboard has PNG MIME and QImage");
-        CHECK(mimeAll->hasFormat(QLatin1String(ClipboardMimeBuilder::kSvgMime)),
-              "clipboard has SVG MIME");
-        CHECK(mimeAll->hasFormat(QLatin1String(ClipboardMimeBuilder::kMdlMolfileMime)),
-              "clipboard has MDL Molfile MIME");
-        CHECK(mimeAll->hasFormat(QLatin1String(ClipboardMimeBuilder::kDaylightSmilesMime)),
-              "clipboard has SMILES MIME");
-        CHECK(mimeAll->text() == QString::fromUtf8(mimeAll->data(QLatin1String(ClipboardMimeBuilder::kDaylightSmilesMime))),
-              "clipboard plain text prefers SMILES when enabled");
-
-        AppPreferencesService::ClipboardFormatsSnapshot molOnly{false, false, true, false};
-        auto mimeMol = ClipboardMimeBuilder::buildFragmentMimeData(
-            mol, molfile, QJsonObject(), ds, false, molOnly, 150, QStringLiteral("white"), 6.0);
-        CHECK(mimeMol->hasFormat(QLatin1String(ClipboardMimeBuilder::kQtSketchFragmentMime)) &&
-                  !mimeMol->hasFormat(QLatin1String(ClipboardMimeBuilder::kPngMime)) &&
-                  !mimeMol->hasFormat(QLatin1String(ClipboardMimeBuilder::kSvgMime)) &&
-                  !mimeMol->hasFormat(QLatin1String(ClipboardMimeBuilder::kDaylightSmilesMime)) &&
-                  mimeMol->hasFormat(QLatin1String(ClipboardMimeBuilder::kMdlMolfileMime)) &&
-                  mimeMol->text() == molfile,
-              "clipboard respects per-format toggles and falls back text to molfile");
-
-        AppPreferencesService::ClipboardFormatsSnapshot noneExternal{false, false, false, false};
-        auto mimeNone = ClipboardMimeBuilder::buildFragmentMimeData(
-            mol, molfile, QJsonObject(), ds, false, noneExternal, 150, QStringLiteral("white"), 6.0);
-        CHECK(mimeNone->hasFormat(QLatin1String(ClipboardMimeBuilder::kQtSketchFragmentMime)) &&
-                  !mimeNone->hasText(),
-              "clipboard omits external text when molfile & smiles off but keeps lossless internal MIME");
-    }
+    runAppPreferencesPhase3Tests(g_pass, g_fail);
 
     std::printf("\nSummary: %d passed, %d failed.\n", g_pass, g_fail);
     return g_fail == 0 ? 0 : 1;

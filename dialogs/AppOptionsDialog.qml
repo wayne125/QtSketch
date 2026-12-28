@@ -173,7 +173,9 @@ TaskDialog {
         onButtonClicked: (button) => {
             if (button === MessageDialog.Yes) {
                 AppPreferencesService.resetToFactoryDefaults()
-                ShortcutRegistry.resetAllToDefaultProfile()
+                if (!ShortcutRegistry.resetAllToDefaultProfile()) {
+                    root._showError(ShortcutRegistry.lastError || "Could not reset keyboard shortcuts.")
+                }
                 SettingsService.defaultNewDocumentPreset = "ACD/ChemSketch"
                 if (root.win && root.win.uiSettings) {
                     root.win.uiSettings.allowPubChemNameLookup = false

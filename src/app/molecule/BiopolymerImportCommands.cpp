@@ -69,7 +69,7 @@ QString ImportAsNewDocumentCommand::description() const {
 }
 
 void ImportAsNewDocumentCommand::capturePreviousState(EditableMolecule& molecule, BiopolymerState& state) {
-    previousMoleculeSnapshot = std::make_shared<MoleculeSnapshot>(molecule.snapshot());
+    previousMoleculeSnapshot = std::make_shared<MoleculeSnapshot>(molecule.untrackedSnapshot());
     previousBiopolymerState = std::make_shared<BiopolymerState>(state);
 }
 
@@ -128,7 +128,7 @@ QString ReplaceDocumentCommand::description() const {
 }
 
 void ReplaceDocumentCommand::capturePreviousState(EditableMolecule& molecule, BiopolymerState& state) {
-    previousMoleculeSnapshot = std::make_shared<MoleculeSnapshot>(molecule.snapshot());
+    previousMoleculeSnapshot = std::make_shared<MoleculeSnapshot>(molecule.untrackedSnapshot());
     previousBiopolymerState = std::make_shared<BiopolymerState>(state);
 }
 
@@ -317,7 +317,7 @@ BiopolymerImportManager::ImportResult BiopolymerImportManager::doImport(
         return result;
     }
 
-    auto previousMoleculeSnapshot = std::make_shared<MoleculeSnapshot>(molecule.snapshot());
+    auto previousMoleculeSnapshot = std::make_shared<MoleculeSnapshot>(molecule.untrackedSnapshot());
     auto previousBiopolymerState = new BiopolymerState(bioState);
     const EditableMolecule::IdCounters savedMolCounters = molecule.idCounters();
     const BiopolymerIdCounters floor = bioState.biopolymerIdCounters();

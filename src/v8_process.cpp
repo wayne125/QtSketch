@@ -471,18 +471,22 @@ static const QString kClipboardMimeType = QStringLiteral("application/x-qtsketch
 
 void V8Process::putCopyOnOsClipboard() {
     if (m_docClipboardMol.isEmpty()) return;
-    EditableMolecule tmp(m_docClipboardMol);
-    if (!tmp.isValid()) return;
+    EditableMolecule tmp;
+    const EditableMolecule::InsertResult ins =
+        tmp.insertStructure(m_docClipboardMol, [](double x, double y) { return QPointF(x, y); });
+    if (ins.createdAtoms.isEmpty()) return;
+    if (!m_docClipboardExtras.isEmpty()) {
+        EditableMolecule::applyFragmentExtras(tmp, ins, m_docClipboardExtras);
+    }
+    ClipboardMimeBuilder::ClipboardMimeOptions opts;
+    opts.docStyle = m_docState->drawingStyle();
+    opts.docShowExplicitH = m_docState->showExplicitH();
+    opts.formats = AppPreferencesService::clipboardFormatsSnapshot();
+    opts.pngDpi = AppPreferencesService::exportPngDpiSnapshot();
+    opts.pngBackground = AppPreferencesService::exportPngBackgroundSnapshot();
+    opts.cropMarginPt = AppPreferencesService::exportCropMarginPtSnapshot();
     auto mime = ClipboardMimeBuilder::buildFragmentMimeData(
-        tmp,
-        m_docClipboardMol,
-        m_docClipboardExtras,
-        m_docState->drawingStyle(),
-        m_docState->showExplicitH(),
-        AppPreferencesService::clipboardFormatsSnapshot(),
-        AppPreferencesService::exportPngDpiSnapshot(),
-        AppPreferencesService::exportPngBackgroundSnapshot(),
-        AppPreferencesService::exportCropMarginPtSnapshot());
+        tmp, m_docClipboardMol, m_docClipboardExtras, opts);
     QGuiApplication::clipboard()->setMimeData(mime.release());
 }
 void V8Process::copySelection() {
