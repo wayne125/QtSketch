@@ -325,10 +325,11 @@ bool SettingsService::importStyleFromFile(const QUrl& fileUrl, bool saveAsCustom
         return false;
     }
 
-    // The file's bondLength is in its own modelToMmScale (default scale when absent);
-    // re-express it under the document's scale so the physical bond length survives.
-    const DrawingStyle ds = DrawingStyle::fromJson(root[QLatin1String("drawingStyle")].toObject(), DrawingStyle::defaults())
-        .rebasedToScale(m_originalDrawingStyle.modelToMmScale);
+    DrawingStyle ds = DrawingStyle::fromJson(root[QLatin1String("drawingStyle")].toObject(), DrawingStyle::defaults());
+    if (!ds.adaptToModelToMmScale(m_originalDrawingStyle.modelToMmScale)) {
+        emit presetError(QStringLiteral("Invalid document scale while importing style file"));
+        return false;
+    }
     const PageSettings ps = root.contains(QLatin1String("pageSettings")) && root[QLatin1String("pageSettings")].isObject()
         ? PageSettings::fromJson(root[QLatin1String("pageSettings")].toObject(), PageSettings::defaults())
         : m_draftPageSettings;
@@ -367,7 +368,10 @@ bool SettingsService::importChemDrawStyleFromFile(const QUrl& fileUrl, bool save
     }
 
     DrawingStyle ds = imported.drawingStyle;
-    ds.adaptToModelToMmScale(m_originalDrawingStyle.modelToMmScale);
+    if (!ds.adaptToModelToMmScale(m_originalDrawingStyle.modelToMmScale)) {
+        emit presetError(QStringLiteral("Invalid document scale while importing ChemDraw style"));
+        return false;
+    }
     m_draftDrawingStyle = ds;
     emit draftChanged();
 

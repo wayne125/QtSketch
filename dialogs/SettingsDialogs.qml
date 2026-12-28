@@ -1163,6 +1163,8 @@ Item {
     Connections {
         target: SettingsService
         function onDraftChanged() {
+            const u = SettingsService.draftStyleMap ? SettingsService.draftStyleMap.preferredLengthUnit : ""
+            if (u) settingsDialog.activeUnit = u
             if (!settingsDialog._flushingFields) {
                 settingsDialog._resetEditedFlags()
             }

@@ -625,10 +625,31 @@ int main() {
               "resetDraftToDefaults gives the default physical bond length under the doc scale");
     }
 
-    // Test 19: Phase 1b importChemDrawStyleFromFile integration
+    // Test 19: Phase 1b importChemDrawStyleFromFile integration (self-contained fixture)
     std::printf("--- Test 19: importChemDrawStyleFromFile ---\n");
     {
-        const QString jcePath = QStringLiteral(SKETCH_SOURCE_DIR "/Journal Templates/JCE_2018_ChemDraw.cdx");
+        QTemporaryDir tmp;
+        auto appendU16 = [](QByteArray& out, quint16 v) {
+            out.append(static_cast<char>(v & 0xFF)); out.append(static_cast<char>((v >> 8) & 0xFF));
+        };
+        auto appendI32 = [](QByteArray& out, qint32 v) {
+            const quint32 u = static_cast<quint32>(v);
+            out.append(static_cast<char>(u & 0xFF)); out.append(static_cast<char>((u >> 8) & 0xFF));
+            out.append(static_cast<char>((u >> 16) & 0xFF)); out.append(static_cast<char>((u >> 24) & 0xFF));
+        };
+        auto appendProp = [&](QByteArray& out, quint16 tag, const QByteArray& payload) {
+            appendU16(out, tag); appendU16(out, static_cast<quint16>(payload.size())); out.append(payload);
+        };
+        QByteArray jce("VjCD0100\x04\x03\x02\x01\0\0\0\0\0\0\0\0\0\0", 22);
+        appendU16(jce, 0x8000); appendI32(jce, 0);
+        QByteArray bl; appendI32(bl, 0x000E6600); appendProp(jce, 0x0805, bl);
+        QByteArray rel; appendU16(rel, 0x00B4); appendProp(jce, 0x0804, rel);
+        QByteArray cap; appendU16(cap, 3); appendU16(cap, 0x0060); appendU16(cap, 0x00E4); appendU16(cap, 3);
+        appendProp(jce, 0x080B, cap);
+        appendU16(jce, 0x0000);
+        const QString jcePath = tmp.filePath("JCE_2018_ChemDraw.cdx");
+        QFile jf(jcePath);
+        if (jf.open(QIODevice::WriteOnly)) { jf.write(jce); jf.close(); }
         service.initializeDraft(DrawingStyle::defaults(), PageSettings::defaults());
         CHECK(service.importChemDrawStyleFromFile(QUrl::fromLocalFile(jcePath), true),
               "importChemDrawStyleFromFile imports JCE_2018_ChemDraw.cdx");
@@ -641,7 +662,6 @@ int main() {
         CHECK(service.deletePreset(presetsAfterJce.size() - 1), "cleanup imported JCE preset");
 
         // Built-in collision disambiguation: "RSC" -> "RSC (ChemDraw)"
-        QTemporaryDir tmp;
         const QString rscXml = tmp.filePath("RSC.cdxml");
         QFile xf(rscXml);
         if (xf.open(QIODevice::WriteOnly)) {

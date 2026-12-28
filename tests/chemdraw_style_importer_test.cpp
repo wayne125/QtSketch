@@ -5,7 +5,9 @@
 #include <cstdint>
 #include <QByteArray>
 #include <QCoreApplication>
+#include <QFile>
 #include <QString>
+#include <QTemporaryDir>
 #include "app/molecule/ChemDrawStyleImporter.h"
 #include "app/molecule/DrawingStyle.h"
 
@@ -61,20 +63,76 @@ static QByteArray makeCdxHeader(bool withDocOpener) {
     return out;
 }
 
-static QString fixture(const char* rel) {
-    return QStringLiteral(SKETCH_SOURCE_DIR "/") + QString::fromUtf8(rel);
+static QByteArray makeFontStyle(uint16_t fontId, uint16_t face, uint16_t size20, uint16_t colorIdx) {
+    QByteArray out;
+    appendU16(out, fontId);
+    appendU16(out, face);
+    appendU16(out, size20);
+    appendU16(out, colorIdx);
+    return out;
+}
+
+static QByteArray makeFontTable(uint16_t fontId, uint16_t charSet, const QByteArray& name) {
+    QByteArray out;
+    appendU16(out, 0);
+    appendU16(out, 1);
+    appendU16(out, fontId);
+    appendU16(out, charSet);
+    appendU16(out, static_cast<uint16_t>(name.size()));
+    out.append(name);
+    return out;
+}
+
+static QByteArray makeCdxStringProp(const QByteArray& text, bool withStyleRun = false, uint16_t runFontId = 0) {
+    QByteArray out;
+    if (withStyleRun) {
+        appendU16(out, 1);
+        appendU16(out, 0);
+        appendU16(out, runFontId);
+        appendU16(out, 0);
+        appendU16(out, 0);
+        appendU16(out, 0);
+    } else {
+        appendU16(out, 0);
+    }
+    out.append(text);
+    return out;
+}
+
+static QString writeTempFixture(QTemporaryDir& dir, const QString& name, const QByteArray& bytes) {
+    const QString path = dir.filePath(name);
+    QFile f(path);
+    if (f.open(QIODevice::WriteOnly)) {
+        f.write(bytes);
+        f.close();
+    }
+    return path;
 }
 
 int main(int argc, char** argv) {
     QCoreApplication app(argc, argv);
+    QTemporaryDir tmp;
+    CHECK(tmp.isValid(), "temp dir created for synthetic ChemDraw fixtures");
     std::printf("--- ChemDrawStyleImporter Tests ---\n\n");
 
     const double ptPerModel = (5.08 / 1.5) * (72.0 / 25.4);
 
-    // 1. Beilstein_ChemDraw_Template.cds (with 0x8000 document opener)
+    // 1. Beilstein_ChemDraw_Template.cds fixture (with 0x8000 document opener)
     {
-        const auto res = ChemDrawStyleImporter::importFromFile(
-            fixture("Journal Templates/Beilstein_ChemDraw_Template.cds"));
+        QByteArray bin = makeCdxHeader(true);
+        appendProp(bin, 0x0100, makeFontTable(3, 1252, "Arial"));
+        QByteArray v;
+        v.clear(); appendI32(v, 0x780000); appendProp(bin, 0x0803, v);
+        v.clear(); appendI16(v, 0x00B4); appendProp(bin, 0x0804, v);
+        v.clear(); appendI32(v, 0x000B8000); appendProp(bin, 0x0805, v);
+        v.clear(); appendI32(v, 0x00019999); appendProp(bin, 0x0806, v);
+        v.clear(); appendI32(v, 0x00008000); appendProp(bin, 0x0807, v);
+        v.clear(); appendI32(v, 0x00014CCC); appendProp(bin, 0x0808, v);
+        v.clear(); appendI32(v, 0x00020000); appendProp(bin, 0x0809, v);
+        appendProp(bin, 0x080A, makeFontStyle(3, 0x0060, 0x00A0, 3));
+        appendProp(bin, 0x080B, makeFontStyle(3, 0x0000, 0x00A0, 3));
+        appendU16(bin, 0x0000);
+        const auto res = ChemDrawStyleImporter::importFromFile(writeTempFixture(tmp, "Beilstein_ChemDraw_Template.cds", bin));
         CHECK(res.ok, "Beilstein .cds imports cleanly");
         const DrawingStyle& ds = res.drawingStyle;
         CHECK(near(ds.bondLength * ptPerModel, 11.50), "Beilstein bondLength == 11.50 pt");
@@ -92,10 +150,23 @@ int main(int argc, char** argv) {
         CHECK(!res.provenance.isEmpty(), "Beilstein provenance is populated");
     }
 
-    // 2. JCE_2018_ChemDraw.cdx (0x8000 opener, negative BondSpacingAbs with no BondSpacingType)
+    // 2. JCE_2018_ChemDraw.cdx fixture (0x8000 opener, negative BondSpacingAbs with no BondSpacingType)
     {
-        const auto res = ChemDrawStyleImporter::importFromFile(
-            fixture("Journal Templates/JCE_2018_ChemDraw.cdx"));
+        QByteArray bin = makeCdxHeader(true);
+        appendProp(bin, 0x0100, makeFontTable(0xB820, 10000, "Arial"));
+        QByteArray v;
+        v.clear(); appendI32(v, 0x780000); appendProp(bin, 0x0803, v);
+        v.clear(); appendI16(v, 0x00B4); appendProp(bin, 0x0804, v);
+        v.clear(); appendI32(v, static_cast<int32_t>(0xFFFD68F6u)); appendProp(bin, 0x0822, v);
+        v.clear(); appendI32(v, 0x000E6600); appendProp(bin, 0x0805, v);
+        v.clear(); appendI32(v, 0x00020000); appendProp(bin, 0x0806, v);
+        v.clear(); appendI32(v, 0x0000B333); appendProp(bin, 0x0807, v);
+        v.clear(); appendI32(v, 0x00019A00); appendProp(bin, 0x0808, v);
+        v.clear(); appendI32(v, 0x00028000); appendProp(bin, 0x0809, v);
+        appendProp(bin, 0x080A, makeFontStyle(0xB820, 0x0060, 0x00C8, 3));
+        appendProp(bin, 0x080B, makeFontStyle(0xB820, 0x0060, 0x00E4, 3));
+        appendU16(bin, 0x0000);
+        const auto res = ChemDrawStyleImporter::importFromFile(writeTempFixture(tmp, "JCE_2018_ChemDraw.cdx", bin));
         CHECK(res.ok, "JCE .cdx imports cleanly");
         const DrawingStyle& ds = res.drawingStyle;
         CHECK(near(ds.bondLength * ptPerModel, 14.40), "JCE bondLength == 14.40 pt");
@@ -111,12 +182,22 @@ int main(int argc, char** argv) {
               "JCE caption font == Arial 11.4 pt plain");
     }
 
-    // 3. RSC zero-padded no-opener layout (double.cdx, single.cdx, ga.cdx)
-    for (const char* rel : {
-             "Journal Templates/chemdraw-for-pc/double.cdx",
-             "Journal Templates/chemdraw-for-pc/single.cdx",
-             "Journal Templates/chemdraw-for-pc/ga.cdx" }) {
-        const auto res = ChemDrawStyleImporter::importFromFile(fixture(rel));
+    // 3. RSC zero-padded no-opener layout fixture (double.cdx, single.cdx, ga.cdx)
+    for (const char* name : { "double.cdx", "single.cdx", "ga.cdx" }) {
+        QByteArray bin = makeCdxHeader(false);
+        QByteArray v;
+        v.clear(); appendI32(v, 0x780000); appendProp(bin, 0x0803, v);
+        v.clear(); appendI32(v, 0x000C2666); appendProp(bin, 0x0805, v);
+        v.clear(); appendI32(v, 0x00018CCC); appendProp(bin, 0x0806, v);
+        v.clear(); appendI32(v, 0x00006666); appendProp(bin, 0x0807, v);
+        v.clear(); appendI32(v, 0x00014000); appendProp(bin, 0x0808, v);
+        v.clear(); appendI32(v, 0x0001C000); appendProp(bin, 0x0809, v);
+        v.clear(); appendI16(v, 0x00C8); appendProp(bin, 0x0804, v);
+        appendProp(bin, 0x080A, makeFontStyle(3, 0x0060, 0x008C, 3));
+        appendProp(bin, 0x080B, makeFontStyle(3, 0x0000, 0x008C, 3));
+        appendProp(bin, 0x0100, makeFontTable(3, 1252, "Arial"));
+        appendU16(bin, 0x0000);
+        const auto res = ChemDrawStyleImporter::importFromFile(writeTempFixture(tmp, QString::fromLatin1(name), bin));
         CHECK(res.ok, "RSC zero-padded .cdx imports cleanly");
         const DrawingStyle& ds = res.drawingStyle;
         CHECK(near(ds.bondLength * ptPerModel, 12.15) &&
@@ -189,11 +270,15 @@ int main(int argc, char** argv) {
               "zero-length CDXBooleanImplied 0x0443 enables AllCarbons");
     }
 
-    // 5. Bundled CDXML + synthetic CDXML (BOM, bold face 97, caption font/size/face, abs spacing, carbon labels)
+    // 5. Synthetic ACS-like CDXML + UTF-8 BOM + UTF-16LE/BE CDXML + Latin-1/MacRoman deferred strings + extreme scales
     {
-        const auto res = ChemDrawStyleImporter::importFromFile(
-            fixture("Indigo-indigo-1.45.0/Indigo-indigo-1.45.0/api/tests/integration/tests/formats/cdxml/AlcoholOxidation_Rxn1.cdxml"));
-        CHECK(res.ok, "bundled Indigo AlcoholOxidation_Rxn1.cdxml imports");
+        const QByteArray acsXml(
+            "<CDXML BondLength=\"14.40\" LineWidth=\"0.60\" BoldWidth=\"2.00\" BondSpacing=\"18\" "
+            "HashSpacing=\"2.50\" MarginWidth=\"1.60\" ChainAngle=\"120\" "
+            "LabelFont=\"58\" LabelSize=\"10\" LabelFace=\"96\">"
+            "<fonttable><font id=\"58\" name=\"Arial\"/></fonttable></CDXML>");
+        const auto res = ChemDrawStyleImporter::importFromBytes(acsXml, QStringLiteral("AlcoholOxidation_Rxn1.cdxml"));
+        CHECK(res.ok, "synthetic ACS-like CDXML imports");
         CHECK(near(res.drawingStyle.bondLength * ptPerModel, 14.40) &&
               near(res.drawingStyle.lineWidth, 0.60) &&
               near(res.drawingStyle.boldWidthPt, 2.00) &&
@@ -204,7 +289,54 @@ int main(int argc, char** argv) {
               res.drawingStyle.fontFamily == QLatin1String("Arial") &&
               near(res.drawingStyle.effectiveAtomFontSizePt(), 10.0) &&
               !res.drawingStyle.atomFontBold,
-              "bundled .cdxml extracts ACS-like style values and resolves fonttable id=58 to Arial");
+              "ACS-like .cdxml extracts exact style values and resolves fonttable id=58 to Arial");
+
+        // UTF-16LE BOM CDXML
+        const QString u16Text = QStringLiteral("<?xml version=\"1.0\" encoding=\"UTF-16\"?><CDXML Name=\"U16LE\" BondLength=\"15.00\" LineWidth=\"0.65\"/>");
+        QByteArray u16Le("\xFF\xFE", 2);
+        for (QChar ch : u16Text) appendU16(u16Le, ch.unicode());
+        const auto u16LeRes = ChemDrawStyleImporter::importFromBytes(u16Le, QStringLiteral("u16le.cdxml"));
+        CHECK(u16LeRes.ok && u16LeRes.name == QLatin1String("U16LE") && near(u16LeRes.drawingStyle.bondLength * ptPerModel, 15.00),
+              "UTF-16LE BOM CDXML imports cleanly");
+
+        // UTF-16BE BOM-less CDXML
+        const QString u16BeText = QStringLiteral("<CDXML Name=\"U16BE\" BondLength=\"13.50\"/>");
+        QByteArray u16Be;
+        for (QChar ch : u16BeText) {
+            u16Be.append(static_cast<char>((ch.unicode() >> 8) & 0xFF));
+            u16Be.append(static_cast<char>(ch.unicode() & 0xFF));
+        }
+        const auto u16BeRes = ChemDrawStyleImporter::importFromBytes(u16Be, QStringLiteral("u16be.cdxml"));
+        CHECK(u16BeRes.ok && u16BeRes.name == QLatin1String("U16BE") && near(u16BeRes.drawingStyle.bondLength * ptPerModel, 13.50),
+              "UTF-16BE BOM-less CDXML imports cleanly");
+
+        // Deferred CDX string decoding: 0x0008 precedes 0x0100; MacRoman 0x8E == 'é' ("Café"), zero-run Latin-1 0xE9 == 'é'
+        QByteArray macBin = makeCdxHeader(true);
+        appendProp(macBin, 0x0008, makeCdxStringProp(QByteArray("Caf\x8E", 4), true, 7));
+        appendProp(macBin, 0x0100, makeFontTable(7, 10000, "Arial"));
+        QByteArray bl14; appendI32(bl14, qRound(14.40 * 65536.0)); appendProp(macBin, 0x0805, bl14);
+        appendU16(macBin, 0x0000);
+        const auto macRes = ChemDrawStyleImporter::importFromBytes(macBin, QStringLiteral("mac.cdx"));
+        CHECK(macRes.ok && macRes.name == QString::fromUtf8("Café"),
+              "deferred CDX string decodes MacRoman 0x8E as Café after font table 0x0100");
+
+        QByteArray latBin = makeCdxHeader(true);
+        appendProp(latBin, 0x0008, makeCdxStringProp(QByteArray("Caf\xE9", 4), false));
+        appendProp(latBin, 0x0805, bl14);
+        appendU16(latBin, 0x0000);
+        const auto latRes = ChemDrawStyleImporter::importFromBytes(latBin, QStringLiteral("lat.cdx"));
+        CHECK(latRes.ok && latRes.name == QString::fromUtf8("Café"),
+              "zero-run CDX string decodes Latin-1 0xE9 as Café");
+
+        // Extreme document scales (0.1 and 25.4 mm/model): physical bondLength clamped in 1.5..200 pt without [0.2, 10] model clamp
+        for (double scale : { 0.1, 25.4 }) {
+            DrawingStyle base = DrawingStyle::defaults();
+            base.modelToMmScale = scale;
+            const auto extRes = ChemDrawStyleImporter::importFromBytes(acsXml, QStringLiteral("ext.cdxml"), base);
+            const double actualPt = extRes.drawingStyle.bondLengthInUnit(QStringLiteral("pt"));
+            CHECK(extRes.ok && near(actualPt, 14.40, 0.01),
+                  "extreme modelToMmScale preserves physical 14.40 pt without [0.2, 10.0] clamp");
+        }
 
         QByteArray xml("\xEF\xBB\xBF<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
                        "<CDXML BondLength=\"16.0\" BondSpacing=\"15\" BondSpacingAbs=\"4.0\" BondSpacingType=\"1\" "

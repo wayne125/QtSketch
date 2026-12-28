@@ -21,33 +21,50 @@ constexpr double kCdxFixedScale = 65536.0;
 constexpr double kCdxBondSpacingMult = 10.0;
 constexpr double kCdxFontSizeTwentieths = 20.0;
 
-constexpr uint16_t kTagName = 0x0008;
-constexpr uint16_t kTagFontTable = 0x0100;
-constexpr uint16_t kTagShowTerminalCarbonLabels = 0x0442;
-constexpr uint16_t kTagShowNonTerminalCarbonLabels = 0x0443;
-constexpr uint16_t kTagChainAngle = 0x0803;
-constexpr uint16_t kTagBondSpacing = 0x0804;
-constexpr uint16_t kTagBondLength = 0x0805;
-constexpr uint16_t kTagBoldWidth = 0x0806;
-constexpr uint16_t kTagLineWidth = 0x0807;
-constexpr uint16_t kTagMarginWidth = 0x0808;
-constexpr uint16_t kTagHashSpacing = 0x0809;
-constexpr uint16_t kTagLabelStyle = 0x080A;
-constexpr uint16_t kTagCaptionStyle = 0x080B;
-constexpr uint16_t kTagLabelStyleFont = 0x081A;
-constexpr uint16_t kTagCaptionStyleFont = 0x081B;
-constexpr uint16_t kTagLabelStyleSize = 0x081C;
-constexpr uint16_t kTagCaptionStyleSize = 0x081D;
-constexpr uint16_t kTagLabelStyleFace = 0x081E;
-constexpr uint16_t kTagCaptionStyleFace = 0x081F;
-constexpr uint16_t kTagBondSpacingAbs = 0x0822;
-constexpr uint16_t kTagBondSpacingType = 0x082F;
-constexpr uint16_t kTagLabelStyleFontName = 0x0830;
-constexpr uint16_t kTagCaptionStyleFontName = 0x0831;
+constexpr uint16_t kTagName = 0x0008, kTagFontTable = 0x0100;
+constexpr uint16_t kTagShowTerminalCarbonLabels = 0x0442, kTagShowNonTerminalCarbonLabels = 0x0443;
+constexpr uint16_t kTagChainAngle = 0x0803, kTagBondSpacing = 0x0804, kTagBondLength = 0x0805;
+constexpr uint16_t kTagBoldWidth = 0x0806, kTagLineWidth = 0x0807, kTagMarginWidth = 0x0808, kTagHashSpacing = 0x0809;
+constexpr uint16_t kTagLabelStyle = 0x080A, kTagCaptionStyle = 0x080B;
+constexpr uint16_t kTagLabelStyleFont = 0x081A, kTagCaptionStyleFont = 0x081B;
+constexpr uint16_t kTagLabelStyleSize = 0x081C, kTagCaptionStyleSize = 0x081D;
+constexpr uint16_t kTagLabelStyleFace = 0x081E, kTagCaptionStyleFace = 0x081F;
+constexpr uint16_t kTagBondSpacingAbs = 0x0822, kTagBondSpacingType = 0x082F;
+constexpr uint16_t kTagLabelStyleFontName = 0x0830, kTagCaptionStyleFontName = 0x0831;
+
+constexpr char16_t kMacRomanHi[128] = {
+    0x00C4,0x00C5,0x00C7,0x00C9,0x00D1,0x00D6,0x00DC,0x00E1,0x00E0,0x00E2,0x00E4,0x00E3,0x00E5,0x00E7,0x00E9,0x00E8,0x00EA,0x00EB,0x00ED,0x00EC,0x00EE,0x00EF,0x00F1,0x00F3,0x00F2,0x00F4,0x00F6,0x00F5,0x00FA,0x00F9,0x00FB,0x00FC,
+    0x2020,0x00B0,0x00A2,0x00A3,0x00A7,0x2022,0x00B6,0x00DF,0x00AE,0x00A9,0x2122,0x00B4,0x00A8,0x2260,0x00C6,0x00D8,0x221E,0x00B1,0x2264,0x2265,0x00A5,0x00B5,0x2202,0x2211,0x220F,0x03C0,0x222B,0x00AA,0x00BA,0x03A9,0x00E6,0x00F8,
+    0x00BF,0x00A1,0x00AC,0x221A,0x0192,0x2248,0x2206,0x00AB,0x00BB,0x2026,0x00A0,0x00C0,0x00C3,0x00D5,0x0152,0x0153,0x2013,0x2014,0x201C,0x201D,0x2018,0x2019,0x00F7,0x25CA,0x00FF,0x0178,0x2044,0x20AC,0x2039,0x203A,0xFB01,0xFB02,
+    0x2021,0x00B7,0x201A,0x201E,0x2030,0x00C2,0x00CA,0x00C1,0x00CB,0x00C8,0x00CD,0x00CE,0x00CF,0x00CC,0x00D3,0x00D4,0xF8FF,0x00D2,0x00DA,0x00DB,0x00D9,0x0131,0x02C6,0x02DC,0x00AF,0x02D8,0x02D9,0x02DA,0x00B8,0x02DD,0x02DB,0x02C7
+};
+
+QString decodeBytesWithCharset(const char* p, int n, uint16_t charSet) {
+    if (n <= 0) return {};
+    if (charSet == 65001) return QString::fromUtf8(p, n);
+    if (charSet == 1200) {
+        QString out;
+        out.reserve(n / 2);
+        for (int i = 0; i + 1 < n; i += 2) out.append(QChar(qFromLittleEndian<quint16>(p + i)));
+        return out;
+    }
+    if (charSet == 10000) {
+        QString out;
+        out.reserve(n);
+        for (int i = 0; i < n; ++i) {
+            const unsigned char b = static_cast<unsigned char>(p[i]);
+            out.append(b < 0x80 ? QChar(b) : QChar(kMacRomanHi[b - 0x80]));
+        }
+        return out;
+    }
+    return QString::fromLatin1(p, n);
+}
 
 struct ParsedStyleFields {
     QString docName;
     QHash<uint16_t, QString> fontTable;
+    QHash<uint16_t, uint16_t> fontCharsets;
+    QByteArray rawDocName, rawLabelFontName, rawCaptionFontName;
     std::optional<double> bondLengthPt, lineWidthPt, boldWidthPt, bondSpacingPct,
         bondSpacingAbsPt, hashSpacingPt, marginWidthPt, chainAngleDeg,
         labelStyleSizePt, overrideLabelSizePt, captionStyleSizePt, overrideCaptionSizePt;
@@ -77,28 +94,57 @@ QString stripChemDrawExtension(QString name) {
     return name.trimmed();
 }
 
-bool decodeCdxString(const char* data, uint32_t len, QString& out) {
-    if (len < 2) return false;
+bool decodeCdxString(const QByteArray& raw, const QHash<uint16_t, uint16_t>& charsets, QString& out) {
+    if (raw.size() < 2) return false;
+    const char* data = raw.constData();
+    const uint32_t len = static_cast<uint32_t>(raw.size());
     const uint16_t styleRuns = readU16LE(data);
     const uint64_t textOffset = 2ULL + static_cast<uint64_t>(styleRuns) * 10ULL;
     if (textOffset > len) return false;
     const uint32_t textLen = len - static_cast<uint32_t>(textOffset);
-    out = QString::fromUtf8(data + textOffset, static_cast<int>(textLen)).trimmed();
+    const char* txt = data + textOffset;
+    if (styleRuns == 0) {
+        out = QString::fromLatin1(txt, static_cast<int>(textLen)).trimmed();
+        return true;
+    }
+    struct Run { uint16_t start; uint16_t fontId; };
+    std::vector<Run> runs;
+    runs.reserve(styleRuns);
+    for (uint16_t i = 0; i < styleRuns; ++i) {
+        const char* rp = data + 2 + i * 10;
+        runs.push_back({ readU16LE(rp), readU16LE(rp + 2) });
+    }
+    std::sort(runs.begin(), runs.end(), [](const Run& a, const Run& b) { return a.start < b.start; });
+    QString assembled;
+    uint32_t cursor = 0;
+    for (size_t i = 0; i < runs.size(); ++i) {
+        const uint32_t start = std::min<uint32_t>(runs[i].start, textLen);
+        if (start > cursor) assembled += QString::fromLatin1(txt + cursor, static_cast<int>(start - cursor));
+        const uint32_t end = (i + 1 < runs.size()) ? std::min<uint32_t>(runs[i + 1].start, textLen) : textLen;
+        if (end > start) {
+            assembled += decodeBytesWithCharset(txt + start, static_cast<int>(end - start), charsets.value(runs[i].fontId, 1252));
+        }
+        cursor = std::max(cursor, end);
+    }
+    if (cursor < textLen) assembled += QString::fromLatin1(txt + cursor, static_cast<int>(textLen - cursor));
+    out = assembled.trimmed();
     return true;
 }
 
-bool decodeFontTable(const char* data, uint32_t len, QHash<uint16_t, QString>& table) {
+bool decodeFontTable(const char* data, uint32_t len, QHash<uint16_t, QString>& table, QHash<uint16_t, uint16_t>& charsets) {
     if (len < 4) return false;
     const uint16_t count = readU16LE(data + 2);
     uint32_t pos = 4;
     for (uint16_t i = 0; i < count; ++i) {
         if (pos > len || len - pos < 6) return false;
         const uint16_t fontId = readU16LE(data + pos);
+        const uint16_t charSet = readU16LE(data + pos + 2);
         const uint16_t nameLen = readU16LE(data + pos + 4);
         pos += 6;
         if (nameLen > len - pos) return false;
-        const QString family = QString::fromUtf8(data + pos, static_cast<int>(nameLen)).trimmed();
+        const QString family = decodeBytesWithCharset(data + pos, static_cast<int>(nameLen), charSet).trimmed();
         pos += nameLen;
+        charsets.insert(fontId, charSet);
         if (!family.isEmpty()) table.insert(fontId, family);
     }
     return true;
@@ -125,87 +171,46 @@ bool decodeBinaryProperty(uint16_t tag, const char* data, uint32_t len,
     auto readU16 = [&](std::optional<uint16_t>& dst) {
         if (len >= 2) { dst = readU16LE(data); ++f.fieldCount; }
     };
-    auto readFontName = [&](std::optional<QString>& dst) {
-        QString n;
-        if (decodeCdxString(data, len, n) && !n.isEmpty()) { dst = n; ++f.fieldCount; }
-    };
     switch (tag) {
-    case kTagName: {
-        QString n;
-        if (decodeCdxString(data, len, n) && !n.isEmpty()) f.docName = n;
-        return true;
-    }
+    case kTagName: f.rawDocName = QByteArray(data, static_cast<int>(len)); return true;
     case kTagFontTable:
-        if (!decodeFontTable(data, len, f.fontTable)) {
-            err = QStringLiteral("Invalid or truncated ChemDraw font table");
-            return false;
-        }
+        if (!decodeFontTable(data, len, f.fontTable, f.fontCharsets)) { err = QStringLiteral("Invalid or truncated ChemDraw font table"); return false; }
         return true;
     case kTagChainAngle: readFixed(f.chainAngleDeg); return true;
     case kTagBondSpacing:
         if (len >= 2) { f.bondSpacingPct = readI16LE(data) / kCdxBondSpacingMult; ++f.fieldCount; }
         return true;
     case kTagBondSpacingAbs: readFixed(f.bondSpacingAbsPt); return true;
-    case kTagBondSpacingType:
-        if (len >= 1) f.bondSpacingType = static_cast<int>(static_cast<int8_t>(data[0]));
-        return true;
+    case kTagBondSpacingType: if (len >= 1) f.bondSpacingType = static_cast<int>(static_cast<int8_t>(data[0])); return true;
     case kTagBondLength: readFixed(f.bondLengthPt); return true;
     case kTagBoldWidth: readFixed(f.boldWidthPt); return true;
     case kTagLineWidth: readFixed(f.lineWidthPt); return true;
     case kTagMarginWidth: readFixed(f.marginWidthPt); return true;
     case kTagHashSpacing: readFixed(f.hashSpacingPt); return true;
-    case kTagLabelStyle:
-        decodeFontStyle(data, len, f.labelStyleFontId, f.labelStyleFace, f.labelStyleSizePt, f.fieldCount);
-        return true;
-    case kTagCaptionStyle:
-        decodeFontStyle(data, len, f.captionStyleFontId, f.captionStyleFace, f.captionStyleSizePt, f.fieldCount);
-        return true;
+    case kTagLabelStyle: decodeFontStyle(data, len, f.labelStyleFontId, f.labelStyleFace, f.labelStyleSizePt, f.fieldCount); return true;
+    case kTagCaptionStyle: decodeFontStyle(data, len, f.captionStyleFontId, f.captionStyleFace, f.captionStyleSizePt, f.fieldCount); return true;
     case kTagLabelStyleFont: readU16(f.overrideLabelFontId); return true;
     case kTagCaptionStyleFont: readU16(f.overrideCaptionFontId); return true;
-    case kTagLabelStyleSize:
-        if (len >= 2) { const double pt = readI16LE(data) / 10.0; if (pt > 0.0) { f.overrideLabelSizePt = pt; ++f.fieldCount; } }
-        return true;
-    case kTagCaptionStyleSize:
-        if (len >= 2) { const double pt = readI16LE(data) / 10.0; if (pt > 0.0) { f.overrideCaptionSizePt = pt; ++f.fieldCount; } }
-        return true;
+    case kTagLabelStyleSize: if (len >= 2) { const double pt = readI16LE(data) / 10.0; if (pt > 0.0) { f.overrideLabelSizePt = pt; ++f.fieldCount; } } return true;
+    case kTagCaptionStyleSize: if (len >= 2) { const double pt = readI16LE(data) / 10.0; if (pt > 0.0) { f.overrideCaptionSizePt = pt; ++f.fieldCount; } } return true;
     case kTagLabelStyleFace: readU16(f.overrideLabelFace); return true;
     case kTagCaptionStyleFace: readU16(f.overrideCaptionFace); return true;
-    case kTagLabelStyleFontName: readFontName(f.overrideLabelFontName); return true;
-    case kTagCaptionStyleFontName: readFontName(f.overrideCaptionFontName); return true;
-    case kTagShowTerminalCarbonLabels:
-        f.showTerminalCarbonLabels = (len == 0) ? true : (data[0] != 0);
-        ++f.fieldCount;
-        return true;
-    case kTagShowNonTerminalCarbonLabels:
-        f.showNonTerminalCarbonLabels = (len == 0) ? true : (data[0] != 0);
-        ++f.fieldCount;
-        return true;
+    case kTagLabelStyleFontName: f.rawLabelFontName = QByteArray(data, static_cast<int>(len)); return true;
+    case kTagCaptionStyleFontName: f.rawCaptionFontName = QByteArray(data, static_cast<int>(len)); return true;
+    case kTagShowTerminalCarbonLabels: f.showTerminalCarbonLabels = (len == 0) ? true : (data[0] != 0); ++f.fieldCount; return true;
+    case kTagShowNonTerminalCarbonLabels: f.showNonTerminalCarbonLabels = (len == 0) ? true : (data[0] != 0); ++f.fieldCount; return true;
     default: return true;
     }
 }
 
 bool parseBinaryCdx(const QByteArray& bytes, ParsedStyleFields& fields, QString& err) {
-    if (bytes.size() < kCdxHeaderLength) {
-        err = QStringLiteral("ChemDraw binary file is too short (expected at least 22-byte header)");
-        return false;
-    }
+    if (bytes.size() < kCdxHeaderLength) { err = QStringLiteral("ChemDraw binary file is too short (expected at least 22-byte header)"); return false; }
     const char* raw = bytes.constData();
-    if (std::memcmp(raw, "VjCD0100", 8) != 0) {
-        err = QStringLiteral("Invalid ChemDraw binary header signature (expected VjCD0100)");
-        return false;
-    }
+    if (std::memcmp(raw, "VjCD0100", 8) != 0) { err = QStringLiteral("Invalid ChemDraw binary header signature (expected VjCD0100)"); return false; }
     const unsigned char* u = reinterpret_cast<const unsigned char*>(raw);
-    if (u[8] != 0x04 || u[9] != 0x03 || u[10] != 0x02 || u[11] != 0x01) {
-        err = QStringLiteral("Invalid ChemDraw binary byte-order magic");
-        return false;
-    }
-
+    if (u[8] != 0x04 || u[9] != 0x03 || u[10] != 0x02 || u[11] != 0x01) { err = QStringLiteral("Invalid ChemDraw binary byte-order magic"); return false; }
     const qsizetype size = bytes.size();
-    qsizetype pos = kCdxHeaderLength;
-    if (size >= 28 && u[22] == 0 && u[23] == 0 && u[24] == 0 &&
-        u[25] == 0 && u[26] == 0 && u[27] == 0) {
-        pos = 28;
-    }
+    qsizetype pos = (size >= 28 && u[22] == 0 && u[23] == 0 && u[24] == 0 && u[25] == 0 && u[26] == 0 && u[27] == 0) ? 28 : kCdxHeaderLength;
 
     std::vector<uint16_t> objectStack;
     while (pos < size) {
@@ -242,19 +247,25 @@ bool parseBinaryCdx(const QByteArray& bytes, ParsedStyleFields& fields, QString&
         if (inDocumentScope && !decodeBinaryProperty(tag, raw + pos, len, fields, err)) return false;
         pos += static_cast<qsizetype>(len);
     }
+    QString decoded;
+    if (!fields.rawDocName.isEmpty() && decodeCdxString(fields.rawDocName, fields.fontCharsets, decoded) && !decoded.isEmpty()) {
+        fields.docName = decoded;
+    }
+    if (!fields.rawLabelFontName.isEmpty() && decodeCdxString(fields.rawLabelFontName, fields.fontCharsets, decoded) && !decoded.isEmpty()) {
+        fields.overrideLabelFontName = decoded;
+        ++fields.fieldCount;
+    }
+    if (!fields.rawCaptionFontName.isEmpty() && decodeCdxString(fields.rawCaptionFontName, fields.fontCharsets, decoded) && !decoded.isEmpty()) {
+        fields.overrideCaptionFontName = decoded;
+        ++fields.fieldCount;
+    }
     return true;
 }
 
 bool parseBoolAttr(const QString& s, bool& out) {
     const QString k = s.trimmed().toLower();
-    if (k == QLatin1String("yes") || k == QLatin1String("true") || k == QLatin1String("1")) {
-        out = true;
-        return true;
-    }
-    if (k == QLatin1String("no") || k == QLatin1String("false") || k == QLatin1String("0")) {
-        out = false;
-        return true;
-    }
+    if (k == QLatin1String("yes") || k == QLatin1String("true") || k == QLatin1String("1")) { out = true; return true; }
+    if (k == QLatin1String("no") || k == QLatin1String("false") || k == QLatin1String("0")) { out = false; return true; }
     return false;
 }
 
@@ -340,14 +351,8 @@ bool parseCdxml(const QByteArray& bytes, ParsedStyleFields& fields, QString& err
         }
     }
 
-    if (xml.hasError()) {
-        err = QStringLiteral("Malformed CDXML: %1").arg(xml.errorString());
-        return false;
-    }
-    if (!seenRoot) {
-        err = QStringLiteral("CDXML document is missing <CDXML> root element");
-        return false;
-    }
+    if (xml.hasError()) { err = QStringLiteral("Malformed CDXML: %1").arg(xml.errorString()); return false; }
+    if (!seenRoot) { err = QStringLiteral("CDXML document is missing <CDXML> root element"); return false; }
     return true;
 }
 
@@ -382,8 +387,8 @@ ChemDrawStyleImporter::ImportResult finalizeResult(const ParsedStyleFields& f,
     };
     double effBondLengthPt = ds.modelToPt(ds.bondLength);
     if (f.bondLengthPt && std::isfinite(*f.bondLengthPt) && *f.bondLengthPt > 0.0) {
-        effBondLengthPt = *f.bondLengthPt;
-        ds.bondLength = std::clamp(ds.ptToModel(effBondLengthPt), 0.2, 10.0);
+        effBondLengthPt = std::clamp(*f.bondLengthPt, 1.5, 200.0);
+        ds.bondLength = ds.ptToModel(effBondLengthPt);
     }
     applyClamped(f.lineWidthPt, true, 0.1, 6.0, ds.lineWidth);
     applyClamped(f.boldWidthPt, true, 0.2, 12.0, ds.boldWidthPt);
@@ -472,10 +477,30 @@ ChemDrawStyleImporter::ImportResult ChemDrawStyleImporter::importFromBytes(const
     if (bytes.startsWith("VjCD")) {
         parsed = parseBinaryCdx(bytes, fields, err);
     } else {
-        QByteArray trimmed = bytes.startsWith("\xEF\xBB\xBF") ? bytes.mid(3) : bytes;
+        QByteArray xmlBytes;
+        const auto u = reinterpret_cast<const unsigned char*>(bytes.constData());
+        const bool isUtf16Le = (bytes.size() >= 2 && u[0] == 0xFF && u[1] == 0xFE) ||
+                               (bytes.size() >= 2 && u[0] == '<' && u[1] == 0x00);
+        const bool isUtf16Be = (bytes.size() >= 2 && u[0] == 0xFE && u[1] == 0xFF) ||
+                               (bytes.size() >= 2 && u[0] == 0x00 && u[1] == '<');
+        if (isUtf16Le || isUtf16Be) {
+            const qsizetype off = (u[0] == 0xFF || u[0] == 0xFE) ? 2 : 0;
+            QString decoded;
+            decoded.reserve((bytes.size() - off) / 2);
+            for (qsizetype i = off; i + 1 < bytes.size(); i += 2) {
+                const uint16_t ch = isUtf16Le ? qFromLittleEndian<quint16>(bytes.constData() + i)
+                                              : qFromBigEndian<quint16>(bytes.constData() + i);
+                decoded.append(QChar(ch));
+            }
+            decoded.replace(QStringLiteral("encoding=\"UTF-16\""), QStringLiteral("encoding=\"UTF-8\""), Qt::CaseInsensitive);
+            decoded.replace(QStringLiteral("encoding='UTF-16'"), QStringLiteral("encoding='UTF-8'"), Qt::CaseInsensitive);
+            xmlBytes = decoded.toUtf8();
+        } else {
+            xmlBytes = bytes.startsWith("\xEF\xBB\xBF") ? bytes.mid(3) : bytes;
+        }
         int start = 0;
-        while (start < trimmed.size() && (trimmed[start] == ' ' || trimmed[start] == '\t' || trimmed[start] == '\r' || trimmed[start] == '\n')) ++start;
-        if (start < trimmed.size() && trimmed[start] == '<') parsed = parseCdxml(trimmed.mid(start), fields, err);
+        while (start < xmlBytes.size() && (xmlBytes[start] == ' ' || xmlBytes[start] == '\t' || xmlBytes[start] == '\r' || xmlBytes[start] == '\n')) ++start;
+        if (start < xmlBytes.size() && xmlBytes[start] == '<') parsed = parseCdxml(xmlBytes.mid(start), fields, err);
         else err = QStringLiteral("Unrecognized ChemDraw format (expected VjCD0100 binary or <CDXML> XML)");
     }
     if (!parsed) { res.errorMessage = err; return res; }

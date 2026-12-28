@@ -254,9 +254,12 @@ int SettingsService::findPresetIndex(const QString& name) const {
 bool SettingsService::loadPreset(int index) {
     if (index < 0 || index >= m_presets.size()) return false;
     const StylePreset& preset = m_presets[index];
-    // Presets carry their own modelToMmScale; keep the physical bond length when the
-    // document's fixed scale differs.
-    m_draftDrawingStyle = preset.drawingStyle.rebasedToScale(m_originalDrawingStyle.modelToMmScale);
+    DrawingStyle adapted = preset.drawingStyle;
+    if (!adapted.adaptToModelToMmScale(m_originalDrawingStyle.modelToMmScale)) {
+        emit presetError(QStringLiteral("Invalid document scale while loading preset '%1'").arg(preset.name));
+        return false;
+    }
+    m_draftDrawingStyle = adapted;
     m_draftPageSettings = preset.pageSettings;
     emit draftChanged();
     return true;

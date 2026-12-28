@@ -108,7 +108,8 @@ double DrawingStyle::bondLengthInUnit(const QString& unit) const {
 void DrawingStyle::setBondLengthFromUnit(double value, const QString& unit) {
     if (!std::isfinite(value) || value <= 0.0) return;
     const double scale = validPositive(modelToMmScale, kDefaultScale);
-    const double nextModel = unitToMm(value, unit) / scale;
+    const double clampedMm = std::clamp(unitToMm(value, unit), 1.5 * kMmPerPt, 200.0 * kMmPerPt);
+    const double nextModel = clampedMm / scale;
     if (std::isfinite(nextModel) && nextModel > 0.0) {
         bondLength = std::clamp(nextModel, kMinBondLength, kMaxBondLength);
     }
@@ -333,8 +334,11 @@ DrawingStyle DrawingStyle::fromJson(const QJsonObject& obj, const DrawingStyle& 
     return ds;
 }
 
-void DrawingStyle::adaptToModelToMmScale(double targetScale) {
+bool DrawingStyle::adaptToModelToMmScale(double targetScale) {
+    if (!std::isfinite(targetScale) || targetScale <= 0.0) return false;
+    if (!std::isfinite(modelToMmScale) || modelToMmScale <= 0.0) return false;
     *this = rebasedToScale(targetScale);
+    return std::isfinite(bondLength) && bondLength > 0.0;
 }
 
 bool DrawingStyle::operator==(const DrawingStyle& other) const {
