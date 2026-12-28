@@ -6224,21 +6224,70 @@ static void test_preserveExtensionsRemapsDistinctStructures() {
     CHECK(doc.molecule().textAnnotationIds().size() == 2,
           "preserveExtensionsRemapsDistinctStructures: starts with 2 annotations");
 
-    // Reload with two structures where both old centres (0 and 4) are closer to new[0] (x=5) than new[1] (x=15).
+    // Reload with same atom order [C, N] but swapped coordinates (C at x=15, N at x=5).
+    // Verified atomRemap keeps methane linked to C and ammonia linked to N.
     EditableMolecule next;
-    next.addAtom(QStringLiteral("N"), 5.0, 0.0);
     next.addAtom(QStringLiteral("C"), 15.0, 0.0);
+    next.addAtom(QStringLiteral("N"), 5.0, 0.0);
     CHECK(doc.deserializeMol(next.toMolfile().value, false, true),
           "preserveExtensionsRemapsDistinctStructures: preserveExtensions reload ok");
 
     const auto newStructs = StructureScope::structures(doc.molecule(), doc.drawingStyle().bondLength);
     CHECK(newStructs.size() == 2, "preserveExtensionsRemapsDistinctStructures: 2 new structures");
+    QList<AtomId> cAtoms, nAtoms;
+    for (const auto& st : newStructs) {
+        if (doc.molecule().atomSymbol(st.atomIds[0]) == QLatin1String("C")) cAtoms = st.atomIds;
+        else nAtoms = st.atomIds;
+    }
     doc.placeStructureAnnotations(DocumentState::AnnotationKind::Name, {
-        {newStructs[0].atomIds, QStringLiteral("ammonia-2"), 2.0, 0.4},
-        {newStructs[1].atomIds, QStringLiteral("methane-2"), 2.0, 0.4}
+        {nAtoms, QStringLiteral("ammonia-2"), 2.0, 0.4},
+        {cAtoms, QStringLiteral("methane-2"), 2.0, 0.4}
     });
     CHECK(doc.molecule().textAnnotationIds().size() == 2,
-          "preserveExtensionsRemapsDistinctStructures: no duplicate text created");
+          "preserveExtensionsRemapsDistinctStructures: atomRemap updates both links without duplicating");
+    bool methaneOnC = false;
+    for (TextId tid : doc.molecule().textAnnotationIds()) {
+        TextAnnotation ann;
+        if (doc.molecule().textAnnotation(tid, ann) &&
+            ann.content == QLatin1String("methane-2")) {
+            methaneOnC = (ann.x > 10.0);
+        }
+    }
+    CHECK(methaneOnC, "preserveExtensionsRemapsDistinctStructures: methane annotation follows C to x=15");
+
+    // Reload with reversed atom order [N, C]: atomRemap is empty so links are cleared instead of mis-attaching.
+    EditableMolecule rev;
+    rev.addAtom(QStringLiteral("N"), 5.0, 0.0);
+    rev.addAtom(QStringLiteral("C"), 15.0, 0.0);
+    CHECK(doc.deserializeMol(rev.toMolfile().value, false, true),
+          "preserveExtensionsRemapsDistinctStructures: reversed reload ok");
+    const auto revStructs = StructureScope::structures(doc.molecule(), doc.drawingStyle().bondLength);
+    CHECK(revStructs.size() == 2, "preserveExtensionsRemapsDistinctStructures: 2 reversed structures");
+    doc.placeStructureAnnotations(DocumentState::AnnotationKind::Name, {
+        {revStructs[0].atomIds, QStringLiteral("ammonia-3"), 2.0, 0.4}
+    });
+    CHECK(doc.molecule().textAnnotationIds().size() == 3,
+          "preserveExtensionsRemapsDistinctStructures: reversed atom order clears links instead of mis-attaching");
+
+    // Scoped spliceStructures preserves AAM and rxnRole across verified 1:1 replacement.
+    DocumentState sdoc;
+    QList<AtomId> ring = sdoc.molecule().addBenzeneRing(0.0, 0.0);
+    sdoc.molecule().setAtomAAM(ring[0], 7);
+    sdoc.molecule().setAtomRxnRole(ring[0], 1);
+    sdoc.addAtomToSelection(ring[0]);
+    const auto scoped = StructureScope::scopeStructures(
+        sdoc.molecule(), sdoc.selection(), sdoc.drawingStyle().bondLength);
+    const StringResult sr = StructureScope::structureMolfile(sdoc.molecule(), scoped[0].atomIds, false, nullptr);
+    CHECK(sr.success && sdoc.spliceStructures(scoped, sr.value),
+          "preserveExtensionsRemapsDistinctStructures: spliceStructures metadata roundtrip ok");
+    int foundAam = 0;
+    int foundRole = -1;
+    for (AtomId aid : sdoc.molecule().atomIds()) {
+        if (sdoc.molecule().atomAAM(aid) == 7) foundAam = 7;
+        if (sdoc.molecule().atomRxnRole(aid) == 1) foundRole = 1;
+    }
+    CHECK(foundAam == 7 && foundRole == 1,
+          "preserveExtensionsRemapsDistinctStructures: spliceStructures preserves AAM and rxnRole");
 }
 
 static void test_spliceRejectsEmptyMolfile() {

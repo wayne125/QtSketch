@@ -301,6 +301,34 @@ static void test_ambiguityPreviewBlocksCommitAndTypeAwareness() {
         BiopolymerImportSession pep(QStringLiteral("RYSWKMDHV"), opts);
         CHECK(pep.canCommit(), "Peptide RYSWKMDHV succeeds (all canonical amino acids)");
     }
+    {
+        // Auto (PolymerType::Unknown) infers DNA for ACGT FASTA record.
+        ImportOptions opts;
+        opts.defaultPolymerType = PolymerType::Unknown;
+        BiopolymerImportSession dnaAuto(QStringLiteral(">seq\nACGT"), opts);
+        const ImportPreview preview = dnaAuto.generatePreview();
+        CHECK(dnaAuto.canCommit() && preview.chains.size() == 1 &&
+                  preview.chains[0].polymerType == PolymerType::DNA &&
+                  preview.chains[0].residueCount == 4,
+              "Auto FASTA ACGT infers PolymerType::DNA with 4 residues");
+    }
+    {
+        // Trailing '*' stop codon on peptide FASTA is trimmed with STOP_CODON_TRIMMED warning.
+        ImportOptions opts;
+        opts.defaultPolymerType = PolymerType::Peptide;
+        BiopolymerImportSession stopPep(QStringLiteral(">p\nACDE*"), opts);
+        const ImportPreview preview = stopPep.generatePreview();
+        bool sawStopWarning = false;
+        for (const ImportIssue& w : preview.warnings) {
+            if (w.code == QLatin1String("STOP_CODON_TRIMMED")) {
+                sawStopWarning = true;
+                break;
+            }
+        }
+        CHECK(stopPep.canCommit() && preview.chains.size() == 1 &&
+                  preview.chains[0].residueCount == 4 && sawStopWarning,
+              "Peptide FASTA ACDE* trims stop codon to 4 residues with STOP_CODON_TRIMMED warning");
+    }
 }
 
 int main(int argc, char** argv) {

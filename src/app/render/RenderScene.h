@@ -83,6 +83,8 @@ private:
 
     // Middle of an atom's map number, as an offset in points from the atom.
     QPointF mapNumberOffsetPt(const AtomPrim& atom) const;
+    QPointF stereoLabelOffsetPt(const AtomPrim& atom) const;
+    void paintStereoGroupLabel(QPainter* painter, const AtomPrim& atom, bool monochrome) const;
 
     // Helper for bond rendering
     QPointF computeDoubleBondOffset(const QPointF& start, const QPointF& end, double bondLength) const;

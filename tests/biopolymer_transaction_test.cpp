@@ -519,6 +519,27 @@ void test_failedOpsTokensQuarantineAndExportGuards() {
                   multiSess.assessCapability(ExportFormat::Fasta).statusMessage == QLatin1String("Success"),
               "multi-chain FASTA export returns Success");
     }
+    {
+        // Reject disconnected supplied-atom append to a non-empty chain.
+        DocumentState doc;
+        const IndigoMonomerAdapter adapter;
+        BiopolymerState bio;
+        ChainExpansionOptions opts;
+        opts.chainName = QStringLiteral("A");
+        const ChainExpansionResult exp = adapter.expandChain(
+            doc.molecule(), bio, PolymerType::Peptide, {QStringLiteral("G")}, opts);
+        CHECK(exp.success, "disconnected append setup chain expands");
+        doc.setBiopolymerStateAuthoritative(bio);
+        const int chainId = doc.biopolymerState().chainIds().first();
+        // Expand a standalone glycine disconnected from the existing chain.
+        const ExpansionResult iso = adapter.expandMonomer(
+            doc.molecule(), QStringLiteral("G"), PolymerType::Peptide, 20.0, 0.0, false, 1.5);
+        CHECK(iso.success, "disconnected append standalone glycine expands");
+        BiopolymerStateMutator mutator(doc);
+        const auto [cmd, newRid] = mutator.addResidue(chainId, QStringLiteral("G"), iso.createdAtomIds);
+        CHECK(newRid < 0 && !cmd.execute,
+              "addResidue with disconnected supplied atomIds rejected for non-empty chain");
+    }
 }
 
 } // namespace

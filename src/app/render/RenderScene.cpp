@@ -304,6 +304,11 @@ bool RenderScene::build(const RenderPrimitives& prims,
             includeBox(atom.x + at.x(), atom.y + at.y(),
                        m_mapFontMetrics.size(Qt::TextSingleLine, QString::number(atom.aam)));
         }
+        if ((atom.stereoType == 2 || atom.stereoType == 3) && !atom.stereoLabel.isEmpty()) {
+            const QPointF at = stereoLabelOffsetPt(atom) * ptToModelUnits;
+            includeBox(atom.x + at.x(), atom.y + at.y(),
+                       m_mapFontMetrics.size(Qt::TextSingleLine, atom.stereoLabel));
+        }
         if (atom.isRGroup) {
             const double radius = kRGroupCircleRadius * 0.5;
             includeRect(atom.x - radius, atom.y - radius, atom.x + radius, atom.y + radius);
@@ -702,14 +707,14 @@ void RenderScene::paintAtoms(QPainter* painter, double ptToModel) const {
         }
 
         if (atom.aam > 0) {
-            // Atom-map number, small and beside the atom. R/S labels and attachment-point marks
-            // are editing aids and are left out of an export.
+            // Atom-map number, small and beside the atom.
             painter->save();
             painter->setPen(monochrome ? QColor(Qt::black) : QColor(QStringLiteral("#B7540A"))); // Theme.badgeAam
             drawLabel(painter, m_mapFont, pos, QString::number(atom.aam),
                       Qt::AlignHCenter | Qt::AlignVCenter, mapNumberOffsetPt(atom));
             painter->restore();
         }
+        paintStereoGroupLabel(painter, atom, monochrome);
 
         if (atom.radical > 0) {
             painter->save();
@@ -733,6 +738,30 @@ void RenderScene::paintAtoms(QPainter* painter, double ptToModel) const {
             painter->restore();
         }
     }
+}
+
+QPointF RenderScene::stereoLabelOffsetPt(const AtomPrim& atom) const {
+    const QSizeF sz = m_mapFontMetrics.size(Qt::TextSingleLine, atom.stereoLabel);
+    const double basePt = std::max(sz.width(), sz.height()) * 0.55 + m_regularFontMetrics.height() * 0.45 + 2.0;
+    QPointF base = mapNumberOffsetPt(atom);
+    const double len = std::hypot(base.x(), base.y());
+    if (atom.aam > 0 && len > 1e-6) {
+        // Place stereo group marker opposite the atom-map number so badges never overlap.
+        return QPointF(-base.x() / len * basePt, -base.y() / len * basePt);
+    }
+    if (len > 1e-6) {
+        return QPointF(base.x() / len * basePt, base.y() / len * basePt);
+    }
+    return QPointF(0.0, basePt);
+}
+
+void RenderScene::paintStereoGroupLabel(QPainter* painter, const AtomPrim& atom, bool monochrome) const {
+    if ((atom.stereoType != 2 && atom.stereoType != 3) || atom.stereoLabel.isEmpty()) return;
+    painter->save();
+    painter->setPen(monochrome ? QColor(Qt::black) : QColor(QStringLiteral("#005FB8")));
+    drawLabel(painter, m_mapFont, QPointF(atom.x, atom.y), atom.stereoLabel,
+              Qt::AlignHCenter | Qt::AlignVCenter, stereoLabelOffsetPt(atom));
+    painter->restore();
 }
 
 QPointF RenderScene::mapNumberOffsetPt(const AtomPrim& atom) const {

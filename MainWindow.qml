@@ -768,6 +768,11 @@ ApplicationWindow {
         }
     }
 
+    function addDocumentFlushed() {
+        window.flushPendingCanvasEdits(-1)
+        return DocumentManager.addDocument()
+    }
+
     function saveActive(forceDialog) {
         if (activeCanvas) {
             activeCanvas.commitInlineTextEdit()
@@ -1636,7 +1641,7 @@ ApplicationWindow {
                     const origNeedsNewTab = origCanvas.isDirty || (!docFilePaths[targetDocId] && window.canvasHasAnyContent(origSketch))
                     if (origNeedsNewTab) {
                         window._tabBeforeOpen = DocumentManager.activeDocId
-                        DocumentManager.addDocument()
+                        window.addDocumentFlushed()
                         addedId = DocumentManager.activeDocId
                         targetDocId = addedId
                         window.tagAsync("biopolymer")
@@ -2040,7 +2045,7 @@ ApplicationWindow {
                                     hoverEnabled: true
                                     onClicked: {
                                         if (DocumentManager.docIds.length <= 1) return
-                                        window.flushPendingCanvasEdits(tabBtn.modelData)
+                                        window.flushPendingCanvasEdits(-1)
                                         if (window.dirtyDocs[tabBtn.modelData]) {
                                             // Switch to the tab being closed first: fileDialogsGroup.saveDialog/the
                                             // structureReady Connections below only ever operate on
@@ -2083,7 +2088,7 @@ ApplicationWindow {
                 ToolTip.text: "New document"
                 ToolTip.visible: hovered
                 ToolTip.delay: 500
-                onClicked: DocumentManager.addDocument()
+                onClicked: window.addDocumentFlushed()
             }
 
             Item { Layout.fillWidth: true }
@@ -3528,10 +3533,10 @@ ApplicationWindow {
     property int _tabBeforeOpen: -1
     function freshTabIfUnsaved() {
         const curId = DocumentManager.activeDocId
-        window.flushPendingCanvasEdits(curId)
+        window.flushPendingCanvasEdits(-1)
         if (dirtyDocs[curId] || (!docFilePaths[curId] && canvasHasAnyContent(activeSketch))) {
             _tabBeforeOpen = curId
-            return DocumentManager.addDocument()
+            return window.addDocumentFlushed()
         }
         return -1
     }
@@ -3768,7 +3773,7 @@ ApplicationWindow {
 
     Shortcut {
         sequence: "Ctrl+N"
-        onActivated: DocumentManager.addDocument()
+        onActivated: window.addDocumentFlushed()
     }
 
     Shortcut {

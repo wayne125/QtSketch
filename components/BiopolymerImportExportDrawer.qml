@@ -237,7 +237,7 @@ Rectangle {
                 Label { text: "Type:"; font.pixelSize: 11; color: Theme.textSecondary }
                 ComboBox {
                     id: typeCombo
-                    model: ["Peptide", "DNA", "RNA"]
+                    model: ["Auto", "Peptide", "DNA", "RNA"]
                     implicitWidth: 90
                     font.pixelSize: 11
                     onCurrentIndexChanged: root.refreshImportPreview()

@@ -405,7 +405,8 @@ void test_stereoisomers() {
                 }
             }
         }
-        if (wedge >= 0) em.setBondStereo(wedge, EditableMolecule::Direction::Either);
+        const bool wavyOk = (wedge >= 0) && em.setBondStereo(wedge, EditableMolecule::Direction::Either);
+        CHECK(wavyOk, "setup: wavy bond (Direction::Either) applied to 2-butanol");
         const QString wavyMf = em.molfileForNaming();
         QString err;
         const SdfBatch::Records recs = enumSync(wavyMf, nullptr, &err);

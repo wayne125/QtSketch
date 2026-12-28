@@ -2282,6 +2282,120 @@ bool IndigoMonomerAdapter::validateResidueAtomsForTemplate(const EditableMolecul
     }
     if (!countsOk) return false;
 
+    // Verify heavy-atom bond graph connectivity against allowed template variants so
+    // constitutional isomers (e.g., Isoleucine vs Leucine) are never conflated.
+    {
+        QList<QSet<int>> variantDrops;
+        QList<bool> variantWith3P;
+        variantDrops.append(QSet<int>{});
+        variantWith3P.append(false);
+        if (type == PolymerType::Peptide) {
+            QSet<int> r2;
+            for (int d : tpl->r2LeavingIndices) r2.insert(d);
+            if (!r2.isEmpty()) { variantDrops.append(r2); variantWith3P.append(false); }
+        } else if (type == PolymerType::DNA || type == PolymerType::RNA) {
+            QSet<int> no5P;
+            for (int d : tpl->no5PrimePhosphateDropIndices) no5P.insert(d);
+            QSet<int> r1;
+            for (int d : tpl->r1LeavingIndices) r1.insert(d);
+            for (const QSet<int>& drop : QList<QSet<int>>{QSet<int>{}, no5P, r1}) {
+                variantDrops.append(drop);
+                variantWith3P.append(false);
+                variantDrops.append(drop);
+                variantWith3P.append(true);
+            }
+        }
+
+        // Snapshot symbols and internal bonds before entering ScratchIndigoSession because
+        // EditableMolecule accessors switch the thread-local Indigo session back to `molecule`.
+        struct LocalBond { int a = -1; int b = -1; int order = 1; };
+        QList<QByteArray> localSymbols;
+        localSymbols.reserve(atomIds.size());
+        QHash<AtomId, int> aidToLocalIdx;
+        for (int i = 0; i < atomIds.size(); ++i) {
+            localSymbols.append(molecule.atomSymbol(atomIds[i]).toUtf8());
+            aidToLocalIdx.insert(atomIds[i], i);
+        }
+        QList<LocalBond> localBonds;
+        for (BondId bid : molecule.bondIds()) {
+            AtomId ea = -1, eb = -1;
+            if (!molecule.bondEndpoints(bid, ea, eb)) continue;
+            const auto ia = aidToLocalIdx.constFind(ea);
+            const auto ib = aidToLocalIdx.constFind(eb);
+            if (ia == aidToLocalIdx.constEnd() || ib == aidToLocalIdx.constEnd()) continue;
+            int ord = molecule.bondOrder(bid);
+            if (ord < 1 || ord > 4) ord = 1;
+            localBonds.append({ia.value(), ib.value(), ord});
+        }
+
+        ScratchIndigoSession session(const_cast<EditableMolecule*>(&molecule));
+        const int actualMol = indigoCreateMolecule();
+        bool graphMatched = false;
+        if (actualMol >= 0) {
+            QVector<int> idxToHandle(localSymbols.size(), -1);
+            for (int i = 0; i < localSymbols.size(); ++i) {
+                idxToHandle[i] = indigoAddAtom(actualMol, localSymbols[i].constData());
+            }
+            for (const LocalBond& lb : localBonds) {
+                if (idxToHandle[lb.a] < 0 || idxToHandle[lb.b] < 0) continue;
+                const int bh = indigoAddBond(idxToHandle[lb.a], idxToHandle[lb.b], lb.order);
+                if (bh >= 0) indigoFree(bh);
+            }
+            for (int h : idxToHandle) {
+                if (h >= 0) indigoFree(h);
+            }
+            indigoClearStereocenters(actualMol);
+            indigoClearCisTrans(actualMol);
+            indigoAromatize(actualMol);
+
+            const QByteArray tplSmiles = tpl->smiles.toUtf8();
+            for (int vi = 0; vi < variantDrops.size() && !graphMatched; ++vi) {
+                const int refMol = indigoLoadMoleculeFromString(tplSmiles.constData());
+                if (refMol < 0) continue;
+                if (variantWith3P[vi] && tpl->r2AtomIndex >= 0) {
+                    const int o3 = indigoGetAtom(refMol, tpl->r2AtomIndex);
+                    const int p = indigoAddAtom(refMol, "P");
+                    const int ox1 = indigoAddAtom(refMol, "O");
+                    const int ox2 = indigoAddAtom(refMol, "O");
+                    const int ox3 = indigoAddAtom(refMol, "O");
+                    if (o3 >= 0 && p >= 0 && ox1 >= 0 && ox2 >= 0 && ox3 >= 0) {
+                        const int b0 = indigoAddBond(o3, p, 1);
+                        const int b1 = indigoAddBond(p, ox1, 2);
+                        const int b2 = indigoAddBond(p, ox2, 1);
+                        const int b3 = indigoAddBond(p, ox3, 1);
+                        if (b0 >= 0) indigoFree(b0);
+                        if (b1 >= 0) indigoFree(b1);
+                        if (b2 >= 0) indigoFree(b2);
+                        if (b3 >= 0) indigoFree(b3);
+                    }
+                    if (o3 >= 0) indigoFree(o3);
+                    if (p >= 0) indigoFree(p);
+                    if (ox1 >= 0) indigoFree(ox1);
+                    if (ox2 >= 0) indigoFree(ox2);
+                    if (ox3 >= 0) indigoFree(ox3);
+                }
+                if (!variantDrops[vi].isEmpty()) {
+                    QList<int> dropList = variantDrops[vi].values();
+                    removeScratchAtoms(refMol, dropList);
+                }
+                indigoClearStereocenters(refMol);
+                indigoClearCisTrans(refMol);
+                indigoAromatize(refMol);
+                if (indigoCountAtoms(actualMol) == indigoCountAtoms(refMol) &&
+                    indigoCountBonds(actualMol) == indigoCountBonds(refMol)) {
+                    const int match = indigoExactMatch(actualMol, refMol, "");
+                    if (match > 0) {
+                        graphMatched = true;
+                        indigoFree(match);
+                    }
+                }
+                indigoFree(refMol);
+            }
+            indigoFree(actualMol);
+        }
+        if (!graphMatched) return false;
+    }
+
     if (!tpl->expectedCipByIndex.isEmpty()) {
         const QHash<AtomId, int> cips = molecule.allAtomCipDescriptors();
         BiopolymerResidue dummy;
@@ -2294,8 +2408,11 @@ bool IndigoMonomerAdapter::validateResidueAtomsForTemplate(const EditableMolecul
             if (cips.value(lm.cAlpha, kIndigoCipNone) != tpl->expectedCipByIndex.value(alphaIdx, kIndigoCipNone)) {
                 return false;
             }
-            if (tpl->expectedCipByIndex.contains(2) &&
-                (lm.cBeta < 0 || cips.value(lm.cBeta, kIndigoCipNone) != tpl->expectedCipByIndex.value(2))) {
+            if (tpl->expectedCipByIndex.contains(2)) {
+                if (lm.cBeta < 0 || cips.value(lm.cBeta, kIndigoCipNone) != tpl->expectedCipByIndex.value(2)) {
+                    return false;
+                }
+            } else if (lm.cBeta >= 0 && cips.value(lm.cBeta, kIndigoCipNone) != kIndigoCipNone) {
                 return false;
             }
         } else {

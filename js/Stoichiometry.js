@@ -49,6 +49,7 @@ function _cloneEntry(e) {
     }
     if (src.role !== undefined && src.role !== "") out.role = String(src.role)
     if (src.formula !== undefined && src.formula !== "") out.formula = String(src.formula)
+    if (typeof src.order === "number" && isFinite(src.order)) out.order = src.order
     return out
 }
 
@@ -69,13 +70,21 @@ function _cloneState(state) {
     }
 }
 
-function _setEntryMeta(entry, comp) {
+function _setEntryMeta(entry, comp, order) {
     if (!comp) return
     if (Array.isArray(comp.atomIds) && comp.atomIds.length > 0) {
         entry.atomIds = _copyAtomIds(comp.atomIds)
     }
     entry.role = String(comp.role || "Reactant")
     entry.formula = String(comp.formula || "")
+    if (typeof order === "number" && isFinite(order)) entry.order = order
+}
+
+function _findComponentIndexByKey(keys, targetKey) {
+    for (let i = 0; i < keys.length; ++i) {
+        if (keys[i] === targetKey) return i
+    }
+    return -1
 }
 
 function _findComponentByKey(components, keys, targetKey) {
@@ -166,31 +175,7 @@ function _assignKeys(components) {
     return keys
 }
 
-function reconcileState(components, state) {
-    const list = components || []
-    const st = _cloneState(state)
-    const keys = _assignKeys(list)
-    const hasAtomIdComponents = list.some(function(c) { return _minAtomId(c.atomIds) !== null })
-    if (!hasAtomIdComponents) return st
-
-    const claimedComp = {}
-    const claimedEntry = {}
-    let pass1Matches = 0
-
-    // Pass 1: exact key match ("comp:<minAtomId>")
-    for (let i = 0; i < list.length; ++i) {
-        const k = keys[i]
-        if (Object.prototype.hasOwnProperty.call(st.entries, k)) {
-            claimedComp[i] = true
-            claimedEntry[k] = true
-            _setEntryMeta(st.entries[k], list[i])
-            st.entries[k].active = true
-            ++pass1Matches
-        }
-    }
-
-    // Pass 2: atom-ID Jaccard overlap migration (e.g. lowest-ID atom of a molecule deleted)
-    let pass2Matches = 0
+function _migrateByOverlap(list, keys, st, claimedComp, claimedEntry) {
     const allEntryKeys = Object.keys(st.entries)
     const candidates = []
     for (let i = 0; i < list.length; ++i) {
@@ -200,8 +185,7 @@ function reconcileState(components, state) {
         for (let j = 0; j < allEntryKeys.length; ++j) {
             const oldKey = allEntryKeys[j]
             if (claimedEntry[oldKey] || oldKey.indexOf("comp:") !== 0) continue
-            const e = st.entries[oldKey]
-            const ov = _jaccardOverlap(c.atomIds, e.atomIds)
+            const ov = _jaccardOverlap(c.atomIds, st.entries[oldKey].atomIds)
             if (ov > 0) candidates.push({ i: i, oldKey: oldKey, ov: ov })
         }
     }
@@ -211,7 +195,7 @@ function reconcileState(components, state) {
         if (claimedComp[cand.i] || claimedEntry[cand.oldKey]) continue
         const newKey = keys[cand.i]
         const migrated = _cloneEntry(st.entries[cand.oldKey])
-        _setEntryMeta(migrated, list[cand.i])
+        _setEntryMeta(migrated, list[cand.i], cand.i)
         migrated.active = true
         delete st.entries[cand.oldKey]
         st.entries[newKey] = migrated
@@ -219,15 +203,22 @@ function reconcileState(components, state) {
         claimedComp[cand.i] = true
         claimedEntry[newKey] = true
         claimedEntry[cand.oldKey] = true
-        ++pass2Matches
     }
+}
 
-    // Pass 3: unambiguous bucketed (role, formula) migration for fresh-AtomId replacements
-    // (selection-scoped spliceStructures or whole-document Indigo reload).
-    // Only buckets with equal counts of unclaimed components and unclaimed active entries
-    // migrate 1-to-1, so deleting one of two same-formula molecules never steals values
-    // from the deleted molecule (its bucket has 0 unclaimed components) or an ambiguous
-    // unmatched replacement.
+function _hasDistinctOrders(entries, entryKeys) {
+    const seen = {}
+    for (let i = 0; i < entryKeys.length; ++i) {
+        const e = entries[entryKeys[i]]
+        if (!e || typeof e.order !== "number" || !isFinite(e.order)) return false
+        const ok = String(e.order)
+        if (seen[ok]) return false
+        seen[ok] = true
+    }
+    return true
+}
+
+function _migrateSameRoleFormula(list, keys, st, claimedComp, claimedEntry) {
     const compBuckets = {}
     for (let i = 0; i < list.length; ++i) {
         if (claimedComp[i]) continue
@@ -253,12 +244,16 @@ function reconcileState(components, state) {
         const compIdxs = compBuckets[name]
         const entryKeys = entryBuckets[name]
         if (!entryKeys || compIdxs.length === 0 || compIdxs.length !== entryKeys.length) continue
+        if (compIdxs.length > 1) {
+            if (!_hasDistinctOrders(st.entries, entryKeys)) continue
+            entryKeys.sort(function(a, b2) { return st.entries[a].order - st.entries[b2].order })
+        }
         for (let m = 0; m < compIdxs.length; ++m) {
             const ci = compIdxs[m]
             const oldKey = entryKeys[m]
             const newKey = keys[ci]
             const migrated = _cloneEntry(st.entries[oldKey])
-            _setEntryMeta(migrated, list[ci])
+            _setEntryMeta(migrated, list[ci], ci)
             migrated.active = true
             if (oldKey !== newKey) delete st.entries[oldKey]
             st.entries[newKey] = migrated
@@ -268,15 +263,42 @@ function reconcileState(components, state) {
             claimedEntry[oldKey] = true
         }
     }
+}
 
-    // Ensure active components retain their atomIds/role/formula metadata so subsequent
-    // setSpec/setActualMg calls (which take only state + key) can migrate across edits.
+function reconcileState(components, state) {
+    const list = components || []
+    const st = _cloneState(state)
+    const keys = _assignKeys(list)
+    const hasAtomIdComponents = list.some(function(c) { return _minAtomId(c.atomIds) !== null })
+    if (!hasAtomIdComponents) return st
+
+    const claimedComp = {}
+    const claimedEntry = {}
+
+    // Pass 1: exact key match ("comp:<minAtomId>")
+    for (let i = 0; i < list.length; ++i) {
+        const k = keys[i]
+        if (Object.prototype.hasOwnProperty.call(st.entries, k)) {
+            claimedComp[i] = true
+            claimedEntry[k] = true
+            _setEntryMeta(st.entries[k], list[i], i)
+            st.entries[k].active = true
+        }
+    }
+
+    // Pass 2: atom-ID Jaccard overlap migration
+    _migrateByOverlap(list, keys, st, claimedComp, claimedEntry)
+
+    // Pass 3: unambiguous bucketed (role, formula) migration sorted by component order
+    _migrateSameRoleFormula(list, keys, st, claimedComp, claimedEntry)
+
+    // Ensure active components retain metadata for subsequent edits.
     for (let i = 0; i < list.length; ++i) {
         if (claimedComp[i]) continue
         const k = keys[i]
         if (!st.entries[k]) {
             const fresh = _cloneEntry({})
-            _setEntryMeta(fresh, list[i])
+            _setEntryMeta(fresh, list[i], i)
             fresh.active = true
             st.entries[k] = fresh
             claimedComp[i] = true
@@ -399,13 +421,24 @@ function setLimiting(components, state, targetKey) {
     const next = reconcileState(list, state)
     const keys = _assignKeys(list)
     const calc = recalculate(list, next)
-    const row = calc.rows.find(function(r) { return r.key === targetKey && r.role === "Reactant" })
-    if (!row) return next
+    let row = null
+    for (let i = 0; i < calc.rows.length; ++i) {
+        if (calc.rows[i].key === targetKey) { row = calc.rows[i]; break }
+    }
+    if (!row || row.role !== "Reactant") return next
+    const newBase = (row.mmol > 0 && isFinite(row.mmol)) ? row.mmol : calc.baseMmol
     next.limitingKey = targetKey
-    if (!next.entries[targetKey]) next.entries[targetKey] = {}
-    next.entries[targetKey].equiv = 1.0
-    next.entries[targetKey].active = true
-    _setEntryMeta(next.entries[targetKey], _findComponentByKey(list, keys, targetKey))
+    next.baseMmol = newBase
+    for (let i = 0; i < calc.rows.length; ++i) {
+        const r = calc.rows[i]
+        if (r.role === "Product") continue
+        if (!next.entries[r.key]) next.entries[r.key] = _cloneEntry({})
+        const entry = next.entries[r.key]
+        entry.equiv = (r.key === targetKey) ? 1.0 : ((newBase > 0 && r.mmol > 0) ? (r.mmol / newBase) : r.equiv)
+        entry.active = true
+        const cIdx = _findComponentIndexByKey(keys, r.key)
+        _setEntryMeta(entry, cIdx >= 0 ? list[cIdx] : null, cIdx)
+    }
     return next
 }
 
@@ -420,7 +453,8 @@ function setEquiv(components, state, targetKey, newEquiv) {
     if (!next.entries[targetKey]) next.entries[targetKey] = {}
     next.entries[targetKey].equiv = val
     next.entries[targetKey].active = true
-    _setEntryMeta(next.entries[targetKey], _findComponentByKey(list, keys, targetKey))
+    const cIdx = _findComponentIndexByKey(keys, targetKey)
+    _setEntryMeta(next.entries[targetKey], cIdx >= 0 ? list[cIdx] : null, cIdx)
     return next
 }
 
@@ -437,7 +471,8 @@ function setMmol(components, state, targetKey, newMmol) {
         if (!next.entries[targetKey]) next.entries[targetKey] = {}
         next.entries[targetKey].equiv = val / calc.baseMmol
         next.entries[targetKey].active = true
-        _setEntryMeta(next.entries[targetKey], _findComponentByKey(list, keys, targetKey))
+        const cIdx = _findComponentIndexByKey(keys, targetKey)
+        _setEntryMeta(next.entries[targetKey], cIdx >= 0 ? list[cIdx] : null, cIdx)
     }
     return next
 }

@@ -16,7 +16,7 @@ Popup {
     required property var window
 
     property var commandRegistry: [
-        { name: "File: New Document", action: function() { DocumentManager.addDocument() } },
+        { name: "File: New Document", action: function() { window.addDocumentFlushed() } },
         { name: "File: Open…", action: function() { window.openDialog.open() } },
         { name: "File: Save", action: function() { window.saveActive(false) } },
         { name: "File: Save As…", action: function() { window.saveActive(true) } },

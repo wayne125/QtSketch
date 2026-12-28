@@ -976,6 +976,30 @@ int main(int argc, char** argv) {
             CHECK(qGray(hugeImg.pixel(probeX, probeY)) < 128,
                   "huge scene with m_dpi*rasterScale < 1 keeps painting aligned to image without right/bottom crop");
         }
+
+        // Enhanced stereo group labels (&1 / or1) appear in exported SVG.
+        {
+            RenderPrimitives sp;
+            AtomPrim sa1;
+            sa1.id = 0; sa1.x = 0.0; sa1.y = 0.0; sa1.label = QStringLiteral("C"); sa1.element = QStringLiteral("C");
+            sa1.stereoType = 2; sa1.stereoGroup = 1; sa1.stereoLabel = QStringLiteral("&1");
+            AtomPrim sa2;
+            sa2.id = 1; sa2.x = 3.0; sa2.y = 0.0; sa2.label = QStringLiteral("C"); sa2.element = QStringLiteral("C");
+            sa2.stereoType = 3; sa2.stereoGroup = 1; sa2.stereoLabel = QStringLiteral("or1");
+            sp.atoms.append(sa1);
+            sp.atoms.append(sa2);
+            RenderScene stereoScene;
+            CHECK(stereoScene.build(sp, style, page), "enhanced stereo group scene builds");
+            const QString stereoSvgPath = dir.filePath("stereo_labels.svg");
+            SvgExporter stereoSvg;
+            CHECK(stereoSvg.exportToFile(stereoScene, stereoSvgPath), "enhanced stereo group SVG exports");
+            QFile sf(stereoSvgPath);
+            const bool opened = sf.open(QIODevice::ReadOnly);
+            const QString svgText = opened ? QString::fromUtf8(sf.readAll()) : QString();
+            CHECK(opened && (svgText.contains(QStringLiteral("&amp;1")) || svgText.contains(QStringLiteral("&1"))) &&
+                  svgText.contains(QStringLiteral("or1")),
+                  "exported SVG includes enhanced stereo group labels &1 and or1");
+        }
     }
 
     std::printf("\nSummary: %d passed, %d failed.\n", g_pass, g_fail);

@@ -882,7 +882,11 @@ static void test_biopolymerM2PersistenceAndRecovery() {
 
     // 1b. Reject saved chainId == INT_MAX (prevents signed overflow in counter bump)
     {
-        QJsonObject maxIdJson = ProjectFile::toJsonWithBiopolymer(EditableMolecule("C"), style, page, loadedBio);
+        QJsonObject maxIdJson = ProjectFile::toJsonWithBiopolymer(loadedMol, style, page, loadedBio);
+        EditableMolecule validGuardMol("CC");
+        BiopolymerState validGuardBio;
+        CHECK(ProjectFile::fromJsonWithBiopolymer(maxIdJson, validGuardMol, style, page, validGuardBio),
+              "unmodified maxIdJson fixture round-trips cleanly");
         QJsonObject bioObj = maxIdJson[QStringLiteral("biopolymer")].toObject();
         QJsonArray chainsArr = bioObj[QStringLiteral("chains")].toArray();
         if (!chainsArr.isEmpty()) {

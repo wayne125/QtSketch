@@ -24,7 +24,10 @@ bool verifyRoundTrip(const QString& exported,
                      int expectedTotalResidues,
                      bool expect5Phos = false,
                      bool expect3Phos = false,
-                     const QStringList& expectedSequences = {}) {
+                     const QStringList& expectedSequences = {},
+                     const QList<PolymerType>& expectedTypes = {},
+                     const QList<bool>& expect5PhosPerChain = {},
+                     const QList<bool>& expect3PhosPerChain = {}) {
     ImportOptions opts;
     opts.defaultPolymerType = fallbackType;
     opts.autoResolveAmbiguous = false;
@@ -36,6 +39,9 @@ bool verifyRoundTrip(const QString& exported,
     const auto chains = sess.parsedChains();
     if (chains.size() != expectedChains) return false;
     if (!expectedSequences.isEmpty() && expectedSequences.size() != chains.size()) return false;
+    if (!expectedTypes.isEmpty() && expectedTypes.size() != chains.size()) return false;
+    if (!expect5PhosPerChain.isEmpty() && expect5PhosPerChain.size() != chains.size()) return false;
+    if (!expect3PhosPerChain.isEmpty() && expect3PhosPerChain.size() != chains.size()) return false;
     int total = 0;
     for (int ci = 0; ci < chains.size(); ++ci) {
         const auto& c = chains[ci];
@@ -45,11 +51,14 @@ bool verifyRoundTrip(const QString& exported,
             for (const auto& m : c.monomers) actual += m.symbol;
             if (actual != expectedSequences[ci]) return false;
         }
+        const PolymerType expType = expectedTypes.isEmpty() ? fallbackType : expectedTypes[ci];
+        if (expType != PolymerType::Unknown && c.polymerType != expType) return false;
+        const bool exp5 = expect5PhosPerChain.isEmpty() ? expect5Phos : expect5PhosPerChain[ci];
+        const bool exp3 = expect3PhosPerChain.isEmpty() ? expect3Phos : expect3PhosPerChain[ci];
+        if (c.has5PrimePhosphate != exp5) return false;
+        if (c.has3PrimePhosphate != exp3) return false;
     }
-    if (total != expectedTotalResidues) return false;
-    if (chains.first().has5PrimePhosphate != expect5Phos) return false;
-    if (chains.first().has3PrimePhosphate != expect3Phos) return false;
-    return true;
+    return total == expectedTotalResidues;
 }
 
 } // namespace
@@ -296,7 +305,9 @@ private slots:
         BiopolymerExportSession multiSess(BiopolymerExportSnapshot::capture(multi.biopolymerState()));
         const QString multiHelm = multiSess.generateHelmExport().outputText;
         QVERIFY2(verifyRoundTrip(multiHelm, QStringLiteral("HELM"), PolymerType::Unknown, 3, 11, false, false,
-                                 {QStringLiteral("ACD"), QStringLiteral("ACGT"), QStringLiteral("ACGU")}), qPrintable(multiHelm));
+                                 {QStringLiteral("ACD"), QStringLiteral("ACGT"), QStringLiteral("ACGU")},
+                                 {PolymerType::Peptide, PolymerType::DNA, PolymerType::RNA},
+                                 {false, false, false}, {false, false, false}), qPrintable(multiHelm));
     }
 
     void testOutdatedRevisionContract() {

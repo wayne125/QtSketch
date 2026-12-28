@@ -1589,12 +1589,9 @@ bool DocumentState::importBiopolymerReplace(const BiopolymerImportSession& sessi
         m_annotationLinks = beforeLinks;
         m_selection.clear();
     };
+    cmd.changed = [restoreOk]() { return *restoreOk; };
     executeCommand(std::move(cmd));
     if (!*restoreOk) {
-        if (!m_history.empty()) {
-            m_history.pop_back();
-            m_historyPointer = static_cast<int>(m_history.size()) - 1;
-        }
         if (outError) *outError = QStringLiteral("Failed to apply imported molecule snapshot");
         return false;
     }
@@ -1652,12 +1649,9 @@ bool DocumentState::applyBiopolymerPayloadReplace(const QJsonObject& payload, QS
         m_annotationLinks = beforeLinks;
         m_selection.clear();
     };
+    cmd.changed = [restoreOk]() { return *restoreOk; };
     executeCommand(std::move(cmd));
     if (!*restoreOk) {
-        if (!m_history.empty()) {
-            m_history.pop_back();
-            m_historyPointer = static_cast<int>(m_history.size()) - 1;
-        }
         if (outError) *outError = QStringLiteral("Failed to apply imported molecule snapshot");
         return false;
     }
@@ -2886,6 +2880,50 @@ bool DocumentState::spliceStructures(const QList<StructureInfo>& oldStructures, 
         crossBonds.append({inside, outside, m_molecule.bondOrder(bid), m_molecule.atomSymbol(inside), QPointF(ix, iy)});
     }
 
+    struct SavedBondRC { int ordA = -1; int ordB = -1; int rc = 0; };
+    struct SavedQueryList { QList<int> atomicNumbers; bool notList = false; };
+    struct SavedScopedMeta {
+        QList<AtomId> oldOrder;
+        QStringList oldSymbols;
+        QHash<QPair<int, int>, int> oldBonds;
+        QMap<int, int> aams;
+        QMap<int, int> rxnRoles;
+        QMap<int, SavedQueryList> queryLists;
+        QList<SavedBondRC> bondRCs;
+    };
+    SavedScopedMeta savedMeta;
+    {
+        QList<AtomId> sortedOld(oldAtomSet.begin(), oldAtomSet.end());
+        std::sort(sortedOld.begin(), sortedOld.end());
+        QList<AtomId> metaOrder;
+        const StringResult metaSr = StructureScope::structureMolfile(m_molecule, sortedOld, false, &metaOrder, nullptr);
+        if (metaSr.success && !metaOrder.isEmpty()) {
+            savedMeta.oldOrder = metaOrder;
+            QHash<AtomId, int> oldToOrd;
+            for (int i = 0; i < metaOrder.size(); ++i) {
+                const AtomId aid = metaOrder[i];
+                oldToOrd.insert(aid, i);
+                savedMeta.oldSymbols.append(m_molecule.atomSymbol(aid));
+                const int aam = m_molecule.atomAAM(aid);
+                if (aam > 0) savedMeta.aams.insert(i, aam);
+                const int role = m_molecule.atomRxnRole(aid);
+                if (role >= 0) savedMeta.rxnRoles.insert(i, role);
+                const QList<int> ql = m_molecule.atomQueryListNumbers(aid);
+                if (!ql.isEmpty()) savedMeta.queryLists.insert(i, SavedQueryList{ql, m_molecule.atomQueryListIsNotList(aid)});
+            }
+            for (BondId bid : m_molecule.bondIds()) {
+                AtomId ea = -1, eb = -1;
+                if (!m_molecule.bondEndpoints(bid, ea, eb)) continue;
+                const int oa = oldToOrd.value(ea, -1), ob = oldToOrd.value(eb, -1);
+                if (oa < 0 || ob < 0) continue;
+                const int lo = std::min(oa, ob), hi = std::max(oa, ob);
+                savedMeta.oldBonds.insert(qMakePair(lo, hi), m_molecule.bondOrder(bid));
+                const int rc = m_molecule.bondReactingCenter(bid);
+                if (rc != 0) savedMeta.bondRCs.append({lo, hi, rc});
+            }
+        }
+    }
+
     EditableMolecule& mol = m_molecule;
     auto before = std::make_shared<MoleculeSnapshot>(mol.snapshot());
     const QList<AnnotationLink> beforeLinks = m_annotationLinks;
@@ -2899,6 +2937,105 @@ bool DocumentState::spliceStructures(const QList<StructureInfo>& oldStructures, 
     if (ins.createdAtoms.isEmpty()) {
         mol.restore(*before);
         return false;
+    }
+
+    // Restore atom/bond extension metadata (AAM, rxnRole, queryList, reactingCenter) when
+    // the replacement preserves a verified 1:1 atom or heavy-atom correspondence.
+    const bool hasMeta = !savedMeta.aams.isEmpty() || !savedMeta.rxnRoles.isEmpty() ||
+                         !savedMeta.queryLists.isEmpty() || !savedMeta.bondRCs.isEmpty();
+    if (hasMeta && !savedMeta.oldOrder.isEmpty() && !ins.sourceIndexToNewAtomId.isEmpty()) {
+        QList<AtomId> newOrder;
+        newOrder.reserve(ins.sourceIndexToNewAtomId.size());
+        QStringList newSymbols;
+        QHash<AtomId, int> newToOrd;
+        bool contiguous = true;
+        for (int i = 0; i < ins.sourceIndexToNewAtomId.size(); ++i) {
+            const auto it = ins.sourceIndexToNewAtomId.constFind(i);
+            if (it == ins.sourceIndexToNewAtomId.constEnd()) { contiguous = false; break; }
+            newOrder.append(it.value());
+            newSymbols.append(mol.atomSymbol(it.value()));
+            newToOrd.insert(it.value(), i);
+        }
+        if (contiguous) {
+            auto keysMatch = [](const QHash<QPair<int, int>, int>& lhs, const QHash<QPair<int, int>, int>& rhs) {
+                if (lhs.size() != rhs.size()) return false;
+                for (auto it = lhs.constBegin(); it != lhs.constEnd(); ++it) {
+                    if (!rhs.contains(it.key())) return false;
+                }
+                return true;
+            };
+            auto ordersMatch = [](int a, int b) {
+                return a == b || (a == 4 && (b == 1 || b == 2)) || (b == 4 && (a == 1 || a == 2));
+            };
+            QVector<int> atomMap(savedMeta.oldSymbols.size(), -1);
+            bool ok = false;
+            if (newSymbols.size() == savedMeta.oldSymbols.size()) {
+                ok = true;
+                for (int i = 0; i < atomMap.size() && ok; ++i) {
+                    ok = (savedMeta.oldSymbols[i] == newSymbols[i]);
+                    atomMap[i] = i;
+                }
+                if (ok) {
+                    QHash<QPair<int, int>, int> newBonds;
+                    for (BondId bid : ins.createdBonds) {
+                        AtomId ea = -1, eb = -1;
+                        if (!mol.bondEndpoints(bid, ea, eb)) continue;
+                        const int na = newToOrd.value(ea, -1), nb = newToOrd.value(eb, -1);
+                        if (na < 0 || nb < 0) continue;
+                        newBonds.insert(qMakePair(std::min(na, nb), std::max(na, nb)), mol.bondOrder(bid));
+                    }
+                    ok = keysMatch(savedMeta.oldBonds, newBonds);
+                }
+            } else {
+                QList<int> oldHeavy, newHeavy;
+                for (int i = 0; i < savedMeta.oldSymbols.size(); ++i)
+                    if (savedMeta.oldSymbols[i] != QLatin1String("H")) oldHeavy.append(i);
+                for (int i = 0; i < newSymbols.size(); ++i)
+                    if (newSymbols[i] != QLatin1String("H")) newHeavy.append(i);
+                ok = (oldHeavy.size() == newHeavy.size());
+                for (int k = 0; ok && k < oldHeavy.size(); ++k) {
+                    ok = (savedMeta.oldSymbols[oldHeavy[k]] == newSymbols[newHeavy[k]]);
+                    if (ok) atomMap[oldHeavy[k]] = newHeavy[k];
+                }
+                if (ok) {
+                    QHash<QPair<int, int>, int> mappedOld, newBonds;
+                    for (auto it = savedMeta.oldBonds.constBegin(); it != savedMeta.oldBonds.constEnd(); ++it) {
+                        const int ma = atomMap[it.key().first], mb = atomMap[it.key().second];
+                        if (ma >= 0 && mb >= 0) mappedOld.insert(qMakePair(std::min(ma, mb), std::max(ma, mb)), it.value());
+                    }
+                    for (BondId bid : ins.createdBonds) {
+                        AtomId ea = -1, eb = -1;
+                        if (!mol.bondEndpoints(bid, ea, eb)) continue;
+                        const int na = newToOrd.value(ea, -1), nb = newToOrd.value(eb, -1);
+                        if (na < 0 || nb < 0 || newSymbols[na] == QLatin1String("H") || newSymbols[nb] == QLatin1String("H")) continue;
+                        newBonds.insert(qMakePair(std::min(na, nb), std::max(na, nb)), mol.bondOrder(bid));
+                    }
+                    ok = keysMatch(mappedOld, newBonds);
+                }
+            }
+            if (ok) {
+                for (auto it = savedMeta.aams.constBegin(); it != savedMeta.aams.constEnd(); ++it) {
+                    if (atomMap[it.key()] >= 0) mol.setAtomAAM(newOrder[atomMap[it.key()]], it.value());
+                }
+                for (auto it = savedMeta.rxnRoles.constBegin(); it != savedMeta.rxnRoles.constEnd(); ++it) {
+                    if (atomMap[it.key()] >= 0) mol.setAtomRxnRole(newOrder[atomMap[it.key()]], it.value());
+                }
+                for (auto it = savedMeta.queryLists.constBegin(); it != savedMeta.queryLists.constEnd(); ++it) {
+                    if (atomMap[it.key()] >= 0) {
+                        mol.setAtomQueryListFromNumbers(newOrder[atomMap[it.key()]], it.value().atomicNumbers, it.value().notList);
+                    }
+                }
+                for (const SavedBondRC& brc : savedMeta.bondRCs) {
+                    const int ma = atomMap[brc.ordA], mb = atomMap[brc.ordB];
+                    if (ma < 0 || mb < 0) continue;
+                    const BondId nbid = mol.findBond(newOrder[ma], newOrder[mb]);
+                    const int oldOrd = savedMeta.oldBonds.value(qMakePair(brc.ordA, brc.ordB));
+                    if (nbid >= 0 && ordersMatch(oldOrd, mol.bondOrder(nbid))) {
+                        mol.setBondReactingCenter(nbid, brc.rc);
+                    }
+                }
+            }
+        }
     }
 
     // Restore contracted state and M SMT display labels on recreated superatom S-groups.
@@ -5500,14 +5637,12 @@ bool DocumentState::deserializeMol(const QString& data, bool centerOnPage, bool 
     auto before = std::make_shared<MoleculeSnapshot>(mol.snapshot());
     auto beforeBio = std::make_shared<BiopolymerState>(m_biopolymerState);
     const QList<AnnotationLink> beforeLinks = m_annotationLinks;
-    const QList<StructureInfo> oldStructs =
-        (preserveExtensions && !beforeLinks.isEmpty())
-            ? StructureScope::structures(mol, m_drawingStyle.bondLength)
-            : QList<StructureInfo>();
     EditCommand cmd;
     cmd.biopolymerAuthoritative = true;
-    cmd.execute = [this, &mol, data, centerOnPage, preserveExtensions, sdfFields, beforeLinks, oldStructs]() {
-        mol.loadFrom(data, preserveExtensions, preserveExtensions);
+    cmd.execute = [this, &mol, data, centerOnPage, preserveExtensions, sdfFields, beforeLinks]() {
+        QHash<AtomId, AtomId> atomRemap;
+        mol.loadFrom(data, preserveExtensions, preserveExtensions,
+                     (preserveExtensions && !beforeLinks.isEmpty()) ? &atomRemap : nullptr);
         if (!preserveExtensions) {
             m_annotationLinks.clear();
             mol.setSdfFields(sdfFields);
@@ -5520,52 +5655,33 @@ bool DocumentState::deserializeMol(const QString& data, bool centerOnPage, bool 
                 syncAndClampBiopolymerHighWater();
             }
             if (!beforeLinks.isEmpty()) {
-                const QList<StructureInfo> newStructs = StructureScope::structures(mol, m_drawingStyle.bondLength);
-                struct PairCandidate {
-                    int oldIdx = 0;
-                    int newIdx = 0;
-                    double dist = 0.0;
-                };
-                QList<PairCandidate> pairs;
-                pairs.reserve(oldStructs.size() * newStructs.size());
-                for (int i = 0; i < oldStructs.size(); ++i) {
-                    for (int j = 0; j < newStructs.size(); ++j) {
-                        const QPointF d = newStructs[j].bbox.center() - oldStructs[i].bbox.center();
-                        pairs.append({i, j, std::hypot(d.x(), d.y())});
-                    }
-                }
-                std::sort(pairs.begin(), pairs.end(), [](const PairCandidate& a, const PairCandidate& b) {
-                    if (a.dist != b.dist) return a.dist < b.dist;
-                    if (a.oldIdx != b.oldIdx) return a.oldIdx < b.oldIdx;
-                    return a.newIdx < b.newIdx;
-                });
-                QSet<int> usedOld;
-                QSet<int> usedNew;
-                QList<AnnotationLinkRemap> remaps;
-                for (const PairCandidate& p : pairs) {
-                    if (usedOld.contains(p.oldIdx) || usedNew.contains(p.newIdx)) continue;
-                    usedOld.insert(p.oldIdx);
-                    usedNew.insert(p.newIdx);
-                    remaps.append({oldStructs[p.oldIdx].atomIds, newStructs[p.newIdx].atomIds});
-                }
                 m_annotationLinks.clear();
-                for (const AnnotationLink& link : beforeLinks) {
-                    int bestIdx = -1;
-                    double bestScore = 0.0;
-                    for (int i = 0; i < remaps.size(); ++i) {
-                        const double score = annotationJaccard(link.lastAtomIds, remaps[i].oldAtomIds);
-                        if (score > bestScore) {
-                            bestScore = score;
-                            bestIdx = i;
+                if (!atomRemap.isEmpty()) {
+                    const QList<StructureInfo> newStructs = StructureScope::structures(mol, m_drawingStyle.bondLength);
+                    for (const AnnotationLink& link : beforeLinks) {
+                        QList<AtomId> mappedAtoms;
+                        for (AtomId oldAid : link.lastAtomIds) {
+                            const auto it = atomRemap.constFind(oldAid);
+                            if (it != atomRemap.constEnd()) mappedAtoms.append(it.value());
                         }
-                    }
-                    if (bestIdx >= 0) {
-                        AnnotationLink updated = link;
-                        QList<AtomId> sorted = remaps[bestIdx].newAtomIds;
-                        std::sort(sorted.begin(), sorted.end());
-                        sorted.erase(std::unique(sorted.begin(), sorted.end()), sorted.end());
-                        updated.lastAtomIds = sorted;
-                        m_annotationLinks.append(std::move(updated));
+                        if (mappedAtoms.isEmpty()) continue;
+                        int bestIdx = -1;
+                        double bestScore = 0.0;
+                        for (int i = 0; i < newStructs.size(); ++i) {
+                            const double score = annotationJaccard(mappedAtoms, newStructs[i].atomIds);
+                            if (score > bestScore) {
+                                bestScore = score;
+                                bestIdx = i;
+                            }
+                        }
+                        if (bestIdx >= 0) {
+                            AnnotationLink updated = link;
+                            QList<AtomId> sorted = newStructs[bestIdx].atomIds;
+                            std::sort(sorted.begin(), sorted.end());
+                            sorted.erase(std::unique(sorted.begin(), sorted.end()), sorted.end());
+                            updated.lastAtomIds = sorted;
+                            m_annotationLinks.append(std::move(updated));
+                        }
                     }
                 }
             }

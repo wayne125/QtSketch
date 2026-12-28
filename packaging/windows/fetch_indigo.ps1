@@ -59,11 +59,23 @@ function Find-MsvcTool([string]$Name) {
 $Dumpbin = Find-MsvcTool 'dumpbin.exe'
 $LibExe = Find-MsvcTool 'lib.exe'
 
+function Invoke-WithRetry([scriptblock]$Action, [int]$MaxAttempts = 4) {
+    for ($attempt = 1; $attempt -le $MaxAttempts; $attempt++) {
+        try {
+            return & $Action
+        } catch {
+            if ($attempt -eq $MaxAttempts) { throw }
+            Write-Warning "Download attempt $attempt failed ($($_.Exception.Message)); retrying..."
+            Start-Sleep -Seconds (2 * $attempt)
+        }
+    }
+}
+
 $Tmp = Join-Path ([IO.Path]::GetTempPath()) ("qtsketch-indigo-" + [Guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Force -Path $Tmp, $LibDir | Out-Null
 Remove-Item -LiteralPath $Marker -ErrorAction SilentlyContinue
 try {
-    $meta = Invoke-RestMethod -Uri "https://pypi.org/pypi/epam.indigo/$Ver/json" -UserAgent $UserAgent -TimeoutSec 60
+    $meta = Invoke-WithRetry { Invoke-RestMethod -Uri "https://pypi.org/pypi/epam.indigo/$Ver/json" -UserAgent $UserAgent -TimeoutSec 60 }
     $chosen = $meta.urls | Where-Object { $_.filename -like '*-win_amd64.whl' } | Select-Object -First 1
     if (-not $chosen) { throw "No Windows x86_64 wheel found for epam.indigo==$Ver" }
     if (-not $chosen.url.StartsWith('https://')) { throw "Refusing non-HTTPS wheel URL: $($chosen.url)" }
@@ -72,7 +84,7 @@ try {
 
     # A wheel is a zip archive; Expand-Archive only accepts the .zip extension.
     $whl = Join-Path $Tmp 'indigo-wheel.zip'
-    Invoke-WebRequest -Uri $chosen.url -OutFile $whl -UserAgent $UserAgent -UseBasicParsing -TimeoutSec 300
+    Invoke-WithRetry { Invoke-WebRequest -Uri $chosen.url -OutFile $whl -UserAgent $UserAgent -UseBasicParsing -TimeoutSec 300 } | Out-Null
     $actual = (Get-FileHash -LiteralPath $whl -Algorithm SHA256).Hash.ToLowerInvariant()
     if ($actual -ne $expected.ToLowerInvariant()) {
         throw "SHA-256 mismatch for $($chosen.filename): $actual != $expected"
@@ -115,7 +127,7 @@ try {
         New-Item -ItemType Directory -Force -Path (Split-Path -Parent $Target) | Out-Null
         $part = "$Target.part"
         Remove-Item -LiteralPath $part -ErrorAction SilentlyContinue
-        Invoke-WebRequest -Uri $Url -OutFile $part -UserAgent $UserAgent -UseBasicParsing -TimeoutSec 120
+        Invoke-WithRetry { Invoke-WebRequest -Uri $Url -OutFile $part -UserAgent $UserAgent -UseBasicParsing -TimeoutSec 120 } | Out-Null
         Move-Item -LiteralPath $part -Destination $Target -Force
     }
     $Raw = "https://raw.githubusercontent.com/epam/Indigo/indigo-$Ver"

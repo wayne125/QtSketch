@@ -52,6 +52,7 @@ QString directionLabelForType(PolymerType type) {
 
 PolymerType parsePolymerTypeArg(const QString& s) {
     const QString up = s.trimmed().toUpper();
+    if (up.isEmpty() || up == QLatin1String("AUTO") || up == QLatin1String("UNKNOWN")) return PolymerType::Unknown;
     if (up == QLatin1String("DNA")) return PolymerType::DNA;
     if (up == QLatin1String("RNA")) return PolymerType::RNA;
     if (up == QLatin1String("PEPTIDE") || up == QLatin1String("PROTEIN")) return PolymerType::Peptide;

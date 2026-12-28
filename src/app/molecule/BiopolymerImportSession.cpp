@@ -517,6 +517,21 @@ ParseResult BiopolymerImportSession::parseFastaInternal(const QString& text) {
     ParsedChain* currentChain = nullptr;
     
     auto finalizeFastaChain = [&](ParsedChain* chainPtr) {
+        if (chainPtr->monomers.size() > 1 && chainPtr->monomers.last().symbol == QLatin1String("*")) {
+            QString prefixSymbols;
+            for (int i = 0; i < chainPtr->monomers.size() - 1; ++i) {
+                prefixSymbols.append(chainPtr->monomers[i].symbol);
+            }
+            if (inferChainPolymerType(prefixSymbols, m_options.defaultPolymerType) == PolymerType::Peptide) {
+                const ParsedMonomer stop = chainPtr->monomers.takeLast();
+                result.issues.append({
+                    ImportIssueSeverity::Warning, QStringLiteral("STOP_CODON_TRIMMED"),
+                    QStringLiteral("Trimmed trailing translation stop codon '*'"),
+                    stop.location,
+                    QStringLiteral("Verify the C-terminal residue after stop codon removal")
+                });
+            }
+        }
         QString rawSymbols;
         for (const ParsedMonomer& m : chainPtr->monomers) rawSymbols.append(m.symbol);
         chainPtr->polymerType = inferChainPolymerType(rawSymbols, m_options.defaultPolymerType);
@@ -710,10 +725,19 @@ ParseResult BiopolymerImportSession::parseSequenceInternal(const QString& text) 
         return result;
     }
     
+    bool trimTrailingStop = false;
+    QString effectiveSeq = sequence;
+    if (sequence.size() > 1 && sequence.endsWith(QLatin1Char('*'))) {
+        const QString prefix = sequence.left(sequence.size() - 1);
+        if (inferChainPolymerType(prefix, m_options.defaultPolymerType) == PolymerType::Peptide) {
+            trimTrailingStop = true;
+            effectiveSeq = prefix;
+        }
+    }
     ParsedChain chain;
     chain.name = "A";
     chain.originalName = "A";
-    chain.polymerType = inferChainPolymerType(sequence, m_options.defaultPolymerType);
+    chain.polymerType = inferChainPolymerType(effectiveSeq, m_options.defaultPolymerType);
     chain.polymerTypeStr = BiopolymerState::polymerTypeToString(chain.polymerType);
     chain.headerLocation = SourceLocation{1, 1, 0, ""};
     chain.bodyLocation = SourceLocation{1, 1, 0, ""};
@@ -722,6 +746,7 @@ ParseResult BiopolymerImportSession::parseSequenceInternal(const QString& text) 
     
     const QStringList lines = text.split(QLatin1Char('\n'));
     int lineNum = 0;
+    int seenSymbols = 0;
     for (const QString& line : lines) {
         ++lineNum;
         int col = 0;
@@ -730,7 +755,17 @@ ParseResult BiopolymerImportSession::parseSequenceInternal(const QString& text) 
             ++col;
             if (rawCh.isSpace() || rawCh == QLatin1Char('-') || rawCh == QLatin1Char('_') ||
                 rawCh == QLatin1Char('.') || rawCh == QLatin1Char(',')) continue;
+            ++seenSymbols;
             const QString symbol(1, rawCh.toUpper());
+            if (trimTrailingStop && seenSymbols == sequence.size() && symbol == QLatin1String("*")) {
+                result.issues.append({
+                    ImportIssueSeverity::Warning, QStringLiteral("STOP_CODON_TRIMMED"),
+                    QStringLiteral("Trimmed trailing translation stop codon '*'"),
+                    SourceLocation{lineNum, col, 0, QStringLiteral("sequence")},
+                    QStringLiteral("Verify the C-terminal residue after stop codon removal")
+                });
+                continue;
+            }
 
             ParsedMonomer monomer;
             monomer.symbol = symbol;

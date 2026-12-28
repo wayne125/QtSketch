@@ -126,6 +126,7 @@ Rectangle {
                 return
             }
         }
+        root.commitActiveEditor(false)
         const raw = root.sketch.analyzeReactionJson()
         let parsed = null
         try {

@@ -6,6 +6,7 @@
 #include "EditCommand.h"
 #include <QList>
 #include <QString>
+#include <memory>
 #include <utility>
 
 class DocumentState;
@@ -20,9 +21,9 @@ EditCommand makeBioOnlyCommand(DocumentState& doc,
                                const BiopolymerState& beforeBio,
                                const BiopolymerState& afterBio);
 EditCommand makeMolAndBioCommand(DocumentState& doc,
-                                 const MoleculeSnapshot& beforeMol,
+                                 const std::shared_ptr<MoleculeSnapshot>& beforeMol,
+                                 const std::shared_ptr<MoleculeSnapshot>& afterMol,
                                  const BiopolymerState& beforeBio,
-                                 const MoleculeSnapshot& afterMol,
                                  const BiopolymerState& afterBio);
 bool validateChainEditableForR1(const BiopolymerState& state, int chainId, QString* outReason = nullptr);
 std::pair<EditCommand, int> insertAtPositionInternal(DocumentState& doc,

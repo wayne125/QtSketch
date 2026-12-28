@@ -116,8 +116,34 @@ std::pair<EditCommand, int> BiopolymerStateMutator::addResidue(int chainId,
         const int rid = candidateBio.addResidue(chainId, id);
         if (rid < 0) return {EditCommand{}, -1};
         candidateBio.setResidueAtoms(rid, atomIds);
-        if (chain->residueIds.isEmpty() &&
-            !adapter.validateChainExpansion(m_document.molecule(), candidateBio, chainId)) {
+        if (!chain->residueIds.isEmpty()) {
+            const int prevRid = chain->residueIds.last();
+            const QList<AtomId> prevAtoms = liveBio.atomsOwnedByResidue(prevRid);
+            const QSet<AtomId> prevSet(prevAtoms.begin(), prevAtoms.end());
+            BondId foundBond = -1;
+            int bondCount = 0;
+            for (BondId bid : m_document.molecule().bondIds()) {
+                AtomId a = -1, b = -1;
+                if (!m_document.molecule().bondEndpoints(bid, a, b)) continue;
+                const bool prevToNew = prevSet.contains(a) && seen.contains(b);
+                const bool newToPrev = prevSet.contains(b) && seen.contains(a);
+                if (prevToNew || newToPrev) {
+                    if (m_document.molecule().bondOrder(bid) == 1) {
+                        foundBond = bid;
+                        ++bondCount;
+                    } else {
+                        bondCount = 2; // reject non-single junction
+                        break;
+                    }
+                }
+            }
+            if (bondCount != 1 || foundBond < 0) return {EditCommand{}, -1};
+            candidateBio.setResidueConnection(
+                prevRid, rid, foundBond,
+                chain->polymerType == PolymerType::Peptide ? QStringLiteral("peptide")
+                                                           : QStringLiteral("phosphodiester"));
+        }
+        if (!adapter.validateChainExpansion(m_document.molecule(), candidateBio, chainId)) {
             return {EditCommand{}, -1};
         }
         return {makeBioOnlyCommand(m_document, beforeBio, candidateBio), rid};

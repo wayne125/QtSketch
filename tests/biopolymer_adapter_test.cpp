@@ -461,6 +461,16 @@ private slots:
             QCOMPARE(mol.bondCount(), bonds0 + p3Ok.createdBondIds.size());
         }
     }
+
+    void test_constitutionalIsomersNotConflatedByTemplateValidation() {
+        const IndigoMonomerAdapter adapter;
+        EditableMolecule mol;
+        const ExpansionResult ile = adapter.expandMonomer(
+            mol, QStringLiteral("I"), PolymerType::Peptide, 0.0, 0.0, false, 1.5);
+        QVERIFY2(ile.success, qPrintable(ile.errorMessage));
+        QVERIFY(adapter.validateResidueAtomsForTemplate(mol, PolymerType::Peptide, QStringLiteral("I"), ile.createdAtomIds));
+        QVERIFY(!adapter.validateResidueAtomsForTemplate(mol, PolymerType::Peptide, QStringLiteral("L"), ile.createdAtomIds));
+    }
 };
 
 QTEST_MAIN(BiopolymerAdapterTest)

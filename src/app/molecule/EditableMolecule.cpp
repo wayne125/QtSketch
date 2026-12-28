@@ -77,7 +77,9 @@ void EditableMolecule::assignFreshAtomBondIds() {
     }
 }
 
-bool EditableMolecule::loadFrom(const QString& molfileOrSmiles, bool preserveEzIntent, bool preserveExtensionData) {
+bool EditableMolecule::loadFrom(const QString& molfileOrSmiles, bool preserveEzIntent,
+                                bool preserveExtensionData, QHash<AtomId, AtomId>* outAtomRemap) {
+    if (outAtomRemap) outAtomRemap->clear();
     activateSession();
 
     // Old atoms are described by Indigo-order ordinal. Atom and bond metadata is carried over
@@ -244,7 +246,16 @@ bool EditableMolecule::loadFrom(const QString& molfileOrSmiles, bool preserveEzI
                 ok = bondEndpointSetsMatch(mappedOld, newBonds);
             }
         }
-        if (ok) atomMap = map;
+        if (ok) {
+            atomMap = map;
+            if (outAtomRemap) {
+                for (int i = 0; i < oldAtoms.size() && i < map.size(); ++i) {
+                    if (map[i] >= 0 && map[i] < newAtoms.size()) {
+                        outAtomRemap->insert(oldAtoms[i], newAtoms[map[i]]);
+                    }
+                }
+            }
+        }
     }
 
     // The new bond between the atoms of an old one; -1 when there is none or its order changed.

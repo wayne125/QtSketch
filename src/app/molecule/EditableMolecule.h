@@ -214,7 +214,8 @@ public:
     // each double bond's already-recorded "was E/Z ever deliberately specified" value instead
     // of re-deriving it from the incoming data's own (possibly layout-fabricated) coordinates.
     // False (the default) for a genuinely new document, where fresh capture is correct.
-    bool loadFrom(const QString& molfileOrSmiles, bool preserveEzIntent = false, bool preserveExtensionData = false);
+    bool loadFrom(const QString& molfileOrSmiles, bool preserveEzIntent = false,
+                  bool preserveExtensionData = false, QHash<AtomId, AtomId>* outAtomRemap = nullptr);
 
     QMap<int, int> ezIntentByBondOrder() const;
     void setEzIntentByBondOrder(const QMap<int, int>& ordToStereo);

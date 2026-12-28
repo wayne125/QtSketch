@@ -198,6 +198,47 @@ static void test_stoichiometryMath() {
         "var cProd = recalculate(prodComps, pSt);");
     CHECK(run(js, "Math.abs(cProd.rows[1].mmol - 20.0) < 1e-6 && Math.abs(cProd.rows[1].yieldPct - 100.0) < 0.05") == QLatin1String("true"),
           "product equiv 2.0 gives 20.0 mmol theoretical and 100.0% yield");
+
+    // Regression: two same-formula reactants preserve A vs B specs across single-reactant replacement and full reload.
+    run(js,
+        "var dupBase = ["
+        "  { index: 0, role: 'Reactant', name: 'IsoA', formula: 'C4H10O', mw: 74.12, atomIds: [1, 2] },"
+        "  { index: 1, role: 'Reactant', name: 'IsoB', formula: 'C4H10O', mw: 74.12, atomIds: [3, 4] },"
+        "  { index: 2, role: 'Product',  name: 'Prod', formula: 'C4H8O',  mw: 72.11, atomIds: [5, 6] }"
+        "];"
+        "var dupSt = reconcileState(dupBase, createDefaultState());"
+        "dupSt = setSpec(dupSt, 'comp:1', 'spec-A');"
+        "dupSt = setSpec(dupSt, 'comp:3', 'spec-B');"
+        "var dupReplaced = ["
+        "  { index: 0, role: 'Reactant', name: 'IsoA', formula: 'C4H10O', mw: 74.12, atomIds: [101, 102] },"
+        "  dupBase[1],"
+        "  dupBase[2]"
+        "];"
+        "var dupAfterOne = recalculate(dupReplaced, dupSt);"
+        "var dupSt1 = reconcileState(dupReplaced, dupSt);"
+        "var dupReload = ["
+        "  { index: 0, role: 'Reactant', name: 'IsoA', formula: 'C4H10O', mw: 74.12, atomIds: [201, 202] },"
+        "  { index: 1, role: 'Reactant', name: 'IsoB', formula: 'C4H10O', mw: 74.12, atomIds: [203, 204] },"
+        "  { index: 2, role: 'Product',  name: 'Prod', formula: 'C4H8O',  mw: 72.11, atomIds: [205, 206] }"
+        "];"
+        "var dupAfterReload = recalculate(dupReload, dupSt1);");
+    CHECK(run(js, "dupAfterOne.rows[0].spec === 'spec-A' && dupAfterOne.rows[1].spec === 'spec-B' && dupAfterReload.rows[0].spec === 'spec-A' && dupAfterReload.rows[1].spec === 'spec-B'") == QLatin1String("true"),
+          "same-formula reactants preserve A vs B specs without swapping across replacement and reload");
+
+    // Regression: setLimiting keeps weighed bench mmol/mg and renormalizes non-product equivalents.
+    run(js,
+        "var limComps = ["
+        "  { index: 0, role: 'Reactant', name: 'A', formula: 'C2H6O', mw: 46.07, atomIds: [1, 2] },"
+        "  { index: 1, role: 'Reactant', name: 'B', formula: 'C2H4O2', mw: 60.05, atomIds: [3, 4] },"
+        "  { index: 2, role: 'Product',  name: 'P', formula: 'C4H8O2', mw: 88.11, atomIds: [5, 6] }"
+        "];"
+        "var limSt = reconcileState(limComps, createDefaultState());"
+        "limSt = setMmol(limComps, limSt, 'comp:1', 10.0);"
+        "limSt = setEquiv(limComps, limSt, 'comp:3', 2.0);"
+        "var limSwitched = setLimiting(limComps, limSt, 'comp:3');"
+        "var limCalc = recalculate(limComps, limSwitched);");
+    CHECK(run(js, "limCalc.limitingKey === 'comp:3' && Math.abs(limCalc.rows[0].mmol - 10.0) < 1e-6 && Math.abs(limCalc.rows[1].mmol - 20.0) < 1e-6 && Math.abs(limCalc.rows[0].equiv - 0.5) < 1e-6 && Math.abs(limCalc.rows[1].equiv - 1.0) < 1e-6") == QLatin1String("true"),
+          "setLimiting preserves bench mmol and renormalizes non-product equivalents");
 }
 
 static void test_textFormatting() {

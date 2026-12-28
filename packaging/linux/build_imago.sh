@@ -34,11 +34,11 @@ trap 'rm -rf "$TMP"' EXIT
 mkdir -p "$TMP/src/third_party/indigo" "$TMP/src/third_party/opencv"
 
 echo "Downloading pinned Imago, Indigo, and OpenCV source archives..."
-curl -fsSL "https://codeload.github.com/epam/Imago/tar.gz/$IMAGO_COMMIT" \
+curl -fsSL --retry 4 --retry-delay 2 --retry-all-errors "https://codeload.github.com/epam/Imago/tar.gz/$IMAGO_COMMIT" \
     | tar -xz -C "$TMP/src" --strip-components=1
-curl -fsSL "https://codeload.github.com/epam/Indigo/tar.gz/$INDIGO_SUBMODULE_COMMIT" \
+curl -fsSL --retry 4 --retry-delay 2 --retry-all-errors "https://codeload.github.com/epam/Indigo/tar.gz/$INDIGO_SUBMODULE_COMMIT" \
     | tar -xz -C "$TMP/src/third_party/indigo" --strip-components=1
-curl -fsSL "https://codeload.github.com/opencv/opencv/tar.gz/$OPENCV_SUBMODULE_COMMIT" \
+curl -fsSL --retry 4 --retry-delay 2 --retry-all-errors "https://codeload.github.com/opencv/opencv/tar.gz/$OPENCV_SUBMODULE_COMMIT" \
     | tar -xz -C "$TMP/src/third_party/opencv" --strip-components=1
 
 # Skip optional CLI tools/bindings (which require Freetype/Java) since we only build target imago-c.
