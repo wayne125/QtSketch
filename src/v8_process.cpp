@@ -48,15 +48,30 @@ double V8Process::bondLength() const {
 }
 
 QString V8Process::docFontFamily() const {
-    return m_docState->drawingStyle().fontFamily;
+    const DrawingStyle& ds = m_docState->drawingStyle();
+    return !ds.captionFontFamily.trimmed().isEmpty() ? ds.captionFontFamily : ds.fontFamily;
 }
 
 int V8Process::docFontSize() const {
-    return m_docState->drawingStyle().fontSize;
+    const DrawingStyle& ds = m_docState->drawingStyle();
+    const double pt = ds.captionFontSizePt > 0.0 ? ds.captionFontSizePt : ds.effectiveAtomFontSizePt();
+    return std::max(1, qRound(pt));
 }
 
 bool V8Process::docMonochrome() const {
-    return m_docState->drawingStyle().monochrome;
+    return m_docState->drawingStyle().effectiveColorMode() == DrawingStyle::ColorMode::Monochrome;
+}
+
+bool V8Process::docShowExplicitH() const {
+    return m_docState->drawingStyle().showExplicitH || m_docState->showExplicitH();
+}
+
+QVariantMap V8Process::drawingStyleMap() const {
+    return m_docState->drawingStyle().toJson().toVariantMap();
+}
+
+QVariantMap V8Process::pageSettingsMap() const {
+    return m_docState->pageSettings().toJson().toVariantMap();
 }
 
 MSFacade* V8Process::ms() const {
@@ -68,24 +83,23 @@ BiopolymerWorkspace* V8Process::bio() const {
 }
 
 void V8Process::applyLocalState(const QString &resultTag) {
+    const DrawingStyle& ds = m_docState->drawingStyle();
     RenderPrimitives prims = RenderPrimitiveBuilder::build(
         m_docState->molecule(),
-        m_docState->showExplicitH(),
-        m_docState->drawingStyle().bondLength);
+        m_docState->showExplicitH() || ds.showExplicitH,
+        ds.bondLength,
+        ds.carbonDisplay);
     m_primitives = renderPrimitivesToVariant(prims);
     m_selection = selectionStateToVariant(m_docState->selection());
     if (m_bio) m_bio->onDocumentChanged();
     emit primitivesChanged();
     emit selectionChanged();
-    // resultTag lets a caller mark this update as not a structural edit (e.g.
-    // "selectionOnly" for pure selection changes) -- MainWindow.qml's onStateUpdated
-    // uses this to avoid invalidating a just-generated IUPAC name on a selection-only
-    // update, the same mechanism already used for "stereoUpdated"/"checkUpdated".
     emit stateUpdated(m_primitives, m_selection, m_docState->isDirty(),
                        m_docState->canUndo(), m_docState->canRedo(),
                        resultTag.isEmpty() ? QVariant() : QVariant(resultTag));
     emit bondLengthChanged();
     emit drawingStyleChanged();
+    emit pageSettingsChanged();
 }
 
 QString V8Process::buildSdfBatchListJson() const {
@@ -1119,8 +1133,8 @@ void V8Process::deleteText(int id) {
 }
 void V8Process::setDefaultFontStyle(const QString& fontFamily, int fontSize) {
     DrawingStyle s = m_docState->drawingStyle();
-    if (!fontFamily.trimmed().isEmpty()) s.fontFamily = fontFamily.trimmed();
-    if (fontSize >= 6 && fontSize <= 72) s.fontSize = fontSize;
+    if (!fontFamily.trimmed().isEmpty()) s.captionFontFamily = fontFamily.trimmed();
+    if (fontSize >= 6 && fontSize <= 72) s.captionFontSizePt = static_cast<double>(fontSize);
     m_docState->setDrawingStyle(s);
     applyLocalState();
 }
@@ -1320,10 +1334,11 @@ bool V8Process::importKetAtPosition(const QString& ket, double cx, double cy) {
 }
 
 bool V8Process::copyAsImage() {
+    const DrawingStyle& ds = m_docState->drawingStyle();
     RenderPrimitives prims = RenderPrimitiveBuilder::build(
-        m_docState->molecule(), m_docState->showExplicitH(), m_docState->drawingStyle().bondLength);
+        m_docState->molecule(), m_docState->showExplicitH() || ds.showExplicitH, ds.bondLength, ds.carbonDisplay);
     RenderScene scene;
-    if (!scene.build(prims, m_docState->drawingStyle(), m_docState->pageSettings())) return false;
+    if (!scene.build(prims, ds, m_docState->pageSettings())) return false;
     PngExporter exporter;
     exporter.setResolution(300);
     exporter.setBackgroundColor(Qt::white);
@@ -1638,83 +1653,46 @@ bool V8Process::saveProject(const QUrl& fileUrl) {
 }
 
 QJsonObject V8Process::getDrawingStyle() const {
-    const DrawingStyle& style = m_docState->drawingStyle();
-    QJsonObject obj;
-    obj["bondLength"] = style.bondLength;
-    obj["lineWidth"] = style.lineWidth;
-    obj["fontFamily"] = style.fontFamily;
-    obj["fontSize"] = style.fontSize;
-    obj["monochrome"] = style.monochrome;
-    obj["modelToMmScale"] = style.modelToMmScale;
-    return obj;
+    return m_docState->drawingStyle().toJson();
 }
 
 void V8Process::setDrawingStyle(const QJsonObject& style) {
-    // Start from the document's current style so a partial update (e.g. {lineWidth: 2})
-    // leaves the other fields alone, and a getDrawingStyle() round trip keeps modelToMmScale.
-    DrawingStyle ds = m_docState->drawingStyle();
-    if (style.contains("bondLength")) ds.bondLength = style["bondLength"].toDouble();
-    if (style.contains("lineWidth")) ds.lineWidth = style["lineWidth"].toDouble();
-    if (style.contains("fontFamily")) ds.fontFamily = style["fontFamily"].toString();
-    if (style.contains("fontSize")) ds.fontSize = style["fontSize"].toInt();
-    if (style.contains("monochrome")) ds.monochrome = style["monochrome"].toBool();
+    DrawingStyle ds = DrawingStyle::fromJson(style, m_docState->drawingStyle(), /*allowLegacyCaptionFallback=*/false);
+    ds.modelToMmScale = m_docState->drawingStyle().modelToMmScale;
     m_docState->setDrawingStyle(ds);
     applyLocalState();
 }
 
-void V8Process::applyDrawingStyleWithRescale(const QJsonObject& style) {
-    DrawingStyle ds;
-    if (style.contains("bondLength")) ds.bondLength = style["bondLength"].toDouble();
-    else ds.bondLength = m_docState->drawingStyle().bondLength;
-    if (style.contains("lineWidth")) ds.lineWidth = style["lineWidth"].toDouble();
-    else ds.lineWidth = m_docState->drawingStyle().lineWidth;
-    if (style.contains("fontFamily")) ds.fontFamily = style["fontFamily"].toString();
-    else ds.fontFamily = m_docState->drawingStyle().fontFamily;
-    if (style.contains("fontSize")) ds.fontSize = style["fontSize"].toInt();
-    else ds.fontSize = m_docState->drawingStyle().fontSize;
-    if (style.contains("monochrome")) ds.monochrome = style["monochrome"].toBool();
-    else ds.monochrome = m_docState->drawingStyle().monochrome;
-    
-    // Copy over the current modelToMmScale to preserve physical scale
+void V8Process::syncDrawingStyleDirect(const QJsonObject& style) {
+    DrawingStyle ds = DrawingStyle::fromJson(style, m_docState->drawingStyle(), /*allowLegacyCaptionFallback=*/false);
     ds.modelToMmScale = m_docState->drawingStyle().modelToMmScale;
-    
-    m_docState->applyDrawingStyleWithRescale(ds);
+    m_docState->setDrawingStyleDirect(ds);
+    emit drawingStyleChanged();
+    emit bondLengthChanged();
+}
+
+void V8Process::applyDrawingStyleWithRescale(const QJsonObject& style, bool rescaleExisting) {
+    DrawingStyle ds = DrawingStyle::fromJson(style, m_docState->drawingStyle(), /*allowLegacyCaptionFallback=*/false);
+    // Always preserve the document's fixed physical scale across style changes.
+    ds.modelToMmScale = m_docState->drawingStyle().modelToMmScale;
+    m_docState->applyDrawingStyleWithRescale(ds, rescaleExisting);
     applyLocalState();
 }
 
 QJsonObject V8Process::getPageSettings() const {
-    const PageSettings& settings = m_docState->pageSettings();
-    QJsonObject obj;
-    obj["widthMm"] = settings.widthMm;
-    obj["heightMm"] = settings.heightMm;
-    obj["marginLeftMm"] = settings.marginLeftMm;
-    obj["marginRightMm"] = settings.marginRightMm;
-    obj["marginTopMm"] = settings.marginTopMm;
-    obj["marginBottomMm"] = settings.marginBottomMm;
-    return obj;
+    return m_docState->pageSettings().toJson();
 }
 
 void V8Process::setPageSettings(const QJsonObject& settings) {
-    PageSettings ps;
-    if (settings.contains("widthMm")) ps.widthMm = settings["widthMm"].toDouble();
-    if (settings.contains("heightMm")) ps.heightMm = settings["heightMm"].toDouble();
-    if (settings.contains("marginLeftMm")) ps.marginLeftMm = settings["marginLeftMm"].toDouble();
-    if (settings.contains("marginRightMm")) ps.marginRightMm = settings["marginRightMm"].toDouble();
-    if (settings.contains("marginTopMm")) ps.marginTopMm = settings["marginTopMm"].toDouble();
-    if (settings.contains("marginBottomMm")) ps.marginBottomMm = settings["marginBottomMm"].toDouble();
+    const PageSettings ps = PageSettings::fromJson(settings, m_docState->pageSettings());
     m_docState->setPageSettings(ps);
     applyLocalState();
 }
 
 void V8Process::syncPageSettingsDirect(const QJsonObject& settings) {
-    PageSettings ps = m_docState->pageSettings();
-    if (settings.contains("widthMm")) ps.widthMm = settings["widthMm"].toDouble();
-    if (settings.contains("heightMm")) ps.heightMm = settings["heightMm"].toDouble();
-    if (settings.contains("marginLeftMm")) ps.marginLeftMm = settings["marginLeftMm"].toDouble();
-    if (settings.contains("marginRightMm")) ps.marginRightMm = settings["marginRightMm"].toDouble();
-    if (settings.contains("marginTopMm")) ps.marginTopMm = settings["marginTopMm"].toDouble();
-    if (settings.contains("marginBottomMm")) ps.marginBottomMm = settings["marginBottomMm"].toDouble();
+    const PageSettings ps = PageSettings::fromJson(settings, m_docState->pageSettings());
     m_docState->setPageSettingsDirect(ps);
+    emit pageSettingsChanged();
 }
 
 QString V8Process::analyzeReactionJson() const {

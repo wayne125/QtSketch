@@ -44,6 +44,7 @@ static QVariantMap atomPrimToVariant(const AtomPrim& a) {
     m["atomicTitle"] = a.atomicTitle;
     m["atomicMass"] = a.atomicMass;
     m["implicitHCount"] = a.implicitHCount;
+    m["degree"] = a.degree;
     m["hOnLeft"] = a.hOnLeft;
     m["isotope"] = a.isotope;
     m["radical"] = a.radical;

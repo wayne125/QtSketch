@@ -418,18 +418,36 @@ void DocumentState::setDrawingStyle(const DrawingStyle& style) {
     if (newStyle.modelToMmScale <= 0) {
         newStyle.modelToMmScale = m_drawingStyle.modelToMmScale;
     }
-    if (m_drawingStyle == newStyle) {
+    if (m_drawingStyle == newStyle && m_showExplicitH == newStyle.showExplicitH) {
         return;
     }
 
     DrawingStyle oldStyle = m_drawingStyle;
+    const bool oldShowH = m_showExplicitH;
+    const bool changesShowH = (oldStyle.showExplicitH != newStyle.showExplicitH);
     EditCommand cmd;
     cmd.affectsChemistry = false;
-    cmd.execute = [this, newStyle]() {
-        m_drawingStyle = newStyle;
+    cmd.execute = [this, newStyle, changesShowH]() {
+        if (changesShowH) {
+            m_drawingStyle = newStyle;
+            m_showExplicitH = newStyle.showExplicitH;
+        } else {
+            const bool keepH = m_showExplicitH;
+            m_drawingStyle = newStyle;
+            m_drawingStyle.showExplicitH = keepH;
+            m_showExplicitH = keepH;
+        }
     };
-    cmd.invert = [this, oldStyle]() {
-        m_drawingStyle = oldStyle;
+    cmd.invert = [this, oldStyle, oldShowH, changesShowH]() {
+        if (changesShowH) {
+            m_drawingStyle = oldStyle;
+            m_showExplicitH = oldShowH;
+        } else {
+            const bool keepH = m_showExplicitH;
+            m_drawingStyle = oldStyle;
+            m_drawingStyle.showExplicitH = keepH;
+            m_showExplicitH = keepH;
+        }
     };
     executeCommand(std::move(cmd));
 }
@@ -440,9 +458,10 @@ void DocumentState::setDrawingStyleDirect(const DrawingStyle& style) {
         newStyle.modelToMmScale = m_drawingStyle.modelToMmScale;
     }
     m_drawingStyle = newStyle;
+    m_showExplicitH = newStyle.showExplicitH;
 }
 
-void DocumentState::applyDrawingStyleWithRescale(const DrawingStyle& style) {
+void DocumentState::applyDrawingStyleWithRescale(const DrawingStyle& style, bool rescaleExisting) {
     // undo divides by this
     if (!(style.bondLength > 0.0) || !(m_drawingStyle.bondLength > 0.0)) return;
 
@@ -451,8 +470,8 @@ void DocumentState::applyDrawingStyleWithRescale(const DrawingStyle& style) {
         newStyle.modelToMmScale = m_drawingStyle.modelToMmScale;
     }
 
-    // Check if bond length is changing
-    if (m_drawingStyle.bondLength != newStyle.bondLength) {
+    // Check if bond length is changing and rescaling is requested
+    if (rescaleExisting && m_drawingStyle.bondLength != newStyle.bondLength) {
         // Compute scale factor: new/old bond length ratio
         double scaleFactor = newStyle.bondLength / m_drawingStyle.bondLength;
         
@@ -462,6 +481,8 @@ void DocumentState::applyDrawingStyleWithRescale(const DrawingStyle& style) {
         // Create a command that captures both the style change and coordinate rescale
         // We need to capture old state for undo
         DrawingStyle oldStyle = m_drawingStyle;
+        const bool oldShowH = m_showExplicitH;
+        const bool changesShowH = (oldStyle.showExplicitH != newStyle.showExplicitH);
         
         // Save old atom positions and annotation placement anchors
         QHash<AtomId, QPointF> oldPositions;
@@ -475,7 +496,7 @@ void DocumentState::applyDrawingStyleWithRescale(const DrawingStyle& style) {
         
         // Create the command
         EditCommand cmd;
-        cmd.execute = [this, newStyle, scaleFactor, centroid]() {
+        cmd.execute = [this, newStyle, changesShowH, scaleFactor, centroid]() {
             // Rescale all coordinates
             m_molecule.scaleAllCoordinates(scaleFactor, centroid.x(), centroid.y());
             for (AnnotationLink& link : m_annotationLinks) {
@@ -490,9 +511,17 @@ void DocumentState::applyDrawingStyleWithRescale(const DrawingStyle& style) {
             // combined with the unchanged scale, is what makes a bond-length
             // change actually affect the final physical/export size -- do NOT
             // re-capture a legacy scale here, that would cancel the rescale out.
-            m_drawingStyle = newStyle;
+            if (changesShowH) {
+                m_drawingStyle = newStyle;
+                m_showExplicitH = newStyle.showExplicitH;
+            } else {
+                const bool keepH = m_showExplicitH;
+                m_drawingStyle = newStyle;
+                m_drawingStyle.showExplicitH = keepH;
+                m_showExplicitH = keepH;
+            }
         };
-        cmd.invert = [this, oldStyle, oldPositions, oldLinks, scaleFactor, centroid]() {
+        cmd.invert = [this, oldStyle, oldShowH, changesShowH, oldPositions, oldLinks, scaleFactor, centroid]() {
             // Restore old positions
             for (auto it = oldPositions.constBegin(); it != oldPositions.constEnd(); ++it) {
                 m_molecule.setAtomPos(it.key(), it.value().x(), it.value().y());
@@ -502,13 +531,20 @@ void DocumentState::applyDrawingStyleWithRescale(const DrawingStyle& style) {
             m_annotationLinks = oldLinks;
             
             // Restore old style
-            m_drawingStyle = oldStyle;
+            if (changesShowH) {
+                m_drawingStyle = oldStyle;
+                m_showExplicitH = oldShowH;
+            } else {
+                const bool keepH = m_showExplicitH;
+                m_drawingStyle = oldStyle;
+                m_drawingStyle.showExplicitH = keepH;
+                m_showExplicitH = keepH;
+            }
         };
         
         executeCommand(std::move(cmd));
     } else {
-        // Bond length not changing, apply the style (non-bond-length changes like font,
-        // lineWidth, monochrome are wrapped in undo/dirty tracking inside setDrawingStyle)
+        // Bond length not changing (or rescaling disabled): apply style without moving atoms
         setDrawingStyle(newStyle);
     }
 }
@@ -557,6 +593,7 @@ bool DocumentState::canRedo() const {
 
 void DocumentState::setShowExplicitH(bool show) {
     m_showExplicitH = show;
+    m_drawingStyle.showExplicitH = show;
 }
 
 bool DocumentState::showExplicitH() const {
@@ -2092,6 +2129,15 @@ void DocumentState::deleteImage(ImageId id) {
     executeCommand(std::move(cmd));
 }
 
+static QString defaultArrowModeForStyle(DrawingStyle::ArrowHeadStyle style) {
+    switch (style) {
+        case DrawingStyle::ArrowHeadStyle::Open: return QStringLiteral("hollow-triangle");
+        case DrawingStyle::ArrowHeadStyle::Angled: return QStringLiteral("open-angle");
+        case DrawingStyle::ArrowHeadStyle::Filled:
+        default: return QStringLiteral("filled-triangle");
+    }
+}
+
 RxnArrowId DocumentState::addRxnArrow(double cx, double cy, const QString& mode) {
     if (!std::isfinite(cx) || !std::isfinite(cy)) return -1;
     const double x1 = std::clamp(cx, kPlaceMinX, kPlaceMaxX);
@@ -2100,11 +2146,12 @@ RxnArrowId DocumentState::addRxnArrow(double cx, double cy, const QString& mode)
     EditableMolecule& mol = m_molecule;
     const double x2 = std::clamp(x1 + m_drawingStyle.bondLength * 2.5, kPlaceMinX, kPlaceMaxX);
     const double y2 = y1;
+    const QString effMode = mode.isEmpty() ? defaultArrowModeForStyle(m_drawingStyle.arrowHeadStyle) : mode;
 
     EditCommand cmd;
-    cmd.execute = [&mol, idBox, x1, y1, x2, y2, mode]() {
+    cmd.execute = [&mol, idBox, x1, y1, x2, y2, effMode]() {
         *idBox = mol.addRxnArrow(x1, y1, x2, y2);
-        if (mode != QStringLiteral("filled-triangle")) mol.setRxnArrowMode(*idBox, mode);
+        if (effMode != QStringLiteral("filled-triangle")) mol.setRxnArrowMode(*idBox, effMode);
     };
     cmd.invert = [&mol, idBox]() { mol.removeRxnArrow(*idBox); };
     executeCommand(std::move(cmd));
@@ -4486,8 +4533,11 @@ void DocumentState::addChain(double x1, double y1, double x2, double y2) {
     const double rawBonds = std::isfinite(dist) ? std::round(dist / effBondLen) : 1.0;
     const int kMaxChainBonds = 200;
     int nBonds = static_cast<int>(std::clamp(rawBonds, 1.0, static_cast<double>(kMaxChainBonds)));
+    const double effAngle = std::clamp(
+        std::isfinite(m_drawingStyle.chainAngleDeg) ? m_drawingStyle.chainAngleDeg : 120.0,
+        60.0, 150.0);
     double theta = std::atan2(dy, dx);
-    double half = kPi / 6.0;
+    double half = ((180.0 - effAngle) * 0.5) * (kPi / 180.0);
 
     EditableMolecule& mol = m_molecule;
     auto createdAtoms = std::make_shared<QList<AtomId>>();
@@ -5211,7 +5261,8 @@ void placeReactionPlan(EditableMolecule& mol,
                        QList<BondId>* createdBonds,
                        QList<SGroupId>* createdSGroups,
                        QList<RxnArrowId>* createdArrows,
-                       QList<RxnPlusId>* createdPluses) {
+                       QList<RxnPlusId>* createdPluses,
+                       const QString& defaultArrowMode = QStringLiteral("filled-triangle")) {
     auto placeFragment = [&](const Fragment& f, int role, double cx, double cy = 0.0) {
         const double centroidX = (f.minX + f.maxX) / 2.0;
         const double centroidY = (f.minY + f.maxY) / 2.0;
@@ -5260,6 +5311,7 @@ void placeReactionPlan(EditableMolecule& mol,
         if (createdPluses) createdPluses->append(pid);
     }
     const RxnArrowId aid = mol.addRxnArrow(plan.arrowX1, 0, plan.arrowX2, 0);
+    if (defaultArrowMode != QStringLiteral("filled-triangle")) mol.setRxnArrowMode(aid, defaultArrowMode);
     if (createdArrows) createdArrows->append(aid);
 }
 
@@ -5287,15 +5339,16 @@ bool DocumentState::importReaction(const QString& text) {
     auto createdPluses = std::make_shared<QList<RxnPlusId>>();
 
     auto before = std::make_shared<MoleculeSnapshot>(mol.snapshot()); // see setBondStereo
+    const QString arrowMode = defaultArrowModeForStyle(m_drawingStyle.arrowHeadStyle);
     EditCommand cmd;
-    cmd.execute = [&mol, plan, createdAtoms, createdBonds, createdSGroups, createdArrows, createdPluses]() {
+    cmd.execute = [&mol, plan, arrowMode, createdAtoms, createdBonds, createdSGroups, createdArrows, createdPluses]() {
         createdAtoms->clear();
         createdBonds->clear();
         createdSGroups->clear();
         createdArrows->clear();
         createdPluses->clear();
         placeReactionPlan(mol, plan, createdAtoms.get(), createdBonds.get(), createdSGroups.get(),
-                          createdArrows.get(), createdPluses.get());
+                          createdArrows.get(), createdPluses.get(), arrowMode);
     };
     cmd.invert = [&mol, before]() { mol.restore(*before); };
     executeCommand(std::move(cmd));
@@ -5311,13 +5364,14 @@ bool DocumentState::replaceWithReaction(const QString& rxnfile) {
     auto before = std::make_shared<MoleculeSnapshot>(mol.snapshot());
     auto beforeBio = std::make_shared<BiopolymerState>(m_biopolymerState);
     const QList<AnnotationLink> beforeLinks = m_annotationLinks;
+    const QString arrowMode = defaultArrowModeForStyle(m_drawingStyle.arrowHeadStyle);
     EditCommand cmd;
-    cmd.execute = [this, &mol, plan]() {
+    cmd.execute = [this, &mol, plan, arrowMode]() {
         mol.loadFrom(QString(), false, false);
         m_annotationLinks.clear();
         m_biopolymerState = BiopolymerState();
         m_selection.clear();
-        placeReactionPlan(mol, plan, nullptr, nullptr, nullptr, nullptr, nullptr);
+        placeReactionPlan(mol, plan, nullptr, nullptr, nullptr, nullptr, nullptr, arrowMode);
     };
     cmd.invert = [this, &mol, before, beforeBio, beforeLinks]() {
         mol.restore(*before);

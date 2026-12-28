@@ -33,6 +33,9 @@ class V8Process : public QObject {
     Q_PROPERTY(QString docFontFamily READ docFontFamily NOTIFY drawingStyleChanged)
     Q_PROPERTY(int docFontSize READ docFontSize NOTIFY drawingStyleChanged)
     Q_PROPERTY(bool docMonochrome READ docMonochrome NOTIFY drawingStyleChanged)
+    Q_PROPERTY(bool docShowExplicitH READ docShowExplicitH NOTIFY drawingStyleChanged)
+    Q_PROPERTY(QVariantMap drawingStyleMap READ drawingStyleMap NOTIFY drawingStyleChanged)
+    Q_PROPERTY(QVariantMap pageSettingsMap READ pageSettingsMap NOTIFY pageSettingsChanged)
     Q_PROPERTY(MSFacade* ms READ ms CONSTANT)
     Q_PROPERTY(BiopolymerWorkspace* bio READ bio CONSTANT)
     Q_PROPERTY(double chemistryRevision READ chemistryRevision NOTIFY primitivesChanged)
@@ -54,6 +57,9 @@ public:
     QString docFontFamily() const;
     int docFontSize() const;
     bool docMonochrome() const;
+    bool docShowExplicitH() const;
+    QVariantMap drawingStyleMap() const;
+    QVariantMap pageSettingsMap() const;
     MSFacade* ms() const;
     BiopolymerWorkspace* bio() const;
     DocumentState* docState() { return m_docState.get(); }
@@ -113,7 +119,7 @@ public:
     Q_INVOKABLE void requestFunctionalGroupsList();
     Q_INVOKABLE void requestTemplateLibraryList();
     Q_INVOKABLE void requestTemplateThumbnail(const QString& name, const QString& reqId);
-    Q_INVOKABLE void addRxnArrow(double x, double y, const QString& mode = QStringLiteral("filled-triangle"));
+    Q_INVOKABLE void addRxnArrow(double x, double y, const QString& mode = QString());
     Q_INVOKABLE void addRxnPlus(double x, double y);
     Q_INVOKABLE void addCurvedArrow(double x1, double y1, double ctrlX, double ctrlY, double x2, double y2);
     Q_INVOKABLE void setRxnArrowMode(int id, const QString& mode);
@@ -209,10 +215,10 @@ public:
     // Get current drawing style as JSON
     Q_INVOKABLE QJsonObject getDrawingStyle() const;
     Q_INVOKABLE void setDrawingStyle(const QJsonObject& style);
+    Q_INVOKABLE void syncDrawingStyleDirect(const QJsonObject& style);
     
-    // Apply drawing style with whole-drawing rescale (for bond length changes)
-    // When bondLength changes, all atom coordinates are scaled to maintain visual proportions
-    Q_INVOKABLE void applyDrawingStyleWithRescale(const QJsonObject& style);
+    // Apply drawing style with optional whole-drawing rescale (for bond length changes)
+    Q_INVOKABLE void applyDrawingStyleWithRescale(const QJsonObject& style, bool rescaleExisting = true);
     
     // Get current page settings as JSON
     Q_INVOKABLE QJsonObject getPageSettings() const;
@@ -226,6 +232,7 @@ signals:
     void overlayStateChanged();
     void bondLengthChanged();
     void drawingStyleChanged();
+    void pageSettingsChanged();
     void structureReady(const QString& reqId, const QString& data);
     void statusMessage(const QString& message);
     void errorOccurred(const QString& error);

@@ -26,9 +26,20 @@ Item {
     // dependency), so this re-evaluates after style changes, undo, redo,
     // and project load, not just when `sketch` itself is reassigned.
     readonly property real docBondLength: (sketch && sketch.bondLength > 0) ? sketch.bondLength : 1.5
+    readonly property var docStyle: (sketch && sketch.drawingStyleMap) ? sketch.drawingStyleMap : ({})
+    readonly property var docPage: (sketch && sketch.pageSettingsMap) ? sketch.pageSettingsMap : ({})
+    readonly property real docModelToMm: (docStyle.modelToMmScale > 0) ? docStyle.modelToMmScale : (5.08 / 1.5)
+    readonly property real ptToModel: (25.4 / 72.0) / docModelToMm
+    readonly property real ptToCanvasPx: ptToModel * chemScale
+    readonly property real fixedAngleSnapDeg: (docStyle.fixedAngleSnapDeg !== undefined) ? docStyle.fixedAngleSnapDeg : 15.0
+    readonly property real chainAngleDeg: (docStyle.chainAngleDeg > 0) ? docStyle.chainAngleDeg : 120.0
+    readonly property bool gridVisible: !!docPage.gridVisible
+    readonly property bool snapToGrid: !!docPage.snapToGrid
+    readonly property real gridSpacingMm: (docPage.gridSpacingMm > 0) ? docPage.gridSpacingMm : 5.0
     property string currentTool: "SELECT" // "SELECT", "BOND", "ATOM", "BENZENE"
-    property string currentArrowMode: "filled-triangle" // default reaction arrow mode
+    property string currentArrowMode: "" // "" follows document arrowHeadStyle
     property bool showExplicitH: false
+    property bool _syncingExplicitH: false
     // These must remain 'var' as they store plain JS objects from CanvasState.
     // In a future refactor, these should be moved to a C++ backed type or QtObject subclasses
     // to enable granular property change notifications.
@@ -199,6 +210,34 @@ Item {
         _overlayVersion++
     }
 
+    function snapChemPoint(pt, shiftHeld) {
+        if (!pt || !root.snapToGrid || shiftHeld) return pt
+        const stepModel = root.gridSpacingMm / root.docModelToMm
+        if (!(stepModel > 0)) return pt
+        return Qt.point(Math.round(pt.x / stepModel) * stepModel, Math.round(pt.y / stepModel) * stepModel)
+    }
+
+    function computeBondDragEndChem(startChemX, startChemY, rawCanvasX, rawCanvasY, shiftHeld) {
+        const anglePx = root.snapBondDragCanvasEnd(startChemX, startChemY, rawCanvasX, rawCanvasY, shiftHeld)
+        return root.snapChemPoint(canvasToChem(anglePx.x, anglePx.y), shiftHeld)
+    }
+
+    function snapBondDragCanvasEnd(startChemX, startChemY, rawX, rawY, shiftHeld) {
+        const incDeg = root.fixedAngleSnapDeg
+        if (shiftHeld || !(incDeg > 0)) return { x: rawX, y: rawY }
+        const startCanvas = chemToCanvas(startChemX, startChemY)
+        const dx = rawX - startCanvas.x
+        const dy = rawY - startCanvas.y
+        const dist = Math.sqrt(dx * dx + dy * dy)
+        if (!(dist > 0)) return { x: rawX, y: rawY }
+        const step = incDeg * Math.PI / 180.0
+        const snapped = Math.round(Math.atan2(dy, dx) / step) * step
+        return {
+            x: startCanvas.x + Math.cos(snapped) * dist,
+            y: startCanvas.y + Math.sin(snapped) * dist
+        }
+    }
+
     function startNewInlineText(chemX, chemY, initialText, initialBold) {
         if (!sketch) return
         _commitNudge()
@@ -207,7 +246,8 @@ Item {
         sketch.selectItem(null, null)
         const docFamily = (sketch.docFontFamily && sketch.docFontFamily.length > 0) ? sketch.docFontFamily : Theme.fontFamily
         const docSize = (sketch.docFontSize && sketch.docFontSize > 0) ? sketch.docFontSize : 10
-        inlineTextEditor.openForNew(chemX, chemY, initialText, initialBold, docFamily, docSize)
+        const effBold = !!initialBold || !!root.docStyle.captionFontBold
+        inlineTextEditor.openForNew(chemX, chemY, initialText, effBold, docFamily, docSize)
         _renderVersion++
         _overlayVersion++
     }
@@ -370,10 +410,25 @@ Item {
         _overlayVersion++
     }
 
+    function _syncShowExplicitHFromDoc() {
+        if (!sketch) return
+        const docH = !!sketch.docShowExplicitH
+        if (showExplicitH === docH) return
+        _syncingExplicitH = true
+        showExplicitH = docH
+        _syncingExplicitH = false
+    }
+
     Connections {
-        target: StyleSheets
-        function onCurrentNameChanged() {
+        target: sketch
+        function onDrawingStyleChanged() {
+            root._syncShowExplicitHFromDoc()
             _renderVersion++
+            _overlayVersion++
+            gridCanvas.requestPaint()
+        }
+        function onPageSettingsChanged() {
+            gridCanvas.requestPaint()
             _overlayVersion++
         }
     }
@@ -383,13 +438,16 @@ Item {
     Component.onCompleted: {
         if (!sketch) return
         const s = sketch.editState()
-        showExplicitH = s.showExplicitH
+        _syncingExplicitH = true
+        showExplicitH = !!s.showExplicitH
+        _syncingExplicitH = false
         isDirty = s.dirty
         canUndo = s.canUndo
         canRedo = s.canRedo
     }
 
     onShowExplicitHChanged: {
+        if (_syncingExplicitH || !sketch || showExplicitH === !!sketch.docShowExplicitH) return
         sketch.sendCommand("setShowExplicitH", [showExplicitH])
         refresh()
     }
@@ -1111,34 +1169,29 @@ Item {
         offsetY = cy - chem.y * fNew
     }
 
-    // Subtle dot grid overlay
+    // Document-driven dot grid overlay
     Canvas {
         id: gridCanvas
         anchors.fill: parent
+        visible: root.gridVisible
         antialiasing: true
-        // Moves the paint work off the GUI thread, same as ThumbnailGridItem already
-        // does. Safe here specifically because onPaint below only reads plain numbers
-        // (root.scale/offsetX/offsetY/width/height) -- no shared JS object graphs like
-        // MoleculeLayer/LabelLayer touch, so there's nothing for the worker thread to race.
         renderStrategy: Canvas.Threaded
         renderTarget: Canvas.FramebufferObject
         onPaint: {
             const ctx = getContext("2d")
             ctx.clearRect(0, 0, width, height)
-            let gridSize = 40 * root.scale
+            if (!root.gridVisible) return
+            let gridSize = (root.gridSpacingMm / root.docModelToMm) * root.chemScale
+            if (!(gridSize > 0)) return
             while (gridSize < 8) gridSize *= 2
             const dotRadius = Math.max(0.8, 1.2 * root.scale)
             ctx.fillStyle = Theme.rulerColor
-            ctx.globalAlpha = 0.18
-            const startX = root.offsetX % gridSize
-            const startY = root.offsetY % gridSize
+            ctx.globalAlpha = 0.25
+            const startX = ((root.offsetX % gridSize) + gridSize) % gridSize
+            const startY = ((root.offsetY % gridSize) + gridSize) % gridSize
             ctx.beginPath()
             for (let x = startX; x < width; x += gridSize) {
                 for (let y = startY; y < height; y += gridSize) {
-                    // moveTo before each arc starts a fresh subpath at the circle's own
-                    // starting point -- without it, arc() draws a straight connecting line
-                    // from the previous circle's endpoint to this one's start, turning the
-                    // whole column into one continuous filled wedge instead of separate dots.
                     ctx.moveTo(x + dotRadius, y)
                     ctx.arc(x, y, dotRadius, 0, Math.PI * 2)
                 }
@@ -1155,6 +1208,8 @@ Item {
         function onOffsetYChanged() { gridCanvas.requestPaint() }
         function onWidthChanged() { gridCanvas.requestPaint() }
         function onHeightChanged() { gridCanvas.requestPaint() }
+        function onGridVisibleChanged() { gridCanvas.requestPaint() }
+        function onGridSpacingMmChanged() { gridCanvas.requestPaint() }
     }
 
     MoleculeLayer {
@@ -1658,6 +1713,16 @@ Item {
                     }
                     let startAtomId = resolveHitAtom(hitAtom)
                     const chemP = canvasToChem(m.x, m.y)
+                    let startX = chemP.x
+                    let startY = chemP.y
+                    if (startAtomId !== null && sketch.primitives && sketch.primitives.atomsById) {
+                        const startAtom = sketch.primitives.atomsById[String(startAtomId)]
+                            || (hitAtom !== null ? sketch.primitives.atomsById[String(hitAtom)] : null)
+                        if (startAtom) {
+                            startX = startAtom.x
+                            startY = startAtom.y
+                        }
+                    }
                     isDragging = true
                     setOverlayState({
                         hoverAtomId: hitAtom,
@@ -1665,9 +1730,8 @@ Item {
                         dragRect: null,
                         bondPreview: {
                             startAtomId: startAtomId,
-                            startX: chemP.x,
-
-                            startY: chemP.y,
+                            startX: startX,
+                            startY: startY,
                             endX: m.x,
                             endY: m.y
                         }
@@ -1837,7 +1901,8 @@ Item {
                 rotateRawTotal += d
                 rotateLastAngle = angleNow
                 const shiftHeld = (m.modifiers & Qt.ShiftModifier) !== 0
-                const step = Math.PI / 12  // 15 degrees
+                const stepDeg = root.fixedAngleSnapDeg > 0 ? root.fixedAngleSnapDeg : 15.0
+                const step = stepDeg * Math.PI / 180.0
                 const desiredTotal = shiftHeld ? Math.round(rotateRawTotal / step) * step : rotateRawTotal
                 const incremental = desiredTotal - rotateAppliedTotal
                 if (incremental !== 0) {
@@ -1917,7 +1982,7 @@ Item {
                         // of ~13 units divided by ~19 (pixels, wrong unit) rounds down to 1 bond,
                         // then that 1 bond's "length" gets stepped by 19 chem-units instead of
                         // 1.5, landing the second atom ~19x too far away.
-                        AppController.updateChainPreview(bp.startX, bp.startY, curChem.x, curChem.y, docBondLength)
+                        AppController.updateChainPreview(bp.startX, bp.startY, curChem.x, curChem.y, docBondLength, root.chainAngleDeg)
                     }
                     return
                 }
@@ -1967,31 +2032,14 @@ Item {
                                 }
                             }
                         } else {
-                            // Angle snap to 15-degree increments while dragging over empty
-                            // canvas, matching ChemDraw/ACD's default bond-drag behavior and
-                            // this app's own existing 15-degree convention (selection-rotate
-                            // handle, ~line 1217). Hold Shift for free-angle drawing. Never
-                            // applies when magnetically snapped onto an existing atom (the
-                            // branch above always takes priority). Math stays entirely in
-                            // canvas-pixel space: bondPreview.startX/Y are chem-space, so
-                            // convert via chemToCanvas before any angle/distance calculation
-                            // -- see this file's own CHAIN-tool comment a few lines below for
-                            // why mixing the two spaces here would be a real bug, not a style
-                            // choice.
                             const shiftHeld = (m.modifiers & Qt.ShiftModifier) !== 0
-                            if (!shiftHeld) {
-                                const startCanvas = chemToCanvas(sketch.overlayState.bondPreview.startX, sketch.overlayState.bondPreview.startY)
-                                const dx = targetX - startCanvas.x
-                                const dy = targetY - startCanvas.y
-                                const dist = Math.sqrt(dx * dx + dy * dy)
-                                if (dist > 0) {
-                                    const angle = Math.atan2(dy, dx)
-                                    const step = Math.PI / 12  // 15 degrees
-                                    const snappedAngle = Math.round(angle / step) * step
-                                    targetX = startCanvas.x + Math.cos(snappedAngle) * dist
-                                    targetY = startCanvas.y + Math.sin(snappedAngle) * dist
-                                }
-                            }
+                            const endChem = root.computeBondDragEndChem(
+                                sketch.overlayState.bondPreview.startX,
+                                sketch.overlayState.bondPreview.startY,
+                                targetX, targetY, shiftHeld)
+                            const endPx = chemToCanvas(endChem.x, endChem.y)
+                            targetX = endPx.x
+                            targetY = endPx.y
                         }
                         setOverlayState({
                             hoverAtomId: hoverAtomId,
@@ -2031,6 +2079,15 @@ Item {
                                 break
                             }
                         }
+                    } else {
+                        const shiftHeld = (m.modifiers & Qt.ShiftModifier) !== 0
+                        const endChem = root.computeBondDragEndChem(
+                            sketch.overlayState.bondPreview.startX,
+                            sketch.overlayState.bondPreview.startY,
+                            targetX, targetY, shiftHeld)
+                        const endPx = chemToCanvas(endChem.x, endChem.y)
+                        targetX = endPx.x
+                        targetY = endPx.y
                     }
                     setOverlayState({
                         hoverAtomId: hoverAtomId,
@@ -2224,7 +2281,11 @@ Item {
                             const endAtomId = resolveHitAtom(sketch.overlayState.hoverAtomId)
                             const startAtomId = sketch.overlayState.bondPreview.startAtomId
                             if (endAtomId === null) {
-                                const endChemP = canvasToChem(m.x, m.y)
+                                const shiftHeld = (m.modifiers & Qt.ShiftModifier) !== 0
+                                const endChemP = root.computeBondDragEndChem(
+                                    sketch.overlayState.bondPreview.startX,
+                                    sketch.overlayState.bondPreview.startY,
+                                    m.x, m.y, shiftHeld)
                                 sketch.addBondAndAtom(startAtomId, "C", endChemP.x, endChemP.y, 1, 0)
                             } else if (startAtomId !== endAtomId) {
                                 sketch.addBond(startAtomId, endAtomId, 1, 0)
@@ -2314,7 +2375,10 @@ Item {
                         // land on top of one that's already there.
                         const clickDx = m.x - pressX, clickDy = m.y - pressY
                         const wasClick = (clickDx * clickDx + clickDy * clickDy) < 25
-                        let endChemP = wasClick ? { x: startX + docBondLength, y: startY } : canvasToChem(m.x, m.y)
+                        const shiftHeld = (m.modifiers & Qt.ShiftModifier) !== 0
+                        let endChemP = wasClick
+                            ? { x: startX + docBondLength, y: startY }
+                            : root.computeBondDragEndChem(startX, startY, m.x, m.y, shiftHeld)
                         if (wasClick && startAtomId !== null) {
                             const suggested = sketch.suggestBondEndpoint(startAtomId, docBondLength)
                             if (suggested && suggested.x !== undefined) endChemP = suggested

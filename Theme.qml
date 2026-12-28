@@ -173,29 +173,22 @@ QtObject {
     readonly property int durationMedium: 250
     readonly property int durationSlow: 400
 
-    // Chemistry UI Constants (style-sheet driven) — proxied from StyleSheets.currentSheet.
-    // Theme.qml owns UI chrome tokens (colors/typography/layout/interaction states above);
-    // StyleSheets.qml owns user-selectable chemistry-rendering presets (ACD/ChemSketch, RSC, etc).
-    // Don't add new literal overrides here — add new presets to StyleSheets.qml instead.
-    property real atomRadius: StyleSheets.currentSheet.atomRadius
-    property real bondWidth: StyleSheets.currentSheet.bondWidth
-    property real selectionWidth: StyleSheets.currentSheet.selectionWidth
-    property real hoverWidth: StyleSheets.currentSheet.hoverWidth
-    property real baseFontSize: StyleSheets.currentSheet.baseFontSize
-    property real baseBondLength: StyleSheets.currentSheet.baseBondLength
+    // Chemistry UI baseline constants (active document's DrawingStyle overrides live/export rendering).
+    property real atomRadius: 4.8
+    property real bondWidth: 0.80
+    property real selectionWidth: 5.8
+    property real hoverWidth: 6.7
+    property real baseFontSize: 7.7
+    property real baseBondLength: 19.2
 
-    // Stroke-width clamping (Phase 0): prevents lines from vanishing at low zoom
-    // or becoming bloated at high zoom. Floor lowered from 0.8 to 0.4 (2026-07-18): the old
-    // value happened to sit almost exactly at the old (unverified) ACS 1996 preset's line
-    // width and would clamp RSC's real, verified 0.53px line thicker than the actual RSC
-    // ChemDraw template specifies.
+    // Stroke-width clamping: prevents lines from vanishing at low zoom or bloating at high zoom.
     readonly property real strokeWidthMin: 0.4
     readonly property real strokeWidthMax: 4.0
-    property real wedgeTaperRatio: StyleSheets.currentSheet.wedgeTaperRatio
-    property real doubleBondSpacing: StyleSheets.currentSheet.doubleBondSpacing
+    property real wedgeTaperRatio: 0.139
+    property real doubleBondSpacing: 3.46
     readonly property real hashMinSize: 5
-    property real hashSpacingFactor: StyleSheets.currentSheet.hashSpacingFactor
-    property real wavyAmplitude: StyleSheets.currentSheet.wavyAmplitude
+    property real hashSpacingFactor: 3.33
+    property real wavyAmplitude: 1.44
     readonly property real wavyWaveSpacing: 5.0
     readonly property real arrowHeadLength: 12.0
     readonly property real arrowHeadWidth: 5.0

@@ -7712,6 +7712,119 @@ static void test_newAtomDoesNotInheritFromDeletedAtom() {
     }
 }
 
+static void test_phase1aRescaleFlagAndChainAngle() {
+    std::printf("--- Test: applyDrawingStyleWithRescale rescaleExisting flag & chainAngleDeg ---\n");
+    auto posOf = [](const DocumentState& doc, AtomId id) {
+        double x = 0.0, y = 0.0;
+        doc.molecule().atomPos(id, x, y);
+        return QPointF(x, y);
+    };
+    {
+        DocumentState doc;
+        const AtomId a = doc.addAtom(QStringLiteral("C"), 0.0, 0.0);
+        const AtomId b = doc.addAtom(QStringLiteral("C"), 1.5, 0.0);
+        doc.addBond(a, b, 1);
+        const QPointF p0Before = posOf(doc, a);
+        const QPointF p1Before = posOf(doc, b);
+        const double distBefore = std::hypot(p1Before.x() - p0Before.x(), p1Before.y() - p0Before.y());
+
+        DrawingStyle bigger = doc.drawingStyle();
+        bigger.bondLength = 3.0;
+        doc.applyDrawingStyleWithRescale(bigger, false);
+        const QPointF p0NoMove = posOf(doc, a);
+        const QPointF p1NoMove = posOf(doc, b);
+        CHECK(std::abs(p0NoMove.x() - p0Before.x()) < 1e-6 &&
+              std::abs(p1NoMove.x() - p1Before.x()) < 1e-6 &&
+              std::abs(doc.drawingStyle().bondLength - 3.0) < 1e-6,
+              "rescaleExisting=false updates bondLength without moving existing atoms");
+        doc.undo();
+        CHECK(std::abs(doc.drawingStyle().bondLength - 1.5) < 1e-6, "undo restores bondLength 1.5");
+
+        doc.applyDrawingStyleWithRescale(bigger, true);
+        const QPointF p0Moved = posOf(doc, a);
+        const QPointF p1Moved = posOf(doc, b);
+        const double distAfter = std::hypot(p1Moved.x() - p0Moved.x(), p1Moved.y() - p0Moved.y());
+        CHECK(std::abs(distAfter - distBefore * 2.0) < 1e-4,
+              "rescaleExisting=true doubles existing bond distance");
+        doc.undo();
+        const QPointF p0Undone = posOf(doc, a);
+        const QPointF p1Undone = posOf(doc, b);
+        const double distUndone = std::hypot(p1Undone.x() - p0Undone.x(), p1Undone.y() - p0Undone.y());
+        CHECK(std::abs(distUndone - distBefore) < 1e-4 && std::abs(doc.drawingStyle().bondLength - 1.5) < 1e-6,
+              "undo restores both atom coordinates and bondLength");
+    }
+
+    {
+        auto chainAngle = [&](double cfgDeg) {
+            DocumentState doc;
+            DrawingStyle s = doc.drawingStyle();
+            s.chainAngleDeg = cfgDeg;
+            doc.setDrawingStyleDirect(s);
+            doc.addChain(0.0, 0.0, 3.0, 0.0);
+            const auto ids = doc.molecule().atomIdsInIndigoOrder();
+            if (ids.size() < 3) return -1.0;
+            const QPointF a = posOf(doc, ids[0]);
+            const QPointF b = posOf(doc, ids[1]);
+            const QPointF c = posOf(doc, ids[2]);
+            const double ux = a.x() - b.x(), uy = a.y() - b.y();
+            const double vx = c.x() - b.x(), vy = c.y() - b.y();
+            const double cosT = (ux * vx + uy * vy) / (std::hypot(ux, uy) * std::hypot(vx, vy));
+            return std::acos(std::clamp(cosT, -1.0, 1.0)) * 180.0 / 3.14159265358979323846;
+        };
+        const double a120 = chainAngle(120.0);
+        const double a90 = chainAngle(90.0);
+        CHECK(std::abs(a120 - 120.0) < 1.0, "addChain uses chainAngleDeg=120");
+        CHECK(std::abs(a90 - 90.0) < 1.0, "addChain uses chainAngleDeg=90");
+    }
+
+    // #24: unrelated style undo/redo preserves later setShowExplicitH toggle
+    {
+        DocumentState doc;
+        DrawingStyle ds = doc.drawingStyle();
+        ds.lineWidth = 1.25;
+        doc.setDrawingStyle(ds);
+        doc.setShowExplicitH(true);
+        doc.undo();
+        CHECK(doc.showExplicitH() && doc.drawingStyle().showExplicitH,
+              "undo of unrelated setDrawingStyle preserves later setShowExplicitH(true)");
+        doc.redo();
+        CHECK(doc.showExplicitH() && doc.drawingStyle().showExplicitH,
+              "redo of unrelated setDrawingStyle preserves current setShowExplicitH(true)");
+
+        DrawingStyle bigger = doc.drawingStyle();
+        bigger.bondLength = 2.5;
+        doc.applyDrawingStyleWithRescale(bigger, true);
+        doc.setShowExplicitH(false);
+        doc.undo();
+        CHECK(!doc.showExplicitH() && !doc.drawingStyle().showExplicitH,
+              "undo of unrelated rescale style change preserves later setShowExplicitH(false)");
+    }
+
+    // #30: addRxnArrow default mode follows DrawingStyle::arrowHeadStyle; explicit mode wins
+    {
+        DocumentState doc;
+        DrawingStyle s = doc.drawingStyle();
+        s.arrowHeadStyle = DrawingStyle::ArrowHeadStyle::Filled;
+        doc.setDrawingStyleDirect(s);
+        const RxnArrowId af = doc.addRxnArrow(0.0, 0.0);
+        CHECK(doc.molecule().rxnArrowMode(af) == QLatin1String("filled-triangle"),
+              "default arrow mode follows ArrowHeadStyle::Filled");
+        s.arrowHeadStyle = DrawingStyle::ArrowHeadStyle::Open;
+        doc.setDrawingStyleDirect(s);
+        const RxnArrowId ao = doc.addRxnArrow(0.0, 2.0);
+        CHECK(doc.molecule().rxnArrowMode(ao) == QLatin1String("hollow-triangle"),
+              "default arrow mode follows ArrowHeadStyle::Open");
+        s.arrowHeadStyle = DrawingStyle::ArrowHeadStyle::Angled;
+        doc.setDrawingStyleDirect(s);
+        const RxnArrowId aa = doc.addRxnArrow(0.0, 4.0);
+        CHECK(doc.molecule().rxnArrowMode(aa) == QLatin1String("open-angle"),
+              "default arrow mode follows ArrowHeadStyle::Angled");
+        const RxnArrowId explicitMode = doc.addRxnArrow(0.0, 6.0, QStringLiteral("retrosynthetic"));
+        CHECK(doc.molecule().rxnArrowMode(explicitMode) == QLatin1String("retrosynthetic"),
+              "explicit arrow mode overrides configured default");
+    }
+}
+
 int main() {
     test_pr31ChemistryAndAnnotationRegressions();
     test_newAtomDoesNotInheritFromDeletedAtom();
@@ -7870,6 +7983,7 @@ int main() {
     test_phase3ReactionBalance();
     test_richTextEditingUndoAndAnnotationLinks();
     test_biopolymerM1InvalidationAndHighWaterIds();
+    test_phase1aRescaleFlagAndChainAngle();
     std::printf("Summary: %d passed, %d failed.\n", g_pass, g_fail);
     return g_fail == 0 ? 0 : 1;
 }

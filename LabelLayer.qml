@@ -117,11 +117,25 @@ Item {
             if (!canvas || !canvas.sketch) return
             if (!canvas.sketch.primitives || !canvas.sketch.primitives.atoms) return
 
-            const fontSize = Theme.clampFontSize(Theme.baseFontSize, root.scale)
-            const superSize = Math.max(7, 10 * root.scale)
-            const subSize   = Math.max(7, 10 * root.scale)
+            const ds = canvas.docStyle || ({})
+            const ptPx = canvas.ptToCanvasPx
+            const colorMode = ds.colorMode || (canvas.sketch.docMonochrome ? "monochrome" : "cpk")
+            const fgColor = (colorMode === "custom" && ds.customForegroundHex) ? ds.customForegroundHex : Theme.textPrimary
+            const carbonDisplay = ds.carbonDisplay || "skeletal"
+            const docShowH = !!(ds.showExplicitH !== undefined ? ds.showExplicitH : canvas.showExplicitH)
+            const atomFamily = (ds.atomFontFamily && ds.atomFontFamily.length > 0) ? ds.atomFontFamily : Theme.fontFamily
+            const atomFamilyCss = '"' + String(atomFamily).replace(/["\\]/g, "") + '", sans-serif'
+            const atomPt = (ds.atomFontSizePt > 0) ? ds.atomFontSizePt : 10.0
+            const atomFontWeight = ds.atomFontBold ? "bold " : ""
+            const showStereo = (ds.showStereoLabels !== false)
+            const showCheckBadges = (ds.showCheckWarningBadges !== false)
+
+            const fontSize = Math.max(5, Math.min(48, Theme.clampFontSize(Theme.baseFontSize, root.scale) * (atomPt / 10.0)))
+            const superSize = Math.max(6, fontSize * 0.72)
+            const subSize   = Math.max(6, fontSize * 0.72)
 
             function atomCipDisplay(atom) {
+                if (!showStereo) return ""
                 const enh = (atom.stereoType === 2 || atom.stereoType === 3) ? (atom.stereoLabel || "") : ""
                 return (atom.cipLabel && enh) ? (atom.cipLabel + " " + enh) : (atom.cipLabel || enh || "")
             }
@@ -156,16 +170,16 @@ Item {
             function measureAtomLabelWidth(aa, isChiralC, cip) {
                 const impH = aa.implicitHCount || 0
                 const chg = aa.charge || 0
-                ctx.font = "bold " + fontSize + "px " + Theme.fontFamilyCss
+                ctx.font = atomFontWeight + fontSize + "px " + atomFamilyCss
                 let w = isChiralC ? 0 : root.measureCached(ctx, aa.element)
                 if (impH > 0) w += root.measureCached(ctx, "H")
-                ctx.font = "bold " + subSize + "px " + Theme.fontFamilyCss
+                ctx.font = atomFontWeight + subSize + "px " + atomFamilyCss
                 if (impH > 1) w += root.measureCached(ctx, impH.toString())
                 if (aa.explicitValence !== undefined && aa.explicitValence >= 0) {
                     w += root.measureCached(ctx, "(" + aa.explicitValence + ")")
                 }
                 if (cip) w += root.measureCached(ctx, isChiralC ? cip : " " + cip)
-                ctx.font = "bold " + superSize + "px " + Theme.fontFamilyCss
+                ctx.font = atomFontWeight + superSize + "px " + atomFamilyCss
                 if (aa.isotope && aa.isotope > 0) w += root.measureCached(ctx, aa.isotope.toString())
                 if (chg !== 0) {
                     const chgTxt = chg === 1 ? "+" : (chg === -1 ? "–" : (chg > 1 ? chg + "+" : Math.abs(chg) + "–"))
@@ -201,9 +215,10 @@ Item {
                 const aaImpH   = aa.implicitHCount || 0
                 const aaCip    = atomCipDisplay(aa)
                 const aaChiralCarbon = aa.element === "C" && (aa.charge || 0) === 0 && !aaHasIso &&
-                        !aaHasRad && !aaHasVal && !aaHasAtt && aaCip !== ""
+                        !aaHasRad && !aaHasVal && !aaHasAtt && aaCip !== "" &&
+                        carbonDisplay !== "all" && !(carbonDisplay === "terminal" && aa.degree === 1)
                 const aaBareChiral = aaChiralCarbon &&
-                        aaImpH === 0 && !canvas.showExplicitH && chiralBondDir[aa.id]
+                        aaImpH === 0 && !docShowH && chiralBondDir[aa.id]
                 if (aaBareChiral) {
                     const cDir = chiralBondDir[aa.id]
                     const cipFs = Math.max(9, 11 * root.scale)
@@ -222,7 +237,8 @@ Item {
                     continue
                 }
                 const hasVisibleLabel = aa.element !== "C" || (aa.charge || 0) !== 0 ||
-                        aaCip !== "" || canvas.showExplicitH ||
+                        aaCip !== "" || docShowH ||
+                        carbonDisplay === "all" || (carbonDisplay === "terminal" && aa.degree === 1) ||
                         aaHasIso || aaHasRad || aaHasVal || aaHasAtt ||
                         (aaImpH > 0 && aa.label !== "C")
                 if (!hasVisibleLabel) {
@@ -301,7 +317,7 @@ Item {
                 if (a.isSgroup) {
                     const p = canvas.chemToCanvas(a.x, a.y)
                     const isSelected = canvas.sketch.selection.atom_ids && canvas.sketch.selection.atom_ids.indexOf(a.id) >= 0
-                    ctx.font = "bold " + fontSize + "px " + Theme.fontFamilyCss
+                    ctx.font = atomFontWeight + fontSize + "px " + atomFamilyCss
                     const tw = root.measureCached(ctx, a.label)
                     const padX = 5 * root.scale
                     const padY = 3 * root.scale
@@ -310,14 +326,14 @@ Item {
                     const rx = pillH / 2
                     // Background pill
                     ctx.fillStyle = isSelected ? Theme.selected : Theme.background
-                    ctx.strokeStyle = isSelected ? Theme.accent : Theme.textPrimary
+                    ctx.strokeStyle = isSelected ? Theme.accent : fgColor
                     ctx.lineWidth = Theme.clampStrokeWidth(1.2, root.scale)
                     ctx.beginPath()
                     drawRoundedRect(ctx, p.x - pillW / 2, p.y - pillH / 2, pillW, pillH, rx)
                     ctx.fill()
                     ctx.stroke()
                     // Label text
-                    ctx.fillStyle = isSelected ? Theme.accent : Theme.textPrimary
+                    ctx.fillStyle = isSelected ? Theme.accent : fgColor
                     ctx.textAlign = "center"
                     ctx.textBaseline = "middle"
                     ctx.fillText(a.label, p.x, p.y)
@@ -334,17 +350,17 @@ Item {
                 const cipDisplay   = atomCipDisplay(a)
 
                 // Skip unlabelled carbons
+                const showCarbonByMode = carbonDisplay === "all" || (carbonDisplay === "terminal" && a.degree === 1)
                 if (a.element === "C" && a.charge === 0 && !cipDisplay &&
-                        !canvas.showExplicitH && !hasIsotope && !hasRadical && !hasValence && !hasAttachment) {
-                    // Terminal carbons with showExplicitH off still show no label if renderLabel === "C"
+                        !docShowH && !showCarbonByMode && !hasIsotope && !hasRadical && !hasValence && !hasAttachment) {
                     if (!hasH || a.label === "C") {
-                        if (a.aam > 0 || a.checkWarning) {
+                        if (a.aam > 0 || (showCheckBadges && a.checkWarning)) {
                             const v = canvas.chemToCanvas(a.x, a.y)
                             if (a.aam > 0) {
                                 const r = Math.max(6, 8 * root.scale)
                                 drawMapBadge(ctx, a.aam, v.x + r, v.y - r - 2 * root.scale, r)
                             }
-                            if (a.checkWarning) {
+                            if (showCheckBadges && a.checkWarning) {
                                 drawCheckBadge(ctx, v.x, v.y, 2 * root.scale, 2 * root.scale, i, a.checkWarning, newHotspots, pickBadgeCenter)
                             }
                         }
@@ -367,16 +383,13 @@ Item {
                 // not the "C" element symbol -- matches standard skeletal-formula
                 // convention (bare vertex + stereo descriptor, no atom label).
                 const isChiralCarbon = baseElement === "C" && charge === 0 && !hasIsotope &&
-                        !hasRadical && !hasValence && !hasAttachment && cipLabel !== ""
+                        !hasRadical && !hasValence && !hasAttachment && cipLabel !== "" && !showCarbonByMode
 
-                // When nothing else needs a pill at this vertex, draw the CIP letter
-                // as a small floating label beside the atom's own wedge/hash bond
-                // instead of centered on the vertex -- keeps the bond/vertex clear.
-                if (isChiralCarbon && implicitH === 0 && !canvas.showExplicitH && chiralBondDir[a.id]) {
+                if (isChiralCarbon && implicitH === 0 && !docShowH && chiralBondDir[a.id]) {
                     const dir = chiralBondDir[a.id]
                     const perpX = -dir.y, perpY = dir.x
                     const cipFontSize = Math.max(9, 11 * root.scale)
-                    ctx.font = "bold " + cipFontSize + "px " + Theme.fontFamilyCss
+                    ctx.font = "bold " + cipFontSize + "px " + atomFamilyCss
                     const cipW = root.measureCached(ctx, cipLabel)
                     const cipOffset = 10 * root.scale + Math.max(0, (cipW - cipFontSize) * 0.45)
                     ctx.textAlign = "center"
@@ -387,14 +400,14 @@ Item {
                         const r = Math.max(6, 8 * root.scale)
                         drawMapBadge(ctx, aam, p.x + r, p.y - r - 2 * root.scale, r)
                     }
-                    if (checkWarning) {
+                    if (showCheckBadges && checkWarning) {
                         drawCheckBadge(ctx, p.x, p.y, 2 * root.scale, 2 * root.scale, i, checkWarning, newHotspots, pickBadgeCenter)
                     }
                     continue
                 }
 
                 // ── Measure components ──────────────────────────────────────
-                ctx.font = "bold " + fontSize + "px " + Theme.fontFamilyCss
+                ctx.font = atomFontWeight + fontSize + "px " + atomFamilyCss
                 const elemW = isChiralCarbon ? 0 : root.measureCached(ctx, baseElement)
 
                 let hText = "", hSubText = ""
@@ -402,9 +415,9 @@ Item {
                     hText = "H"
                     if (implicitH > 1) hSubText = implicitH.toString()
                 }
-                ctx.font = "bold " + fontSize + "px " + Theme.fontFamilyCss
+                ctx.font = atomFontWeight + fontSize + "px " + atomFamilyCss
                 const hW = hText ? root.measureCached(ctx, hText) : 0
-                ctx.font = "bold " + subSize + "px " + Theme.fontFamilyCss
+                ctx.font = atomFontWeight + subSize + "px " + atomFamilyCss
                 const hSubW = hSubText ? root.measureCached(ctx, hSubText) : 0
 
                 let chargeText = ""
@@ -414,32 +427,29 @@ Item {
                     else if (charge >   1)  chargeText = charge + "+"
                     else                    chargeText = Math.abs(charge) + "–"
                 }
-                ctx.font = "bold " + superSize + "px " + Theme.fontFamilyCss
+                ctx.font = atomFontWeight + superSize + "px " + atomFamilyCss
                 const chargeW = chargeText ? root.measureCached(ctx, chargeText) : 0
 
-                // Attachment point badge ("*1", "*2" etc.)
                 let apText = ""
                 if (hasAttachment) {
                     apText = "*" + a.attachmentPoints
                 }
-                ctx.font = "bold " + superSize + "px " + Theme.fontFamilyCss
+                ctx.font = atomFontWeight + superSize + "px " + atomFamilyCss
                 const apW = apText ? root.measureCached(ctx, apText) : 0
 
-                // Isotope prefix ("13" for ¹³C)
                 const isoText = hasIsotope ? a.isotope.toString() : ""
-                ctx.font = "bold " + superSize + "px " + Theme.fontFamilyCss
+                ctx.font = atomFontWeight + superSize + "px " + atomFamilyCss
                 const isoW = isoText ? root.measureCached(ctx, isoText) : 0
 
-                // Explicit valence suffix ("(4)" etc.)
                 const valText = hasValence ? ("(" + a.explicitValence + ")") : ""
-                ctx.font = "bold " + subSize + "px " + Theme.fontFamilyCss
+                ctx.font = atomFontWeight + subSize + "px " + atomFamilyCss
                 const valW = valText ? root.measureCached(ctx, valText) : 0
 
                 let totalWidth = isoW + elemW + hW + hSubW + chargeW + valW + apW
                 let cipW = 0
                 const cipText = isChiralCarbon ? cipLabel : " " + cipLabel
                 if (cipLabel) {
-                    ctx.font = "bold " + subSize + "px " + Theme.fontFamilyCss
+                    ctx.font = "bold " + subSize + "px " + atomFamilyCss
                     cipW = root.measureCached(ctx, cipText)
                     totalWidth += cipW
                 }
@@ -455,16 +465,14 @@ Item {
                 ctx.ellipse(p.x, p.y, pillW / 2, pillH / 2, 0, 0, Math.PI * 2)
                 ctx.fill()
 
-                // a.color is always set, so check the CPK switch here too.
-                const colorStr = Theme.cpkColorsEnabled ? (a.color || Theme.getElementColor(a.element)) : Theme.textPrimary
+                const colorStr = (colorMode === "cpk") ? (a.color || Theme.getElementColor(a.element)) : fgColor
                 const textColor = isSelected ? Theme.accent : colorStr
 
                 // ── Draw label left-to-right ─────────────────────────────────
                 let cx = p.x - totalWidth / 2
 
-                // Isotope superscript before element
                 if (isoText) {
-                    ctx.font = "bold " + superSize + "px " + Theme.fontFamilyCss
+                    ctx.font = atomFontWeight + superSize + "px " + atomFamilyCss
                     ctx.fillStyle = textColor
                     ctx.textAlign = "left"
                     ctx.textBaseline = "middle"
@@ -473,26 +481,24 @@ Item {
                 }
 
                 if (hOnLeft && hText) {
-                    // H on left side
-                    ctx.font = "bold " + fontSize + "px " + Theme.fontFamilyCss
+                    ctx.font = atomFontWeight + fontSize + "px " + atomFamilyCss
                     ctx.fillStyle = textColor
                     ctx.textAlign = "left"
                     ctx.textBaseline = "middle"
                     ctx.fillText(hText, cx, p.y)
                     cx += hW
                     if (hSubText) {
-                        ctx.font = "bold " + subSize + "px " + Theme.fontFamilyCss
+                        ctx.font = atomFontWeight + subSize + "px " + atomFamilyCss
                         ctx.fillText(hSubText, cx, p.y + fontSize * Theme.subscriptOffset)
                         cx += hSubW
                     }
                     if (!isChiralCarbon) {
-                        ctx.font = "bold " + fontSize + "px " + Theme.fontFamilyCss
+                        ctx.font = atomFontWeight + fontSize + "px " + atomFamilyCss
                         ctx.fillText(baseElement, cx, p.y)
                     }
                     cx += elemW
                 } else {
-                    // Element first, H on right
-                    ctx.font = "bold " + fontSize + "px " + Theme.fontFamilyCss
+                    ctx.font = atomFontWeight + fontSize + "px " + atomFamilyCss
                     ctx.fillStyle = textColor
                     ctx.textAlign = "left"
                     ctx.textBaseline = "middle"
@@ -504,40 +510,36 @@ Item {
                         ctx.fillText(hText, cx, p.y)
                         cx += hW
                         if (hSubText) {
-                            ctx.font = "bold " + subSize + "px " + Theme.fontFamilyCss
+                            ctx.font = atomFontWeight + subSize + "px " + atomFamilyCss
                             ctx.fillText(hSubText, cx, p.y + fontSize * Theme.subscriptOffset)
                             cx += hSubW
                         }
                     }
                 }
 
-                // Charge superscript
                 if (chargeText) {
-                    ctx.font = "bold " + superSize + "px " + Theme.fontFamilyCss
+                    ctx.font = atomFontWeight + superSize + "px " + atomFamilyCss
                     ctx.fillStyle = textColor
                     ctx.fillText(chargeText, cx, p.y - fontSize * Theme.superscriptOffset)
                     cx += chargeW
                 }
 
-                // Attachment point superscript
                 if (apText) {
-                    ctx.font = "bold " + superSize + "px " + Theme.fontFamilyCss
+                    ctx.font = atomFontWeight + superSize + "px " + atomFamilyCss
                     ctx.fillStyle = textColor
                     ctx.fillText(apText, cx, p.y - fontSize * Theme.superscriptOffset)
                     cx += apW
                 }
 
-                // Explicit valence subscript
                 if (valText) {
-                    ctx.font = "bold " + subSize + "px " + Theme.fontFamilyCss
+                    ctx.font = atomFontWeight + subSize + "px " + atomFamilyCss
                     ctx.fillStyle = isSelected ? Theme.accent : Theme.textSecondary
                     ctx.fillText(valText, cx, p.y + fontSize * Theme.subscriptOffset)
                     cx += valW
                 }
 
-                // CIP descriptor (R/S/E/Z)
                 if (cipLabel) {
-                    ctx.font = "bold " + subSize + "px " + Theme.fontFamilyCss
+                    ctx.font = "bold " + subSize + "px " + atomFamilyCss
                     ctx.fillStyle = Theme.accent
                     ctx.fillText(cipText, cx, p.y)
                     cx += cipW
@@ -590,7 +592,7 @@ Item {
 
                 // Check warning badge — small red circle with "!", steered away from
                 // overlapping any atom's own label pill (see pickBadgeCenter above).
-                if (checkWarning) {
+                if (showCheckBadges && checkWarning) {
                     drawCheckBadge(ctx, p.x, p.y, pillW / 2, pillH / 2, i, checkWarning, newHotspots, pickBadgeCenter)
                 }
             }
@@ -648,17 +650,19 @@ Item {
 
             // ── Bracket-around-group annotations ──────────────────────────────
             if (canvas.sketch.primitives.brackets) {
-                ctx.strokeStyle = Theme.textPrimary
-                ctx.lineWidth = 1.5
+                const brPad = (ds.bracketPaddingPt > 0 ? ds.bracketPaddingPt : 3.0) * ptPx
+                const brLipRatio = (ds.bracketLipRatio > 0 ? ds.bracketLipRatio : 0.15)
+                ctx.strokeStyle = fgColor
+                ctx.lineWidth = Theme.clampStrokeWidth((ds.lineWidthPt > 0 ? ds.lineWidthPt : 0.6) * ptPx, 1.0)
                 for (let bi = 0; bi < canvas.sketch.primitives.brackets.length; bi++) {
                     const br = canvas.sketch.primitives.brackets[bi]
                     const topLeft = canvas.chemToCanvas(br.minX, br.minY)
                     const bottomRight = canvas.chemToCanvas(br.maxX, br.maxY)
-                    const left = Math.min(topLeft.x, bottomRight.x)
-                    const right = Math.max(topLeft.x, bottomRight.x)
-                    const top = Math.min(topLeft.y, bottomRight.y)
-                    const bottom = Math.max(topLeft.y, bottomRight.y)
-                    const tick = 6 * root.scale
+                    const left = Math.min(topLeft.x, bottomRight.x) - brPad
+                    const right = Math.max(topLeft.x, bottomRight.x) + brPad
+                    const top = Math.min(topLeft.y, bottomRight.y) - brPad
+                    const bottom = Math.max(topLeft.y, bottomRight.y) + brPad
+                    const tick = Math.max(3 * root.scale, Math.min((right - left) * 0.45, (bottom - top) * brLipRatio))
 
                     ctx.beginPath()
                     ctx.moveTo(left + tick, top)
@@ -676,7 +680,7 @@ Item {
                 }
             }
             // Bond CIP labels
-            if (canvas.sketch.primitives.bonds && canvas.sketch.primitives.atomsById) {
+            if (showStereo && canvas.sketch.primitives.bonds && canvas.sketch.primitives.atomsById) {
                 const bondsList = canvas.sketch.primitives.bonds
                 for (let bi = 0; bi < bondsList.length; bi++) {
                     const bb = bondsList[bi]
@@ -754,8 +758,8 @@ Item {
         }
 
         Connections {
-            target: StyleSheets
-            function onCurrentNameChanged() {
+            target: canvas ? canvas.sketch : null
+            function onDrawingStyleChanged() {
                 root._measureCache = ({})
                 labelCanvas.requestPaint()
             }

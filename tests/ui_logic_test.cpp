@@ -29,12 +29,15 @@ static void test_pageSizes() {
     QJSEngine js;
     CHECK(load(js, QStringLiteral("PageSizes.js")), "PageSizes.js loads");
     CHECK(run(js, "nameFor(210, 297)") == QLatin1String("A4"), "210 x 297 is A4");
-    CHECK(run(js, "nameFor(215.9, 279.4)") == QLatin1String("Letter"), "215.9 x 279.4 is Letter");
+    CHECK(run(js, "nameFor(215.9, 279.4)") == QLatin1String("US Letter"), "215.9 x 279.4 is US Letter");
+    CHECK(run(js, "sizeMm('Letter').w === 215.9 && sizeMm('Letter').h === 279.4") == QLatin1String("true"),
+          "legacy Letter alias resolves to US Letter");
     CHECK(run(js, "nameFor(297, 210)").isEmpty(), "a landscape page is not reported as the portrait one");
     CHECK(run(js, "nameFor(180, 120)").isEmpty(), "a custom page has no name");
     CHECK(run(js, "label(297, 210)") == QLatin1String("A4 landscape"), "label of a landscape page");
+    CHECK(run(js, "label(190.5, 338.67)") == QLatin1String("16:9 Slide portrait"), "label of rotated landscape preset uses portrait");
     CHECK(run(js, "label(180, 120.5)") == QString::fromUtf8("180 × 120.5 mm"), "label of a custom page");
-    CHECK(run(js, "names().length === 4 && names().every(n => nameFor(sizeMm(n).w, sizeMm(n).h) === n)") == QLatin1String("true"),
+    CHECK(run(js, "names().length === 8 && names().every(n => nameFor(sizeMm(n).w, sizeMm(n).h) === n)") == QLatin1String("true"),
           "every name gives a size that has that name");
 }
 

@@ -414,7 +414,7 @@ public:
     // the same way the real JS does (2.5 bond-lengths to the right). deleteRxnArrow's undo
     // recreates a fresh-id arrow with the same mode/conditions/curvature, matching this class's
     // established deleteAtom precedent (fresh id, not the original).
-    RxnArrowId addRxnArrow(double cx, double cy, const QString& mode = QStringLiteral("filled-triangle"));
+    RxnArrowId addRxnArrow(double cx, double cy, const QString& mode = QString());
     RxnArrowId addCurvedArrow(double x1, double y1, double ctrlX, double ctrlY, double x2, double y2);
     void setRxnArrowMode(RxnArrowId id, const QString& newMode);
     void setRxnArrowConditions(RxnArrowId id, const QString& above, const QString& below);
@@ -538,7 +538,7 @@ public:
     // When bondLength changes, all atom coordinates are scaled by (newBondLength/oldBondLength)
     // around the drawing's centroid. This is a single undoable operation.
     // If bondLength hasn't changed, just applies the style without rescaling.
-    void applyDrawingStyleWithRescale(const DrawingStyle& style);
+    void applyDrawingStyleWithRescale(const DrawingStyle& style, bool rescaleExisting = true);
     
     // Document-level page settings
     const PageSettings& pageSettings() const { return m_pageSettings; }

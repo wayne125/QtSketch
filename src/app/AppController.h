@@ -41,7 +41,7 @@ public:
     // neither of which fits a chain that can start from empty canvas and commits via the
     // existing V8Process::addChain call already made from ChemCanvas.qml. This only touches the
     // overlay's previewAtoms/previewBonds for rendering; it never mutates the real structure.
-    Q_INVOKABLE void updateChainPreview(double startChemX, double startChemY, double currentChemX, double currentChemY, double bondLength);
+    Q_INVOKABLE void updateChainPreview(double startChemX, double startChemY, double currentChemX, double currentChemY, double bondLength, double chainAngleDeg = 120.0);
     Q_INVOKABLE void clearChainPreview();
 
     // Draws the (already-exported) PNG at imageUrl centered on a single PDF page

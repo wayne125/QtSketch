@@ -61,7 +61,8 @@ QString cipDescriptorLabel(int cip) {
 
 } // namespace
 
-RenderPrimitives RenderPrimitiveBuilder::build(const EditableMolecule& mol, bool showExplicitH, double bondLength) {
+RenderPrimitives RenderPrimitiveBuilder::build(const EditableMolecule& mol, bool showExplicitH, double bondLength,
+                                               DrawingStyle::CarbonDisplay carbonDisplay) {
     RenderPrimitives result;
     const double effBondLength = (std::isfinite(bondLength) && bondLength > 0.0) ? bondLength : 1.5;
 
@@ -147,13 +148,13 @@ RenderPrimitives RenderPrimitiveBuilder::build(const EditableMolecule& mol, bool
         prim.isRGroup = rgroupFlag;
 
         QList<AtomId> neighbors = mol.neighborAtomIds(id);
+        prim.degree = neighbors.size();
         bool isHetero = (symbol != QStringLiteral("C") && symbol != QStringLiteral("H"));
-        // A bonded chain-end atom (exactly 1 neighbor) is a bare skeletal vertex like any other
-        // carbon -- its position is already marked by the bond line, so it does not need its
-        // own implicit-H label. Only a truly isolated atom (0 neighbors, nothing else marks
-        // where it is) must always show its label, or it would render completely invisible.
         bool isIsolated = neighbors.isEmpty();
-        if (rgroupFlag || prim.isAtomList) { isHetero = false; isIsolated = false; }
+        bool showCarbonH = (symbol == QStringLiteral("C")) &&
+                           (carbonDisplay == DrawingStyle::CarbonDisplay::AllCarbons ||
+                            (carbonDisplay == DrawingStyle::CarbonDisplay::TerminalMethyl && neighbors.size() == 1));
+        if (rgroupFlag || prim.isAtomList) { isHetero = false; isIsolated = false; showCarbonH = false; }
 
         QString renderLabel = symbol;
         int implicitH = mol.implicitHydrogenCount(id);
@@ -168,7 +169,7 @@ RenderPrimitives RenderPrimitiveBuilder::build(const EditableMolecule& mol, bool
             prim.atomListNot = mol.atomQueryListIsNotList(id);
             renderLabel = (prim.atomListNot ? QStringLiteral("!") : QString())
                           + QStringLiteral("[") + prim.atomListElements + QStringLiteral("]");
-        } else if ((showExplicitH || isHetero || isIsolated) && implicitH > 0) {
+        } else if ((showExplicitH || isHetero || isIsolated || showCarbonH) && implicitH > 0) {
             renderLabel += (implicitH == 1) ? QStringLiteral("H")
                                              : (QStringLiteral("H") + QString::number(implicitH));
         }

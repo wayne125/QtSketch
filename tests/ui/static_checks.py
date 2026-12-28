@@ -312,6 +312,23 @@ def biopolymer_m4_workspace_and_m6_quarantine():
             "StoichiometryPanel.qml Product equivField must remain enabled")
 
 
+@rule
+def phase1a_wysiwyg_document_settings_wired():
+    require(not os.path.exists(os.path.join(ROOT, "StyleSheets.qml")),
+            "StyleSheets.qml must be retired")
+    for rel in ("Theme.qml", "ChemCanvas.qml", "MoleculeLayer.qml", "LabelLayer.qml", "RibbonBar.qml"):
+        require("StyleSheets" not in read(rel), f"stale StyleSheets reference in {rel}")
+    sd = read("dialogs/SettingsDialogs.qml")
+    for token in ("cbUnit", "rescaleExisting", "exportStyleToFile", "importStyleFromFile", "PreviewCanvas {"):
+        require(token in sd, f"missing {token} in dialogs/SettingsDialogs.qml")
+    rb = read("RibbonBar.qml")
+    for token in ("SettingsService.presetNames", "matchingPresetName", "applyDrawingStyleWithRescale"):
+        require(token in rb, f"missing {token} in RibbonBar.qml")
+    mw = read("MainWindow.qml")
+    for token in ("canvasMode", "infinite", "toggleDocumentCpkColors"):
+        require(token in mw, f"missing {token} in MainWindow.qml")
+
+
 def main():
     failed = 0
     for fn in RULES:

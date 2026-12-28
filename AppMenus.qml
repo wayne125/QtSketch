@@ -85,11 +85,8 @@ AppMenuBar {
         MenuItemRow { text: "Reset (100%)"; onTriggered: root.win.zoomLevel = 1.0 }
         Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: Theme.outline; opacity: 0.6 }
         MenuItemRow {
-            text: (root.win.uiSettings.cpkColorsEnabled ? "☑ " : "☐ ") + "CPK Atom Colors"
-            onTriggered: {
-                root.win.uiSettings.cpkColorsEnabled = !root.win.uiSettings.cpkColorsEnabled
-                Theme.cpkColorsEnabled = root.win.uiSettings.cpkColorsEnabled
-            }
+            text: ((root.win.activeSketch ? !root.win.activeSketch.docMonochrome : root.win.uiSettings.cpkColorsEnabled) ? "☑ " : "☐ ") + "CPK Atom Colors"
+            onTriggered: root.win.toggleDocumentCpkColors()
         }
     }
     AppMenuBarItem {

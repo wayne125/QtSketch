@@ -1,5 +1,6 @@
 #include "DocumentManager.h"
 #include "app/molecule/BiopolymerWorkspace.h"
+#include "app/molecule/SettingsService.h"
 #include <QCoreApplication>
 #include <QDebug>
 #include <QDir>
@@ -78,6 +79,11 @@ int DocumentManager::addDocument() {
             tplPath(QStringLiteral("salts-and-solvents.sdf")));
     }
     auto *proc = new V8Process(this, m_templateLibrary.get());
+    if (proc->docState()) {
+        const StylePreset preset = SettingsService::resolveDefaultNewDocumentPreset();
+        proc->docState()->setDrawingStyleDirect(preset.drawingStyle);
+        proc->docState()->setPageSettingsDirect(preset.pageSettings);
+    }
     if (proc->bio()) proc->bio()->setTabHost(this);
     QTimer::singleShot(0, proc, [proc]() { proc->init(); });
     m_documents.insert(docId, proc);

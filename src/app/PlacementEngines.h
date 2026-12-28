@@ -45,5 +45,6 @@ public:
 // drifting apart.
 class ChainPlacementEngine {
 public:
-    static PlacementResult compute(const QPointF& startChem, const QPointF& currentChem, double bondLength);
+    static PlacementResult compute(const QPointF& startChem, const QPointF& currentChem,
+                                   double bondLength, double chainAngleDeg = 120.0);
 };

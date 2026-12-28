@@ -66,6 +66,7 @@ public:
     void setPageSize(const QSizeF& sizeMm);
     void setMargins(const QMarginsF& marginsMm);
     void setOrientation(bool landscape);
+    void setCropMarginPt(double pt);
 
 private:
     QSizeF m_pageSizeMm;
@@ -74,6 +75,7 @@ private:
     bool m_hasPageSizeOverride = false;
     bool m_hasMarginsOverride = false;
     bool m_hasOrientationOverride = false;
+    double m_cropMarginPtOverride = -1.0;
 };
 
 // SVG Exporter
@@ -95,10 +97,12 @@ public:
     // SVG-specific settings
     void setAddMetadata(bool add);
     void setTextSelectable(bool selectable);
+    void setCropMarginPt(double pt);
 
 private:
     bool m_addMetadata;
     bool m_textSelectable;
+    double m_cropMarginPtOverride = -1.0;
 };
 
 // PNG Exporter
@@ -122,10 +126,12 @@ public:
     // PNG-specific settings
     void setResolution(int dpi);
     void setBackgroundColor(const QColor& color);
+    void setCropMarginPt(double pt);
 
 private:
     int m_dpi;
     QColor m_backgroundColor;
+    double m_cropMarginPtOverride = -1.0;
 };
 
 #endif // EXPORTER_H

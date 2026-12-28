@@ -1223,6 +1223,78 @@ static void test_loadRevalidatesSavedBiopolymerValidity() {
     }
 }
 
+static void test_phase1aDrawingStyleAndPageSettingsRoundTripAndLegacyCompat() {
+    std::printf("--- Test: Phase 1a DrawingStyle + PageSettings round-trip and v1 legacy compat ---\n");
+    EditableMolecule mol("CCO");
+    DrawingStyle style = DrawingStyle::defaults();
+    style.bondLength = 1.85;
+    style.preferredLengthUnit = QStringLiteral("mm");
+    style.lineWidth = 0.72;
+    style.boldWidthPt = 2.6;
+    style.bondSpacingPct = 22.5;
+    style.hashSpacingPt = 3.1;
+    style.marginWidthPt = 1.9;
+    style.chainAngleDeg = 109.5;
+    style.fixedAngleSnapDeg = 30.0;
+    style.fontFamily = QStringLiteral("Helvetica");
+    style.setAtomFontSizePt(11.5);
+    style.atomFontBold = true;
+    style.captionFontFamily = QStringLiteral("Times New Roman");
+    style.captionFontSizePt = 12.5;
+    style.captionFontBold = true;
+    style.setColorMode(DrawingStyle::ColorMode::CustomForeground);
+    style.customForegroundHex = QStringLiteral("#224466");
+    style.carbonDisplay = DrawingStyle::CarbonDisplay::TerminalMethyl;
+    style.showExplicitH = true;
+    style.showStereoLabels = false;
+    style.showCheckWarningBadges = false;
+    style.arrowHeadLengthPt = 5.5;
+    style.arrowHeadWidthPt = 2.8;
+    style.arrowHeadStyle = DrawingStyle::ArrowHeadStyle::Angled;
+    style.rxnPlusSizePt = 5.2;
+    style.bracketLipRatio = 0.22;
+    style.bracketPaddingPt = 4.0;
+
+    PageSettings page(297.0, 210.0, 12.0, 10.0, 8.0, 6.0);
+    page.canvasMode = PageSettings::CanvasMode::Infinite;
+    page.gridVisible = true;
+    page.snapToGrid = true;
+    page.gridSpacingMm = 4.0;
+
+    const QJsonObject json = ProjectFile::toJson(mol, style, page);
+    EditableMolecule loadedMol;
+    DrawingStyle loadedStyle;
+    PageSettings loadedPage;
+    CHECK(ProjectFile::fromJson(json, loadedMol, loadedStyle, loadedPage), "Phase 1a project JSON loads");
+    CHECK(loadedStyle == style, "all Phase 1a DrawingStyle fields round-trip identically");
+    CHECK(loadedPage == page, "all Phase 1a PageSettings fields round-trip identically");
+
+    // Legacy v1 file with no drawingStyle / pageSettings loads at default bondLength = 1.5
+    QJsonObject noStyle = json;
+    noStyle.remove("drawingStyle");
+    noStyle.remove("pageSettings");
+    DrawingStyle v1Style;
+    PageSettings v1Page;
+    CHECK(ProjectFile::fromJson(noStyle, loadedMol, v1Style, v1Page), "legacy JSON without style loads");
+    CHECK(std::abs(v1Style.bondLength - 1.5) < 1e-6, "legacy JSON without style keeps bondLength == 1.5");
+    CHECK(v1Page.canvasMode == PageSettings::CanvasMode::Paged && !v1Page.gridVisible,
+          "legacy JSON without pageSettings defaults to Paged with grid off");
+
+    // Legacy 5-field drawingStyle object loads without rescaling
+    QJsonObject fiveField = json;
+    fiveField["drawingStyle"] = QJsonObject{
+        {"bondLength", 1.5}, {"lineWidth", 0.6}, {"fontFamily", "Arial"},
+        {"fontSize", 10}, {"monochrome", false}
+    };
+    DrawingStyle fiveStyle;
+    CHECK(ProjectFile::fromJson(fiveField, loadedMol, fiveStyle, v1Page), "5-field v1 drawingStyle loads");
+    CHECK(std::abs(fiveStyle.bondLength - 1.5) < 1e-6 &&
+          fiveStyle.effectiveColorMode() == DrawingStyle::ColorMode::CPK &&
+          std::abs(fiveStyle.bondSpacingPct - 18.0) < 1e-6 &&
+          fiveStyle.carbonDisplay == DrawingStyle::CarbonDisplay::Skeletal,
+          "5-field v1 drawingStyle keeps bondLength 1.5, maps monochrome=false to CPK, fills defaults");
+}
+
 int main() {
     std::printf("Running ProjectFile tests...\n");
     test_wedgeOnNonStereocenterAndBareArrowReload();
@@ -1248,6 +1320,7 @@ int main() {
     test_biopolymerM2PersistenceAndRecovery();
     test_unboundConnectionsReloadAfterDeserializeMol();
     test_loadRevalidatesSavedBiopolymerValidity();
+    test_phase1aDrawingStyleAndPageSettingsRoundTripAndLegacyCompat();
     std::printf("Summary: %d passed, %d failed.\n", g_pass, g_fail);
     return g_fail == 0 ? 0 : 1;
 }

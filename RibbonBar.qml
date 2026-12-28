@@ -1019,17 +1019,29 @@ Rectangle {
                                     Layout.preferredWidth: root.collapsed ? 142 : 136
                                     implicitHeight: root.collapsed ? 24 : 19
                                     font { pixelSize: 11; family: Theme.fontFamily }
-                                    model: StyleSheets.sheetNames
+                                    model: SettingsService.presetNames
                                     enabled: !root._isBusy
                                     Accessible.name: "Drawing style"
                                     ToolTip.visible: hovered
                                     ToolTip.text: "Drawing style"
-                                    onActivated: { StyleSheets.applySheet(currentText); root._afterCommand() }
+                                    readonly property string _matchedName: (root._activeSketch && root._activeSketch.drawingStyleMap)
+                                        ? SettingsService.matchingPresetName(root._activeSketch.getDrawingStyle())
+                                        : SettingsService.defaultNewDocumentPreset
+                                    displayText: _matchedName !== "" ? _matchedName : "Custom"
+                                    onActivated: {
+                                        if (root._activeSketch) {
+                                            const styleObj = SettingsService.presetDrawingStyleJson(currentText)
+                                            if (styleObj && styleObj.bondLength > 0) {
+                                                root._activeSketch.applyDrawingStyleWithRescale(styleObj, true)
+                                            }
+                                        }
+                                        root._afterCommand()
+                                    }
                                 }
                                 Binding {
                                     target: drawingStyleCombo
                                     property: "currentIndex"
-                                    value: Math.max(0, StyleSheets.sheetNames.indexOf(StyleSheets.currentName))
+                                    value: Math.max(0, SettingsService.presetNames.indexOf(drawingStyleCombo._matchedName))
                                 }
 
                                 Text {
@@ -1310,7 +1322,7 @@ Rectangle {
                                 onClicked: {
                                     if (root.win.activeCanvas) {
                                         if (root.win.activeCanvas.currentArrowMode === "curved-mechanism") {
-                                            root.win.activeCanvas.currentArrowMode = "filled-triangle"
+                                            root.win.activeCanvas.currentArrowMode = ""
                                             if (root.win.activeCanvas.currentTool !== "RXN_ARROW")
                                                 root.win.selectTool("RXN_ARROW")
                                         } else {
@@ -1609,10 +1621,9 @@ Rectangle {
                                     label: "CPK Colors"
                                     sizeMode: "middle"
                                     compact: root.collapsed
-                                    activeState: Theme.cpkColorsEnabled
+                                    activeState: !!(root._activeSketch && !root._activeSketch.docMonochrome)
                                     onClicked: {
-                                        root.win.uiSettings.cpkColorsEnabled = !root.win.uiSettings.cpkColorsEnabled
-                                        Theme.cpkColorsEnabled = root.win.uiSettings.cpkColorsEnabled
+                                        if (root.win) root.win.toggleDocumentCpkColors()
                                         root._afterCommand()
                                     }
                                 }
@@ -1622,8 +1633,14 @@ Rectangle {
                                     tip: "Show Hydrogens"
                                     sizeMode: "middle"
                                     compact: root.collapsed
-                                    activeState: !!(root.win.activeCanvas && root.win.activeCanvas.showExplicitH)
-                                    onClicked: { if (root.win.activeCanvas) root.win.activeCanvas.showExplicitH = !root.win.activeCanvas.showExplicitH; root._afterCommand() }
+                                    activeState: !!(root._activeSketch && root._activeSketch.docShowExplicitH)
+                                    onClicked: {
+                                        if (root._activeSketch) {
+                                            const nextH = !root._activeSketch.docShowExplicitH
+                                            root._activeSketch.setDrawingStyle({ showExplicitH: nextH })
+                                        }
+                                        root._afterCommand()
+                                    }
                                 }
                                 RibbonButton {
                                     id: ribbonLayoutBtn
