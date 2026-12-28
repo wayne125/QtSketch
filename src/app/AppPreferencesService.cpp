@@ -3,10 +3,12 @@
 #include <QGuiApplication>
 #include <QMutex>
 #include <QMutexLocker>
+#include <QPointer>
 #include <QStandardPaths>
 #include <QStyleHints>
 #include <atomic>
 #include <cmath>
+#include <vector>
 
 namespace {
 struct ProcessSnapshots {
@@ -21,9 +23,36 @@ struct ProcessSnapshots {
     bool defaultShowPageFrame = true;
 };
 
+struct StrictOfflineListener {
+    QPointer<QObject> owner;
+    std::function<void()> onEnabled;
+};
+
 std::atomic<bool> g_strictOfflineMode{false};
 QMutex& snapshotMutex() { static QMutex m; return m; }
+QMutex& listenerMutex() { static QMutex m; return m; }
+std::vector<StrictOfflineListener>& strictOfflineListeners() {
+    static std::vector<StrictOfflineListener> listeners;
+    return listeners;
+}
 ProcessSnapshots& processSnapshots() { static ProcessSnapshots s; return s; }
+
+void updateStrictOfflineFlag(bool enabled) {
+    const bool prev = g_strictOfflineMode.exchange(enabled, std::memory_order_acq_rel);
+    if (!enabled || prev) return;
+    std::vector<StrictOfflineListener> toNotify;
+    {
+        QMutexLocker lock(&listenerMutex());
+        auto& listeners = strictOfflineListeners();
+        listeners.erase(std::remove_if(listeners.begin(), listeners.end(),
+                                       [](const StrictOfflineListener& l) { return l.owner.isNull(); }),
+                        listeners.end());
+        toNotify = listeners;
+    }
+    for (const auto& l : toNotify) {
+        if (!l.owner.isNull() && l.onEnabled) l.onEnabled();
+    }
+}
 } // namespace
 
 AppPreferencesService::AppPreferencesService(QObject* parent)
@@ -43,7 +72,17 @@ bool AppPreferencesService::isStrictOfflineModeActive() {
 }
 
 void AppPreferencesService::setStrictOfflineModeForTesting(bool enabled) {
-    g_strictOfflineMode.store(enabled, std::memory_order_release);
+    updateStrictOfflineFlag(enabled);
+}
+
+void AppPreferencesService::registerStrictOfflineListener(QObject* owner, std::function<void()> onEnabled) {
+    if (!owner || !onEnabled) return;
+    QMutexLocker lock(&listenerMutex());
+    auto& listeners = strictOfflineListeners();
+    listeners.erase(std::remove_if(listeners.begin(), listeners.end(),
+                                   [](const StrictOfflineListener& l) { return l.owner.isNull(); }),
+                    listeners.end());
+    listeners.push_back({QPointer<QObject>(owner), std::move(onEnabled)});
 }
 
 int AppPreferencesService::exportPngDpiSnapshot() {
@@ -119,7 +158,7 @@ void AppPreferencesService::setEffectiveDarkMode(bool dark) {
 }
 
 void AppPreferencesService::syncProcessSnapshots() const {
-    g_strictOfflineMode.store(m_strictOfflineMode, std::memory_order_release);
+    updateStrictOfflineFlag(m_strictOfflineMode);
     QMutexLocker lock(&snapshotMutex());
     auto& s = processSnapshots();
     s.exportPngDpi = m_exportPngDpi;

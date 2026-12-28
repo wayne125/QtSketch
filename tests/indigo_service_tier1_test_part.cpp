@@ -10,6 +10,10 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QPointF>
+#include <QNetworkAccessManager>
+#include <QNetworkReply>
+#include <QNetworkRequest>
+#include <QTcpServer>
 #include <QTimer>
 #include <QUrl>
 #include "app/IndigoService.h"
@@ -509,8 +513,33 @@ static void test_malformedCustomMonomerFallback() {
           "malformed custom monomer .ket falls back to bundled library for biopolymer import");
 }
 
+static void test_strictOfflineAbortMidFlight() {
+    AppPreferencesService::setStrictOfflineModeForTesting(false);
+    QTcpServer server;
+    if (!server.listen(QHostAddress::LocalHost, 0)) { CHECK(false, "strict offline QTcpServer listens"); return; }
+    QNetworkAccessManager nam;
+    QNetworkRequest req(QUrl(QStringLiteral("http://127.0.0.1:%1/slow").arg(server.serverPort())));
+    QNetworkReply* reply = nam.get(req);
+    int notifyCount = 0;
+    QObject owner;
+    AppPreferencesService::registerStrictOfflineListener(&owner, [&]() { ++notifyCount; reply->abort(); });
+    QEventLoop loop;
+    QObject::connect(reply, &QNetworkReply::finished, &loop, &QEventLoop::quit);
+    QTimer::singleShot(30, &loop, []() {
+        AppPreferencesService::setStrictOfflineModeForTesting(true);
+        AppPreferencesService::setStrictOfflineModeForTesting(true); // duplicate must not re-fire
+    });
+    QTimer::singleShot(5000, &loop, &QEventLoop::quit);
+    loop.exec();
+    const bool canceled = (reply->error() == QNetworkReply::OperationCanceledError);
+    reply->deleteLater();
+    AppPreferencesService::setStrictOfflineModeForTesting(false);
+    CHECK(canceled && notifyCount == 1, "strict offline transition fires once and aborts in-flight HTTP reply");
+}
+
 void runTier1IndigoServiceTests() {
     test_nameToStructure();
     test_stereoisomers();
     test_malformedCustomMonomerFallback();
+    test_strictOfflineAbortMidFlight();
 }

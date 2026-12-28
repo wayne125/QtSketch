@@ -341,7 +341,7 @@ Item {
                         ctx.font = "bold " + rcFontSize + "px " + Theme.fontFamilyCss
                         ctx.textAlign = "center"
                         ctx.textBaseline = "middle"
-                        ctx.fillStyle = Theme.badgeReactingCenter
+                        ctx.fillStyle = Theme.canvasReactingCenterColor
                         ctx.fillText(rcLabel, rcMidX + rcPerpX * rcOffset, rcMidY + rcPerpY * rcOffset)
                     }
                 }

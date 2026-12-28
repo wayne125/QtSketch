@@ -265,7 +265,7 @@ int main(int argc, char** argv) {
     {
         const QString path = dir.filePath("urls/preferences.json");
         AppPreferencesService prefs(path, false);
-        const QString tricky = QStringLiteral("C:/projects/run#1%20sample?.qtsketch");
+        const QString tricky = dir.filePath(QStringLiteral("projects/run#1%20sample?.qtsketch"));
         const QUrl u = prefs.localPathToUrl(tricky);
         CHECK(u.isLocalFile() && u.toLocalFile() == tricky,
               "localPathToUrl preserves #, %, ?, and spaces without fragment truncation");
@@ -322,9 +322,9 @@ int main(int argc, char** argv) {
     // 12. Preserve trailing whitespace in filesystem paths & sync defaultStylePresetSnapshot
     {
         const QString path = dir.filePath("spaces/preferences.json");
-        const QString spacedDir = QStringLiteral("C:/templates with trailing ");
-        const QString spacedKet = QStringLiteral("C:/monomers with trailing .ket ");
-        const QString spacedSession = QStringLiteral("C:/doc trailing.qtsketch ");
+        const QString spacedDir = dir.filePath(QStringLiteral("templates with trailing "));
+        const QString spacedKet = dir.filePath(QStringLiteral("monomers with trailing .ket "));
+        const QString spacedSession = dir.filePath(QStringLiteral("doc trailing.qtsketch "));
         {
             AppPreferencesService prefs(path, false);
             prefs.setCustomTemplatesDir(spacedDir);

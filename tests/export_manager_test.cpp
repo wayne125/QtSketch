@@ -304,6 +304,20 @@ int main(int argc, char** argv) {
             CHECK(ovrImg.pixelColor(0, 0).alpha() == 255 && ovrImg.pixelColor(0, 0).red() == 255,
                   "explicit white background overrides transparent pref");
 
+            // Direct cropMarginPt check: 24 pt vs 0 pt at 150 DPI adds 2 * 24 * 150 / 72 = 100 px per axis.
+            QString margin0Path = tempDir.filePath("test_crop_0pt.png");
+            QVariantMap margin0Opts;
+            margin0Opts["cropMarginPt"] = 0.0;
+            QSignalSpy spyM0(&manager, &ExportManager::exportFinished);
+            manager.exportToFile(benzeneMolfile, QUrl::fromLocalFile(margin0Path), "png", margin0Opts);
+            CHECK(waitForExport(manager, spyM0, 10000) && spyM0.takeFirst()[0].toBool(), "cropMarginPt=0.0 override succeeded");
+            QImage m0Img(margin0Path);
+            CHECK(!m0Img.isNull() &&
+                  std::abs((prefImg.width() - m0Img.width()) - 100) <= 1 &&
+                  std::abs((prefImg.height() - m0Img.height()) - 100) <= 1,
+                  "exportCropMarginPt=24 vs 0.0 adds 100 +/- 1 px per axis at 150 DPI");
+
+            QFile::remove(margin0Path);
             QFile::remove(prefPngPath);
             QFile::remove(overridePath);
             prefs.resetToFactoryDefaults();

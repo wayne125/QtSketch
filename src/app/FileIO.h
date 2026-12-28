@@ -94,10 +94,6 @@ public:
         const QString path = resolveUrl(fileUrl);
         const QFileInfo fi(path);
         if (!fi.exists() || !fi.isFile()) return QString();
-        constexpr qint64 kMaxHashBytes = 50 * 1024 * 1024;
-        if (fi.size() > kMaxHashBytes) {
-            return QStringLiteral("%1:%2").arg(fi.lastModified().toMSecsSinceEpoch()).arg(fi.size());
-        }
         QFile f(path);
         if (!f.open(QIODevice::ReadOnly)) return QString();
         QCryptographicHash hash(QCryptographicHash::Sha256);

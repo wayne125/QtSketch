@@ -2,6 +2,7 @@
 #define INDIGOSERVICE_H
 
 #include <QObject>
+#include <QPointer>
 #include <QString>
 #include <QUrl>
 #include <QVariantList>
@@ -10,6 +11,7 @@
 #include "molecule/SdfBatch.h"
 
 class QNetworkAccessManager;
+class QNetworkReply;
 
 class IndigoService : public QObject {
     Q_OBJECT
@@ -137,10 +139,12 @@ public:
     SdfBatch::Records takeParsedBatch() { return std::exchange(m_parsedBatch, {}); }
 private:
     void finishBatch(const SdfBatch::Records &records, const QString &note);
+    void abortActivePubChemReplies();
 
     unsigned long long m_sessionId;
     SdfBatch::Records m_parsedBatch;
     QNetworkAccessManager* m_nam = nullptr;
+    QList<QPointer<QNetworkReply>> m_activePubChemReplies;
 };
 
 #endif // INDIGOSERVICE_H

@@ -155,6 +155,7 @@ TaskDialog {
                     root.win.uiSettings.compactDensityV2 = false
                     root.win.uiSettings.ribbonMode = "classic"
                     root.win.uiSettings.ribbonCollapsed = false
+                    root.win.uiSettings.panelState = "docked"
                     root.win.uiSettings.fgFullStructure = true
                 }
                 AppController.fgFullStructure = true

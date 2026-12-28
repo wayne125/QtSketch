@@ -333,7 +333,7 @@ Item {
                     const pillH = fontSize + padY * 2
                     const rx = pillH / 2
                     // Background pill
-                    ctx.fillStyle = isSelected ? Theme.selected : Theme.canvasPillFillColor
+                    ctx.fillStyle = isSelected ? Theme.canvasSelectedFillColor : Theme.canvasPillFillColor
                     ctx.strokeStyle = isSelected ? Theme.canvasAccentColor : fgColor
                     ctx.lineWidth = Theme.clampStrokeWidth(1.2, root.scale)
                     ctx.beginPath()
@@ -723,7 +723,7 @@ Item {
                     ctx.font = "bold " + cipFontSize + "px " + Theme.fontFamilyCss
                     ctx.textAlign = "center"
                     ctx.textBaseline = "middle"
-                    ctx.fillStyle = Theme.accent
+                    ctx.fillStyle = Theme.canvasAccentColor
                     ctx.fillText(bb.cipLabel, midX + perpX * cipOffset, midY + perpY * cipOffset)
                 }
             }

@@ -77,10 +77,6 @@ ResolvedTemplatePaths resolveTemplatePaths() {
 QString computeFileFingerprint(const QString &path) {
     const QFileInfo fi(path);
     if (!fi.exists() || !fi.isFile()) return QString();
-    constexpr qint64 kMaxHashBytes = 50 * 1024 * 1024;
-    if (fi.size() > kMaxHashBytes) {
-        return QStringLiteral("%1:%2").arg(fi.lastModified().toMSecsSinceEpoch()).arg(fi.size());
-    }
     QFile f(path);
     if (!f.open(QIODevice::ReadOnly)) return QString();
     QCryptographicHash hash(QCryptographicHash::Sha256);
@@ -180,10 +176,8 @@ QVariantMap DocumentManager::saveDocumentProject(int docId, const QUrl &fileUrl,
         }
     }
     if (!saveFile.commit()) return out;
-    constexpr qint64 kMaxHashBytes = 50 * 1024 * 1024;
-    const QString writtenFp = (bytes.size() <= kMaxHashBytes)
-        ? QString::fromLatin1(QCryptographicHash::hash(bytes, QCryptographicHash::Sha256).toHex())
-        : computeFileFingerprint(targetPath);
+    const QString writtenFp =
+        QString::fromLatin1(QCryptographicHash::hash(bytes, QCryptographicHash::Sha256).toHex());
     out.insert(QStringLiteral("ok"), true);
     out.insert(QStringLiteral("fingerprint"), writtenFp);
     return out;

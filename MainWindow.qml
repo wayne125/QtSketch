@@ -1295,8 +1295,10 @@ ApplicationWindow {
             uiSettings.recentFiles = RecentFiles.fromJoined(uiSettings.recentFilesJoined)
             uiSettings.recentFilesJoined = ""
         }
-        if (uiSettings.ribbonMode === "") {
-            uiSettings.ribbonMode = AppPreferencesService.defaultRibbonMode || (uiSettings.ribbonCollapsed ? "simplified" : "classic")
+        if (AppPreferencesService.defaultRibbonMode && AppPreferencesService.defaultRibbonMode !== "") {
+            uiSettings.ribbonMode = AppPreferencesService.defaultRibbonMode
+        } else if (uiSettings.ribbonMode === "") {
+            uiSettings.ribbonMode = uiSettings.ribbonCollapsed ? "simplified" : "classic"
         }
         Theme.isDark = AppPreferencesService.effectiveDarkMode
         Theme.keepCanvasPaperWhiteInDarkMode = AppPreferencesService.keepCanvasPaperWhiteInDarkMode
@@ -1423,6 +1425,19 @@ ApplicationWindow {
         }
         function onReducedMotionChanged() { Theme.reducedMotion = AppPreferencesService.reducedMotion }
         function onDefaultShowRulersChanged() { window.rulersVisible = AppPreferencesService.defaultShowRulers }
+        function onDefaultRibbonModeChanged() {
+            if (AppPreferencesService.defaultRibbonMode && AppPreferencesService.defaultRibbonMode !== "") {
+                uiSettings.ribbonMode = AppPreferencesService.defaultRibbonMode
+                uiSettings.ribbonCollapsed = (AppPreferencesService.defaultRibbonMode === "simplified")
+            }
+        }
+        function onDefaultShowInspectorChanged() {
+            if (!AppPreferencesService.defaultShowInspector) {
+                uiSettings.panelState = "collapsed"
+            } else if (uiSettings.panelState === "collapsed") {
+                uiSettings.panelState = "docked"
+            }
+        }
         function onCustomTemplatesDirChanged() {
             const reloadErr = DocumentManager.reloadTemplateLibrary()
             window.loadUserTemplates()

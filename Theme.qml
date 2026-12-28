@@ -62,6 +62,8 @@ QtObject {
     readonly property color canvasPillFillColor: darkCanvasActive ? "#2B2B2B" : "#F3F3F3"
     readonly property color canvasGridColor: darkCanvasActive ? "#9E9E9E" : "#5D5D5D"
     readonly property color canvasAccentColor: darkCanvasActive ? "#60CDFF" : "#0067C0"
+    readonly property color canvasSelectedFillColor: darkCanvasActive ? "#263B4D" : "#EFF6FC"
+    readonly property color canvasReactingCenterColor: darkCanvasActive ? "#B4A0FF" : "#8764B8"
 
     // ── Typography — Windows 11 type ramp ──────────────────────────────────
     // Segoe UI Variable is the Windows 11 UI face; Text and Display are its

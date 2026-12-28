@@ -9,6 +9,7 @@
 #include <QUrl>
 #include <Qt>
 #include <QtQml/qqml.h>
+#include <functional>
 
 // Application-level preferences singleton persisted atomically at
 // <AppDataLocation>/preferences.json (schemaVersion: 1), with one-time
@@ -68,6 +69,7 @@ public:
 
     static bool isStrictOfflineModeActive();
     static void setStrictOfflineModeForTesting(bool enabled);
+    static void registerStrictOfflineListener(QObject* owner, std::function<void()> onEnabled);
     static int exportPngDpiSnapshot();
     static QString exportPngBackgroundSnapshot();
     static double exportCropMarginPtSnapshot();

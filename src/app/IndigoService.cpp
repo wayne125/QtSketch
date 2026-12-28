@@ -19,9 +19,24 @@
 
 IndigoService::IndigoService(QObject *parent) : QObject(parent) {
     m_sessionId = indigoAllocSessionId();
+    QPointer<IndigoService> self(this);
+    AppPreferencesService::registerStrictOfflineListener(this, [self]() {
+        if (!self) return;
+        QMetaObject::invokeMethod(self, [self]() {
+            if (self) self->abortActivePubChemReplies();
+        }, Qt::AutoConnection);
+    });
+}
+
+void IndigoService::abortActivePubChemReplies() {
+    const auto replies = std::exchange(m_activePubChemReplies, {});
+    for (const QPointer<QNetworkReply>& r : replies) {
+        if (r) r->abort();
+    }
 }
 
 IndigoService::~IndigoService() {
+    abortActivePubChemReplies();
     indigoSetSessionId(m_sessionId);
     indigoFreeAllObjects();
     indigoReleaseSessionId(m_sessionId);
@@ -1837,6 +1852,7 @@ void IndigoService::resolveNameToStructure(const QString &name, bool allowOnline
             req.setTransferTimeout(6000);
             req.setHeader(QNetworkRequest::UserAgentHeader, QStringLiteral("QtSketch/1.0"));
             QNetworkReply *reply = s->m_nam->get(req);
+            s->m_activePubChemReplies.append(QPointer<QNetworkReply>(reply));
             static constexpr qint64 kMaxPubChemBytes = 1024 * 1024;
             QTimer *wallTimer = new QTimer(reply);
             wallTimer->setSingleShot(true);
@@ -1854,6 +1870,13 @@ void IndigoService::resolveNameToStructure(const QString &name, bool allowOnline
                 wallTimer->stop();
                 reply->deleteLater();
                 if (!guard) return;
+                guard->m_activePubChemReplies.removeAll(QPointer<QNetworkReply>(reply));
+                if (AppPreferencesService::isStrictOfflineModeActive()) {
+                    emit guard->nameToStructureFinished(
+                        QString(), QString(),
+                        QStringLiteral("Could not resolve \"%1\" offline. Online PubChem lookup was cancelled by Strict Offline Mode.").arg(trimmed));
+                    return;
+                }
                 const int httpStatus = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
                 if (reply->error() != QNetworkReply::NoError) {
                     if (reply->error() == QNetworkReply::ContentNotFoundError || httpStatus == 404) {
@@ -1895,7 +1918,13 @@ void IndigoService::resolveNameToStructure(const QString &name, bool allowOnline
                     QString err;
                     const QString mf = layoutSmilesToMolfile(pubSmiles, trimmed, &err);
                     if (!mf.isEmpty()) {
-                        emitOnGuiThread(guard, [mf](IndigoService *svc) {
+                        emitOnGuiThread(guard, [mf, trimmed](IndigoService *svc) {
+                            if (AppPreferencesService::isStrictOfflineModeActive()) {
+                                emit svc->nameToStructureFinished(
+                                    QString(), QString(),
+                                    QStringLiteral("Could not resolve \"%1\" offline. Online PubChem lookup was cancelled by Strict Offline Mode.").arg(trimmed));
+                                return;
+                            }
                             emit svc->nameToStructureFinished(mf, QStringLiteral("pubchem"), QString());
                         });
                     } else {
