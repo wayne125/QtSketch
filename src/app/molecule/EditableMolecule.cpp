@@ -2651,6 +2651,63 @@ QHash<AtomId, int> EditableMolecule::allAtomCipDescriptors() const {
     return result;
 }
 
+namespace {
+// CIP descriptors of the atoms in `keep`, computed on a submolecule of `mol` that holds only
+// those atoms. Like allAtomCipDescriptors, the submolecule is read back from its own molfile so
+// that the parity matches the drawing. `atomIdx` maps ids to indices of `mol` itself (indices
+// can have gaps after deletions, so they are never applied to a clone).
+QHash<AtomId, int> cipDescriptorsForSubset(int mol, const QHash<int, int>& atomIdx, const QSet<AtomId>& keep) {
+    QHash<AtomId, int> result;
+    if (mol < 0 || keep.isEmpty()) return result;
+    QHash<int, AtomId> idxToAtom;
+    for (auto it = atomIdx.constBegin(); it != atomIdx.constEnd(); ++it) {
+        if (keep.contains(it.key())) idxToAtom.insert(it.value(), it.key());
+    }
+    if (idxToAtom.isEmpty()) return result;
+    QList<int> keepIdx = idxToAtom.keys();
+    std::sort(keepIdx.begin(), keepIdx.end());
+    const int sub = indigoCreateSubmolecule(mol, keepIdx.size(), keepIdx.data());
+    if (sub < 0) return result;
+    if (indigoCountAtoms(sub) != keepIdx.size()) { indigoFree(sub); return result; }
+    const QByteArray drawing = molfileBytesWithCoords(sub);
+    int clone = drawing.isEmpty() ? -1 : loadMoleculeTolerant(drawing.constData());
+    if (clone >= 0 && indigoCountAtoms(clone) != keepIdx.size()) { indigoFree(clone); clone = -1; }
+    if (clone < 0) clone = indigoClone(sub);
+    indigoFree(sub);
+    if (clone < 0) return result;
+    indigoDearomatize(clone);
+    if (addCipDescriptorsBounded(clone) >= 0) {
+        // The submolecule lists the kept atoms in ascending source index, as does its molfile.
+        int iter = indigoIterateAtoms(clone);
+        int c = 0, i = 0;
+        while (iter >= 0 && (c = indigoNext(iter)) > 0) {
+            if (i < keepIdx.size()) {
+                const int cip = indigoStereocenterCIPDescriptor(c);
+                result.insert(idxToAtom.value(keepIdx[i]), cip > 0 ? cip : 0);
+            }
+            ++i;
+            indigoFree(c);
+        }
+        if (iter >= 0) indigoFree(iter);
+    }
+    indigoFree(clone);
+    return result;
+}
+} // namespace
+
+QHash<AtomId, int> EditableMolecule::atomCipDescriptorsFor(const QSet<AtomId>& atoms) const {
+    if (m_mol < 0) return {};
+    activateSession();
+    return cipDescriptorsForSubset(m_mol, m_atomIdx, atoms);
+}
+
+QHash<AtomId, int> EditableMolecule::atomCipDescriptorsFor(const MoleculeSnapshot& snap,
+                                                           const QSet<AtomId>& atoms) const {
+    if (!snap.isValid() || snap.m_session != m_session) return {};
+    activateSession();
+    return cipDescriptorsForSubset(snap.m_clone, snap.m_atomIdx, atoms);
+}
+
 QMap<BondId, QString> EditableMolecule::allBondCipLabels() const {
     QMap<BondId, QString> result;
     if (m_mol < 0) return result;

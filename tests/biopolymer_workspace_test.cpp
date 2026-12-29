@@ -223,6 +223,34 @@ private slots:
         }
     }
 
+    void testSpaceSeparatedSequenceTypoIsAnError() {
+        {
+            // A typo in a three-letter list is an error, not a per-character re-read (A,L,A,G,Y,L).
+            DocumentState doc;
+            BiopolymerWorkspace ws(doc);
+            const QVariantMap typoCreate = ws.createChainWithSequence(QStringLiteral("Typo"), QStringLiteral("Peptide"), QStringLiteral("Ala Gyl"));
+            QVERIFY(!typoCreate.value("ok").toBool());
+            QVERIFY2(typoCreate.value("error").toString().contains(QStringLiteral("GYL")),
+                     qPrintable(typoCreate.value("error").toString()));
+            QVERIFY(!doc.canUndo());
+        }
+        {
+            DocumentState doc;
+            BiopolymerWorkspace ws(doc);
+            const QVariantMap ok = ws.createChainWithSequence(QStringLiteral("Tri"), QStringLiteral("Peptide"), QStringLiteral("Ala Gly"));
+            QVERIFY2(ok.value("ok").toBool(), qPrintable(ok.value("error").toString()));
+            QCOMPARE(ws.activeResidueCount(), 2);
+        }
+        {
+            // Grouped one-letter input is still read per character.
+            DocumentState doc;
+            BiopolymerWorkspace ws(doc);
+            const QVariantMap ok = ws.createChainWithSequence(QStringLiteral("Grp"), QStringLiteral("Peptide"), QStringLiteral("ACDE FGHI"));
+            QVERIFY2(ok.value("ok").toBool(), qPrintable(ok.value("error").toString()));
+            QCOMPARE(ws.activeResidueCount(), 8);
+        }
+    }
+
     void testTransactionalQmlEditActions() {
         DocumentState doc;
         BiopolymerWorkspace ws(doc);

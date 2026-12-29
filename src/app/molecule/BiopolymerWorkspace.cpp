@@ -71,13 +71,16 @@ QStringList splitSequenceSymbols(const QString& raw, PolymerType type) {
         const QStringList parts = cleaned.split(kSeqSep, Qt::SkipEmptyParts);
         const IndigoMonomerAdapter adapter;
         bool allKnown = true;
+        bool anyMultiLetterSymbol = false;
         for (const QString& p : parts) {
-            if (!adapter.isValidSymbol(p, type)) {
-                allKnown = false;
-                break;
-            }
+            const bool known = adapter.isValidSymbol(p, type);
+            if (!known) allKnown = false;
+            if (known && p.size() > 1) anyMultiLetterSymbol = true;
         }
-        if (allKnown) return parts;
+        // Grouped one-letter input ("ACGT ACGT") is split per character below. If any token is a
+        // multi-letter symbol ("Ala Gyl"), the input is a token list: keep the tokens, so a typo is
+        // reported by the caller instead of being read as a different one-letter sequence.
+        if (allKnown || anyMultiLetterSymbol) return parts;
     }
     for (QChar ch : cleaned) {
         if (!ch.isSpace()) out.append(QString(ch));

@@ -7,12 +7,14 @@
 #include <QDir>
 #include <QFile>
 #include <QJsonObject>
+#include <QRegularExpression>
 #include <QTemporaryDir>
 #include "indigo.h"
 #include "app/molecule/ProjectFile.h"
 #include "app/molecule/BiopolymerState.h"
 #include "app/molecule/BiopolymerTabHost.h"
 #include "app/molecule/DocumentState.h"
+#include "app/molecule/BiopolymerWorkspace.h"
 #include "app/molecule/EditableMolecule.h"
 #include "app/molecule/DrawingStyle.h"
 #include "app/molecule/PageSettings.h"
@@ -1047,6 +1049,55 @@ static void test_unboundConnectionsReloadAfterDeserializeMol() {
           "reloaded unbound connections remain bondId=-1 and invalidated");
 }
 
+static void test_loadRevalidatesSavedBiopolymerValidity() {
+    std::printf("--- Test: saved isValid is re-checked against the loaded chemistry ---\n");
+    DrawingStyle style = DrawingStyle::defaults();
+    PageSettings page = PageSettings::defaults();
+    DocumentState doc;
+    BiopolymerWorkspace ws(doc);
+    const QVariantMap created = ws.createChainWithSequence(QStringLiteral("P"), QStringLiteral("Peptide"), QStringLiteral("AGS"));
+    CHECK(created.value("ok").toBool(), "revalidate setup: AGS peptide created");
+    const QJsonObject json = ProjectFile::toJsonWithBiopolymer(doc.molecule(), style, page, doc.biopolymerState());
+    const QList<int> chains = doc.biopolymerState().chainIds();
+    CHECK(chains.size() == 1, "revalidate setup: one chain");
+    if (chains.size() != 1) return;
+    const int cid = chains.first();
+    {
+        EditableMolecule mol;
+        BiopolymerState bio;
+        DrawingStyle ls; PageSettings lp;
+        const bool loaded = ProjectFile::fromJsonWithBiopolymer(json, mol, ls, lp, bio);
+        if (bio.chain(cid) && !bio.chain(cid)->isValid) {
+            std::printf("  chain invalid: %s\n", qPrintable(bio.chain(cid)->invalidityReason));
+        }
+        for (int rid : bio.residueIdsInChain(cid)) {
+            const BiopolymerResidue* r = bio.residue(rid);
+            if (r && !r->isValid) std::printf("  residue %d invalid: %s\n", rid, qPrintable(r->invalidityReason));
+        }
+        CHECK(loaded && bio.chain(cid) && bio.chain(cid)->isValid && bio.isFullyValid(),
+              "untouched peptide project loads with valid mappings");
+    }
+    // Change the molecule block outside the app: same atom count, one O becomes S.
+    QJsonObject tampered = json;
+    QJsonObject chem = tampered.value(QStringLiteral("chemistry")).toObject();
+    QString mf = chem.value(QStringLiteral("molfile")).toString();
+    // V2000 atom line ("x y z O ") or V3000 ("M  V30 n O ").
+    const QRegularExpression oxygen(QStringLiteral("( -?\\d+\\.\\d+ +-?\\d+\\.\\d+ +-?\\d+\\.\\d+ |M  V30 \\d+ )O( )"));
+    const QRegularExpressionMatch m = oxygen.match(mf);
+    CHECK(m.hasMatch(), "revalidate setup: molfile has an oxygen atom line");
+    if (!m.hasMatch()) return;
+    mf.replace(m.capturedStart(), m.capturedLength(), m.captured(1) + QStringLiteral("S") + m.captured(2));
+    chem[QStringLiteral("molfile")] = mf;
+    tampered[QStringLiteral("chemistry")] = chem;
+    EditableMolecule mol;
+    BiopolymerState bio;
+    DrawingStyle ls; PageSettings lp;
+    CHECK(ProjectFile::fromJsonWithBiopolymer(tampered, mol, ls, lp, bio), "tampered peptide project still loads");
+    std::printf("  tampered chain reason: %s\n", bio.chain(cid) ? qPrintable(bio.chain(cid)->invalidityReason) : "-");
+    CHECK(bio.chain(cid) && !bio.chain(cid)->isValid && !bio.chain(cid)->invalidityReason.isEmpty() && !bio.isFullyValid(),
+          "chain whose saved mapping no longer matches the loaded chemistry is marked invalid");
+}
+
 int main() {
     std::printf("Running ProjectFile tests...\n");
     test_wedgeOnNonStereocenterAndBareArrowReload();
@@ -1071,6 +1122,7 @@ int main() {
     test_richTextAnnotationRoundTripAndLegacyCompat();
     test_biopolymerM2PersistenceAndRecovery();
     test_unboundConnectionsReloadAfterDeserializeMol();
+    test_loadRevalidatesSavedBiopolymerValidity();
     std::printf("Summary: %d passed, %d failed.\n", g_pass, g_fail);
     return g_fail == 0 ? 0 : 1;
 }

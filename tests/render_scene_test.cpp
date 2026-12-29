@@ -12,6 +12,9 @@
 #include "app/molecule/RenderPrimitives.h"
 #include "app/molecule/DrawingStyle.h"
 #include "app/molecule/PageSettings.h"
+#include "app/molecule/EditableMolecule.h"
+#include "indigo.h"
+#include <algorithm>
 #include <QTemporaryDir>
 #include <QFile>
 #include <QFileInfo>
@@ -977,17 +980,35 @@ int main(int argc, char** argv) {
                   "huge scene with m_dpi*rasterScale < 1 keeps painting aligned to image without right/bottom crop");
         }
 
-        // Enhanced stereo group labels (&1 / or1) appear in exported SVG.
+        // Enhanced stereo group labels (&1 / or1) appear in exported SVG. Labels come from
+        // RenderPrimitiveBuilder, so the INDIGO_AND -> "&N" / INDIGO_OR -> "orN" mapping is exercised.
         {
+            const unsigned long long sid = indigoAllocSessionId();
+            indigoSetSessionId(sid);
             RenderPrimitives sp;
-            AtomPrim sa1;
-            sa1.id = 0; sa1.x = 0.0; sa1.y = 0.0; sa1.label = QStringLiteral("C"); sa1.element = QStringLiteral("C");
-            sa1.stereoType = 2; sa1.stereoGroup = 1; sa1.stereoLabel = QStringLiteral("&1");
-            AtomPrim sa2;
-            sa2.id = 1; sa2.x = 3.0; sa2.y = 0.0; sa2.label = QStringLiteral("C"); sa2.element = QStringLiteral("C");
-            sa2.stereoType = 3; sa2.stereoGroup = 1; sa2.stereoLabel = QStringLiteral("or1");
-            sp.atoms.append(sa1);
-            sp.atoms.append(sa2);
+            AtomId andId = -1, orId = -1;
+            {
+                EditableMolecule em(QStringLiteral("C[C@H](O)[C@@H](N)C"));
+                QList<AtomId> centers;
+                for (AtomId id : em.atomIds()) {
+                    if (em.stereocenterType(id) > 0) centers.append(id);
+                }
+                std::sort(centers.begin(), centers.end());
+                const bool setOk = centers.size() == 2 &&
+                                   em.setStereocenterGroup(centers[0], 3, 1) &&   // INDIGO_AND
+                                   em.setStereocenterGroup(centers[1], 2, 1);     // INDIGO_OR
+                CHECK(setOk, "stereo label fixture has an AND and an OR stereocenter");
+                if (setOk) { andId = centers[0]; orId = centers[1]; }
+                sp = RenderPrimitiveBuilder::build(em, false);
+            }
+            indigoReleaseSessionId(sid);
+            QString andLabel, orLabel;
+            for (const AtomPrim& ap : sp.atoms) {
+                if (ap.id == andId) andLabel = ap.stereoLabel;
+                if (ap.id == orId) orLabel = ap.stereoLabel;
+            }
+            CHECK(andLabel == QStringLiteral("&1") && orLabel == QStringLiteral("or1"),
+                  "INDIGO_AND renders as &1 and INDIGO_OR as or1");
             RenderScene stereoScene;
             CHECK(stereoScene.build(sp, style, page), "enhanced stereo group scene builds");
             const QString stereoSvgPath = dir.filePath("stereo_labels.svg");
@@ -995,10 +1016,52 @@ int main(int argc, char** argv) {
             CHECK(stereoSvg.exportToFile(stereoScene, stereoSvgPath), "enhanced stereo group SVG exports");
             QFile sf(stereoSvgPath);
             const bool opened = sf.open(QIODevice::ReadOnly);
-            const QString svgText = opened ? QString::fromUtf8(sf.readAll()) : QString();
-            CHECK(opened && (svgText.contains(QStringLiteral("&amp;1")) || svgText.contains(QStringLiteral("&1"))) &&
+            const QByteArray svgBytes = opened ? sf.readAll() : QByteArray();
+            const QString svgText = QString::fromUtf8(svgBytes);
+            // A raw "&1" is malformed XML; it must be written as "&amp;1".
+            const QString rawAmp = QString(svgText).replace(QStringLiteral("&amp;"), QString());
+            CHECK(opened && svgText.contains(QStringLiteral("&amp;1")) && !rawAmp.contains(QStringLiteral("&1")) &&
                   svgText.contains(QStringLiteral("or1")),
-                  "exported SVG includes enhanced stereo group labels &1 and or1");
+                  "exported SVG includes escaped &amp;1 and or1 labels");
+            QSvgRenderer svgParse(svgBytes);
+            CHECK(svgParse.isValid(), "exported stereo-label SVG parses with QSvgRenderer");
+        }
+
+        // A mapped stereocentre puts its group marker clear of every bond and of the map number
+        // (3-connected centre with bonds near 120 degrees, where "opposite the map number" is a bond).
+        {
+            RenderPrimitives gp;
+            const double pi = std::acos(-1.0);
+            const double bondAngles[3] = {0.0, 108.4 * pi / 180.0, -108.4 * pi / 180.0};
+            AtomPrim c;
+            c.id = 0; c.x = 0.0; c.y = 0.0; c.label = QString(); c.element = QStringLiteral("C");
+            c.aam = 1; c.stereoType = 3; c.stereoGroup = 1; c.stereoLabel = QStringLiteral("&1");
+            gp.atoms.append(c);
+            for (int i = 0; i < 3; ++i) {
+                AtomPrim n;
+                n.id = i + 1; n.x = 1.5 * std::cos(bondAngles[i]); n.y = 1.5 * std::sin(bondAngles[i]);
+                n.label = QString(); n.element = QStringLiteral("C");
+                gp.atoms.append(n);
+                BondPrim b;
+                b.id = i; b.begin = 0; b.end = i + 1; b.type = 1;
+                gp.bonds.append(b);
+            }
+            RenderScene gapScene;
+            CHECK(gapScene.build(gp, style, page), "mapped stereocentre scene builds");
+            const QPointF st = gapScene.stereoLabelOffsetPt(gp.atoms[0]);
+            const QPointF mn = gapScene.mapNumberOffsetPt(gp.atoms[0]);
+            const double stAngle = std::atan2(st.y(), st.x());
+            auto angDist = [pi](double a, double b) {
+                double d = std::fmod(std::abs(a - b), 2 * pi);
+                return d > pi ? 2 * pi - d : d;
+            };
+            double minToBond = pi;
+            for (double a : bondAngles) minToBond = std::min(minToBond, angDist(stAngle, a));
+            const double toMap = angDist(stAngle, std::atan2(mn.y(), mn.x()));
+            std::printf("  stereo marker angle %.1f deg, nearest bond %.1f deg, map number %.1f deg\n",
+                        stAngle * 180.0 / pi, minToBond * 180.0 / pi, toMap * 180.0 / pi);
+            CHECK(minToBond > 30.0 * pi / 180.0 && toMap > 30.0 * pi / 180.0,
+                  "stereo group marker of a mapped centre avoids bonds and the map number");
         }
     }
 

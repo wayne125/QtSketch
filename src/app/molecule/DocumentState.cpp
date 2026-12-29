@@ -1410,7 +1410,8 @@ bool DocumentState::reconcileBiopolymerAfterChemicalEdit(
         }
     }
 
-    // 3. Stereocenter CIP check with rigid orientation-preserving similarity fast-path.
+    // 3. Stereocenter CIP check with rigid orientation-preserving similarity fast-path, decided per
+    // fragment. Only fragments that fail it are re-checked, and CIP runs on those fragments only.
     QSet<int> stereoFragments;
     QList<int> validStereoResidues;
     for (int rid : allResIds) {
@@ -1429,44 +1430,65 @@ bool DocumentState::reconcileBiopolymerAfterChemicalEdit(
     }
 
     if (!validStereoResidues.isEmpty()) {
-        bool rigidOk = (beforeChem.stereoBondDirections == afterChem.stereoBondDirections);
-        if (rigidOk) {
-            // Confirm fragment chemistry and membership are unchanged before skipping CIP check.
-            for (auto it = beforeChem.fragmentByAtom.constBegin(); it != beforeChem.fragmentByAtom.constEnd(); ++it) {
-                if (!stereoFragments.contains(it.value())) continue;
-                const AtomId aid = it.key();
+        QHash<int, QList<AtomId>> fragAtoms;          // before fragment -> its atoms
+        QHash<int, QSet<int>> afterFragsOf;           // before fragment -> after fragments of its atoms
+        for (auto it = beforeChem.fragmentByAtom.constBegin(); it != beforeChem.fragmentByAtom.constEnd(); ++it) {
+            if (!stereoFragments.contains(it.value())) continue;
+            fragAtoms[it.value()].append(it.key());
+            if (afterChem.fragmentByAtom.contains(it.key())) {
+                afterFragsOf[it.value()].insert(afterChem.fragmentByAtom.value(it.key()));
+            }
+        }
+        QSet<int> touchedFragments;
+        // Wedge directions at a stereo atom changed.
+        for (int rid : validStereoResidues) {
+            const BiopolymerResidue* res = m_biopolymerState.residue(rid);
+            if (!res) continue;
+            for (AtomId aid : res->ownedAtomIds) {
+                const int frag = beforeChem.fragmentByAtom.value(aid, -1);
+                QSet<BondId> bonds;
+                for (const BiopolymerIncidentBond& ib : beforeChem.atoms.value(aid).incidentBonds) bonds.insert(ib.bondId);
+                for (const BiopolymerIncidentBond& ib : afterChem.atoms.value(aid).incidentBonds) bonds.insert(ib.bondId);
+                for (BondId bid : bonds) {
+                    const bool inBefore = beforeChem.stereoBondDirections.contains(bid);
+                    const bool inAfter = afterChem.stereoBondDirections.contains(bid);
+                    if (inBefore != inAfter ||
+                        (inBefore && beforeChem.stereoBondDirections.value(bid) != afterChem.stereoBondDirections.value(bid))) {
+                        touchedFragments.insert(frag);
+                        break;
+                    }
+                }
+            }
+        }
+        // Fragment chemistry or membership changed.
+        for (auto fit = fragAtoms.constBegin(); fit != fragAtoms.constEnd(); ++fit) {
+            for (AtomId aid : fit.value()) {
                 if (!afterChem.fragmentAtoms.contains(aid) ||
                     !(beforeChem.fragmentAtoms.value(aid) == afterChem.fragmentAtoms.value(aid))) {
-                    rigidOk = false;
+                    touchedFragments.insert(fit.key());
                     break;
                 }
             }
         }
-        if (rigidOk) {
-            // Also reject any newly added atom belonging to a stereo fragment.
-            for (auto it = afterChem.fragmentByAtom.constBegin(); it != afterChem.fragmentByAtom.constEnd(); ++it) {
-                if (stereoFragments.contains(it.value()) && !beforeChem.fragmentByAtom.contains(it.key())) {
-                    rigidOk = false;
-                    break;
-                }
+        for (auto it = afterChem.fragmentByAtom.constBegin(); it != afterChem.fragmentByAtom.constEnd(); ++it) {
+            if (beforeChem.fragmentByAtom.contains(it.key())) continue;
+            for (auto fit = afterFragsOf.constBegin(); fit != afterFragsOf.constEnd(); ++fit) {
+                if (fit.value().contains(it.value())) touchedFragments.insert(fit.key());
             }
         }
-        if (rigidOk) {
-            // Group atoms in each stereo fragment and test for orientation-preserving 2D similarity.
-            QHash<int, QList<AtomId>> fragAtoms;
-            for (auto it = beforeChem.fragmentByAtom.constBegin(); it != beforeChem.fragmentByAtom.constEnd(); ++it) {
-                if (stereoFragments.contains(it.value())) fragAtoms[it.value()].append(it.key());
+        // Orientation-preserving 2D similarity of each remaining fragment.
+        for (auto fit = fragAtoms.constBegin(); fit != fragAtoms.constEnd(); ++fit) {
+            if (touchedFragments.contains(fit.key())) continue;
+            const QList<AtomId>& ids = fit.value();
+            if (ids.size() <= 1) continue;
+            bool rigidOk = true;
+            QPointF c0(0.0, 0.0), c1(0.0, 0.0);
+            for (AtomId aid : ids) {
+                if (!afterChem.positions.contains(aid)) { rigidOk = false; break; }
+                c0 += beforeChem.positions.value(aid);
+                c1 += afterChem.positions.value(aid);
             }
-            for (auto fit = fragAtoms.constBegin(); fit != fragAtoms.constEnd() && rigidOk; ++fit) {
-                const QList<AtomId>& ids = fit.value();
-                if (ids.size() <= 1) continue;
-                QPointF c0(0.0, 0.0), c1(0.0, 0.0);
-                for (AtomId aid : ids) {
-                    if (!afterChem.positions.contains(aid)) { rigidOk = false; break; }
-                    c0 += beforeChem.positions.value(aid);
-                    c1 += afterChem.positions.value(aid);
-                }
-                if (!rigidOk) break;
+            if (rigidOk) {
                 const double invN = 1.0 / static_cast<double>(ids.size());
                 c0 *= invN;
                 c1 *= invN;
@@ -1483,37 +1505,67 @@ bool DocumentState::reconcileBiopolymerAfterChemicalEdit(
                         const QPointF q = afterChem.positions.value(aid) - c1;
                         if (std::hypot(q.x(), q.y()) > 1e-3) { rigidOk = false; break; }
                     }
-                    continue;
-                }
-                const double a = sumDot / denom;
-                const double b = sumCross / denom;
-                const double scale = std::hypot(a, b);
-                if (scale <= 1e-4) { rigidOk = false; break; }
-                const double tol = 1e-3 * std::max(1.0, scale);
-                for (AtomId aid : ids) {
-                    const QPointF p = beforeChem.positions.value(aid) - c0;
-                    const QPointF q = afterChem.positions.value(aid) - c1;
-                    const double rx = a * p.x() - b * p.y();
-                    const double ry = b * p.x() + a * p.y();
-                    if (std::hypot(q.x() - rx, q.y() - ry) > tol) {
+                } else {
+                    const double a = sumDot / denom;
+                    const double b = sumCross / denom;
+                    const double scale = std::hypot(a, b);
+                    if (scale <= 1e-4) {
                         rigidOk = false;
-                        break;
+                    } else {
+                        const double tol = 1e-3 * std::max(1.0, scale);
+                        for (AtomId aid : ids) {
+                            const QPointF p = beforeChem.positions.value(aid) - c0;
+                            const QPointF q = afterChem.positions.value(aid) - c1;
+                            const double rx = a * p.x() - b * p.y();
+                            const double ry = b * p.x() + a * p.y();
+                            if (std::hypot(q.x() - rx, q.y() - ry) > tol) {
+                                rigidOk = false;
+                                break;
+                            }
+                        }
                     }
                 }
             }
+            if (!rigidOk) touchedFragments.insert(fit.key());
         }
 
-        if (!rigidOk && beforeMolSnap && beforeMolSnap->isValid()) {
-            const QHash<AtomId, int> afterCips = m_molecule.allAtomCipDescriptors();
-            const MoleculeSnapshot afterSnap = m_molecule.snapshot();
-            const EditableMolecule::IdCounters afterCounters = m_molecule.idCounters();
-            QHash<AtomId, int> beforeCips;
-            if (m_molecule.restore(*beforeMolSnap)) {
-                beforeCips = m_molecule.allAtomCipDescriptors();
-                m_molecule.restore(afterSnap);
-                m_molecule.setIdCounters(afterCounters);
+        // Residues with a stereo atom in a touched fragment (or with no known fragment).
+        QList<int> residuesToCheck;
+        QSet<int> afterFrags;
+        for (int rid : validStereoResidues) {
+            const BiopolymerResidue* res = m_biopolymerState.residue(rid);
+            if (!res) continue;
+            bool touched = false;
+            for (AtomId aid : res->ownedAtomIds) {
+                if (beforeChem.atoms.value(aid).stereoType <= 0 && afterChem.atoms.value(aid).stereoType <= 0) continue;
+                const int frag = beforeChem.fragmentByAtom.value(aid, -1);
+                if (frag < 0 || touchedFragments.contains(frag)) { touched = true; break; }
             }
-            for (int rid : validStereoResidues) {
+            if (!touched) continue;
+            residuesToCheck.append(rid);
+            for (AtomId aid : res->ownedAtomIds) {
+                if (afterChem.fragmentByAtom.contains(aid)) afterFrags.insert(afterChem.fragmentByAtom.value(aid));
+            }
+        }
+
+        if (!residuesToCheck.isEmpty() && beforeMolSnap && beforeMolSnap->isValid()) {
+            QSet<AtomId> beforeAtoms, afterAtoms;
+            for (int rid : residuesToCheck) {
+                const BiopolymerResidue* res = m_biopolymerState.residue(rid);
+                if (!res) continue;
+                for (AtomId aid : res->ownedAtomIds) {
+                    const int frag = beforeChem.fragmentByAtom.value(aid, -1);
+                    if (frag >= 0) {
+                        for (AtomId f : fragAtoms.value(frag)) beforeAtoms.insert(f);
+                    }
+                }
+            }
+            for (auto it = afterChem.fragmentByAtom.constBegin(); it != afterChem.fragmentByAtom.constEnd(); ++it) {
+                if (afterFrags.contains(it.value())) afterAtoms.insert(it.key());
+            }
+            const QHash<AtomId, int> afterCips = m_molecule.atomCipDescriptorsFor(afterAtoms);
+            const QHash<AtomId, int> beforeCips = m_molecule.atomCipDescriptorsFor(*beforeMolSnap, beforeAtoms);
+            for (int rid : residuesToCheck) {
                 const BiopolymerResidue* res = m_biopolymerState.residue(rid);
                 if (!res) continue;
                 for (AtomId aid : res->ownedAtomIds) {

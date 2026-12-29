@@ -242,6 +242,22 @@ void test_stereoisomers() {
         CHECK(recs.size() == 3 && err.isEmpty(), "tartaric acid enumerates 3 stereoisomers (meso deduplicated)");
     }
 
+    // 2b. Pseudoasymmetric middle centres (stereogenic only when the flanking centres are unlike):
+    // 2,3,4-trihydroxyglutaric acid, pentane-2,3,4-triol, 3,5-dimethylheptan-4-ol. Each has 4
+    // stereoisomers: two meso (r, s) plus a d/l pair. Each in two atom orders, so the flanking
+    // centres are both adjacent and non-adjacent in candidate order.
+    {
+        const char* orders[] = {"OC(=O)C(O)C(O)C(O)C(=O)O", "C(O)(C(O)C(=O)O)C(O)C(=O)O",
+                                "CC(O)C(O)C(O)C", "C(O)(C(C)O)C(C)O", "CCC(C)C(O)C(C)CC", "C(O)(C(C)CC)C(C)CC"};
+        for (const char* smi : orders) {
+            QString err;
+            const SdfBatch::Records recs = enumSync(makeMolAtBL(smi, 1.5), nullptr, &err);
+            std::printf("  pseudoasymmetric case (%s) stereoisomers: %d\n", smi, int(recs.size()));
+            CHECK(recs.size() == 4 && err.isEmpty(),
+                  "pseudoasymmetric middle centre: 4 stereoisomers (2 meso r/s + d/l pair)");
+        }
+    }
+
     // 3. 1,4-dimethylcyclohexane: 2 stereoisomers (cis and trans)
     {
         QString err;

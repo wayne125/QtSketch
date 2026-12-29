@@ -114,6 +114,7 @@
 #include <QHash>
 #include <QList>
 #include <QMap>
+#include <QSet>
 #include <QPointF>
 #include <functional>
 #include "ExtensionData.h"
@@ -465,6 +466,11 @@ public:
     int atomCipDescriptor(AtomId id) const;
     // All atoms from one CIP run. Use this rather than the per-atom accessor in a loop.
     QHash<AtomId, int> allAtomCipDescriptors() const;
+    // CIP descriptors for the given atoms only. Every other atom is dropped before the CIP run,
+    // so pass whole connected components (CIP of an atom depends only on its own component).
+    // The snapshot overload reads a snapshot of this molecule without restoring it.
+    QHash<AtomId, int> atomCipDescriptorsFor(const QSet<AtomId>& atoms) const;
+    QHash<AtomId, int> atomCipDescriptorsFor(const MoleculeSnapshot& snap, const QSet<AtomId>& atoms) const;
     QMap<BondId, QString> allBondCipLabels() const;
 
     int addDataSGroup(const QList<AtomId>& atoms, const QString& description, const QString& data);

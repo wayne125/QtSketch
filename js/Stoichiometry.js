@@ -506,7 +506,11 @@ function setActualMg(state, targetKey, actualStr) {
 }
 
 function _csvField(val) {
-    const s = String(val === null || val === undefined ? "" : val)
+    let s = String(val === null || val === undefined ? "" : val)
+    // Spreadsheets evaluate a cell that starts with = + - @ tab or CR as a formula. Compound
+    // names and specs come from the document, so such text is prefixed with ' to keep it text.
+    // Plain numbers (e.g. -1.5) are left alone.
+    if (/^[=+\-@\t\r]/.test(s) && !/^[+-]?\d+(\.\d+)?$/.test(s)) s = "'" + s
     if (s.indexOf(",") !== -1 || s.indexOf("\"") !== -1 || s.indexOf("\n") !== -1 || s.indexOf("\r") !== -1) {
         return "\"" + s.replace(/"/g, "\"\"") + "\""
     }

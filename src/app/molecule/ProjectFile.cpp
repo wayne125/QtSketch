@@ -4,6 +4,8 @@
 #include "BiopolymerState.h"
 #include "BiopolymerTabHost.h"
 #include "DocumentState.h"
+#include "IndigoMonomerAdapter.h"
+#include "BiopolymerEditInternal.h"
 #include "indigo.h"
 #include <cmath>
 #include <QFile>
@@ -1306,6 +1308,31 @@ bool ProjectFile::fromJson(const QJsonObject& json,
     return true;
 }
 
+namespace {
+// The saved isValid flags are not trusted: the molecule block may have been changed outside the
+// app. Each chain that claims to be valid (with all its residues valid) is checked against the
+// loaded structure with the same validation the editor uses, and a mismatch marks the chain
+// invalid with a reason (the file still loads). Chains with M6 features (modifications, extended
+// terminals or connections) are not template-checkable and are skipped.
+void revalidateLoadedBiopolymerMappings(const EditableMolecule& molecule, BiopolymerState& state) {
+    const IndigoMonomerAdapter adapter;
+    for (int cid : state.chainIds()) {
+        const BiopolymerChain* chain = state.chain(cid);
+        if (!chain || !chain->isValid || BiopolymerEditInternal::chainHasM6Features(state, cid)) continue;
+        bool allResiduesValid = true;
+        for (int rid : chain->residueIds) {
+            const BiopolymerResidue* res = state.residue(rid);
+            if (!res || !res->isValid) { allResiduesValid = false; break; }
+        }
+        if (!allResiduesValid) continue;
+        QString err;
+        if (!adapter.validateChainExpansion(molecule, state, cid, &err)) {
+            state.invalidateChain(cid, QStringLiteral("Saved chain mapping does not match the structure: %1").arg(err));
+        }
+    }
+}
+} // namespace
+
 bool ProjectFile::fromJsonWithBiopolymer(const QJsonObject& json,
                                        EditableMolecule& molecule,
                                        DrawingStyle& drawingStyle,
@@ -1615,6 +1642,7 @@ bool ProjectFile::fromJsonWithBiopolymer(const QJsonObject& json,
     
     // Finalize after deserialization and atomically replace destination biopolymerState
     nextBioState.finalizeAfterDeserialization();
+    revalidateLoadedBiopolymerMappings(molecule, nextBioState);
     biopolymerState = std::move(nextBioState);
     
     return true;

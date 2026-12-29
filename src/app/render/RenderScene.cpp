@@ -746,8 +746,12 @@ QPointF RenderScene::stereoLabelOffsetPt(const AtomPrim& atom) const {
     QPointF base = mapNumberOffsetPt(atom);
     const double len = std::hypot(base.x(), base.y());
     if (atom.aam > 0 && len > 1e-6) {
-        // Place stereo group marker opposite the atom-map number so badges never overlap.
-        return QPointF(-base.x() / len * basePt, -base.y() / len * basePt);
+        // The map number takes the widest gap. Treat it as one more obstacle and put the
+        // stereo group marker into the widest gap that is left, so it touches neither a bond
+        // nor the number.
+        QList<double> angles = bondAnglesAt(atom);
+        angles.append(std::atan2(base.y(), base.x()));
+        return widestGapDirection(angles) * basePt;
     }
     if (len > 1e-6) {
         return QPointF(base.x() / len * basePt, base.y() / len * basePt);
@@ -764,8 +768,7 @@ void RenderScene::paintStereoGroupLabel(QPainter* painter, const AtomPrim& atom,
     painter->restore();
 }
 
-QPointF RenderScene::mapNumberOffsetPt(const AtomPrim& atom) const {
-    // The number goes into the widest gap between the bonds, where it touches neither of them.
+QList<double> RenderScene::bondAnglesAt(const AtomPrim& atom) const {
     QList<double> angles;
     for (const BondPrim& bond : m_prims.bonds) {
         const bool begins = bond.begin == atom.id && !bond.beginIsSgroup;
@@ -780,7 +783,12 @@ QPointF RenderScene::mapNumberOffsetPt(const AtomPrim& atom) const {
             }
         }
     }
-    const QPointF dir = widestGapDirection(angles);
+    return angles;
+}
+
+QPointF RenderScene::mapNumberOffsetPt(const AtomPrim& atom) const {
+    // The number goes into the widest gap between the bonds, where it touches neither of them.
+    const QPointF dir = widestGapDirection(bondAnglesAt(atom));
     const QSizeF number = m_mapFontMetrics.size(Qt::TextSingleLine, QString::number(atom.aam));
     const double gapPt = 2.0;
 

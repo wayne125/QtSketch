@@ -7238,6 +7238,21 @@ static void test_biopolymerM1InvalidationAndHighWaterIds() {
         doc.undo();
         CHECK(doc.biopolymerState().residue(alaRid)->isValid, "undo restores Ala validity after inverting live drag");
 
+        // A partial (non-rigid) drag that keeps the configuration leaves Ala valid, and the
+        // fragment-scoped CIP check leaves the other chain's stereo residues alone.
+        doc.clearSelection();
+        doc.addAtomToSelection(alaMe);
+        doc.moveSelectionLive(0.15 * (mx - cx), 0.15 * (my - cy));
+        doc.commitMove();
+        bool dnaResiduesValid = true;
+        for (int rid : doc.biopolymerState().residueIdsInChain(dnaCid)) {
+            if (!doc.biopolymerState().residue(rid)->isValid) dnaResiduesValid = false;
+        }
+        CHECK(doc.biopolymerState().residue(alaRid)->isValid && dnaResiduesValid &&
+                  doc.biopolymerState().chain(dnaCid)->isValid,
+              "configuration-preserving partial drag keeps Ala and the DNA chain valid");
+        doc.undo();
+
         // Backbone peptide bond deletion invalidates chain A while chain B stays valid
         const BondId pepBond = doc.biopolymerState().connectionBond(alaRid, glyRid);
         CHECK(pepBond >= 0, "found backbone peptide bond");
