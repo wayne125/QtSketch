@@ -4,6 +4,7 @@
 
 #include <QObject>
 #include <QList>
+#include <optional>
 #include <QString>
 #include <QStringList>
 #include <QUrl>
@@ -153,6 +154,7 @@ private:
     QString m_defaultPresetName = QStringLiteral("ACD/ChemSketch");
     QString m_pendingImportName;
     QString m_pendingImportProvenance;
+    std::optional<DrawingStyle> m_pendingImportStyle;
     bool m_presetsLoaded = false;
     bool m_presetsDirty = false;
 };

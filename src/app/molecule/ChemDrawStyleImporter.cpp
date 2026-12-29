@@ -20,6 +20,8 @@ constexpr int kCdxHeaderLength = 22;
 constexpr double kCdxFixedScale = 65536.0;
 constexpr double kCdxBondSpacingMult = 10.0;
 constexpr double kCdxFontSizeTwentieths = 20.0;
+constexpr int kMaxCdxmlDepth = 64;
+constexpr qsizetype kMaxImportedStringChars = 128;
 
 constexpr uint16_t kTagName = 0x0008, kTagFontTable = 0x0100;
 constexpr uint16_t kTagShowTerminalCarbonLabels = 0x0442, kTagShowNonTerminalCarbonLabels = 0x0443;
@@ -191,8 +193,8 @@ bool decodeBinaryProperty(uint16_t tag, const char* data, uint32_t len,
     case kTagCaptionStyle: decodeFontStyle(data, len, f.captionStyleFontId, f.captionStyleFace, f.captionStyleSizePt, f.fieldCount); return true;
     case kTagLabelStyleFont: readU16(f.overrideLabelFontId); return true;
     case kTagCaptionStyleFont: readU16(f.overrideCaptionFontId); return true;
-    case kTagLabelStyleSize: if (len >= 2) { const double pt = readI16LE(data) / 10.0; if (pt > 0.0) { f.overrideLabelSizePt = pt; ++f.fieldCount; } } return true;
-    case kTagCaptionStyleSize: if (len >= 2) { const double pt = readI16LE(data) / 10.0; if (pt > 0.0) { f.overrideCaptionSizePt = pt; ++f.fieldCount; } } return true;
+    case kTagLabelStyleSize: if (len >= 2) { const double pt = readI16LE(data) / kCdxFontSizeTwentieths; if (pt > 0.0) { f.overrideLabelSizePt = pt; ++f.fieldCount; } } return true;
+    case kTagCaptionStyleSize: if (len >= 2) { const double pt = readI16LE(data) / kCdxFontSizeTwentieths; if (pt > 0.0) { f.overrideCaptionSizePt = pt; ++f.fieldCount; } } return true;
     case kTagLabelStyleFace: readU16(f.overrideLabelFace); return true;
     case kTagCaptionStyleFace: readU16(f.overrideCaptionFace); return true;
     case kTagLabelStyleFontName: f.rawLabelFontName = QByteArray(data, static_cast<int>(len)); return true;
@@ -322,11 +324,18 @@ bool parseCdxml(const QByteArray& bytes, ParsedStyleFields& fields, QString& err
     xml.setEntityExpansionLimit(64);
     bool seenRoot = false;
     bool inFontTable = false;
+    int depth = 0;
 
     while (!xml.atEnd()) {
         const auto token = xml.readNext();
         if (token == QXmlStreamReader::StartElement) {
             const QString tag = xml.name().toString().toLower();
+            // Style data lives in the root attributes and <fonttable>, both before the first <page>.
+            if (seenRoot && tag == QLatin1String("page")) break;
+            if (++depth > kMaxCdxmlDepth) {
+                err = QStringLiteral("CDXML nesting is too deep");
+                return false;
+            }
             if (!seenRoot) {
                 if (tag != QLatin1String("cdxml")) {
                     err = QStringLiteral("Expected <CDXML> root element, found <%1>").arg(xml.name().toString());
@@ -345,6 +354,7 @@ bool parseCdxml(const QByteArray& bytes, ParsedStyleFields& fields, QString& err
                 }
             }
         } else if (token == QXmlStreamReader::EndElement) {
+            --depth;
             if (xml.name().toString().compare(QLatin1String("fonttable"), Qt::CaseInsensitive) == 0) {
                 inFontTable = false;
             }
@@ -356,13 +366,25 @@ bool parseCdxml(const QByteArray& bytes, ParsedStyleFields& fields, QString& err
     return true;
 }
 
+QString sanitizeImportedString(const QString& in) {
+    QString out;
+    out.reserve(std::min<qsizetype>(in.size(), kMaxImportedStringChars));
+    for (const QChar c : in) {
+        if (out.size() >= kMaxImportedStringChars) break;
+        if (c.category() == QChar::Other_Control || c.category() == QChar::Other_Format ||
+            c.category() == QChar::Separator_Line || c.category() == QChar::Separator_Paragraph) continue;
+        out.append(c);
+    }
+    return out.trimmed();
+}
+
 QString resolveFontName(const ParsedStyleFields& f,
                         const std::optional<QString>& overrideName,
                         const std::optional<uint16_t>& overrideId,
                         const std::optional<uint16_t>& styleId) {
-    if (overrideName && !overrideName->trimmed().isEmpty()) return overrideName->trimmed();
-    if (overrideId && f.fontTable.contains(*overrideId)) return f.fontTable.value(*overrideId);
-    if (styleId && f.fontTable.contains(*styleId)) return f.fontTable.value(*styleId);
+    if (overrideName && !sanitizeImportedString(*overrideName).isEmpty()) return sanitizeImportedString(*overrideName);
+    if (overrideId && f.fontTable.contains(*overrideId)) return sanitizeImportedString(f.fontTable.value(*overrideId));
+    if (styleId && f.fontTable.contains(*styleId)) return sanitizeImportedString(f.fontTable.value(*styleId));
     return {};
 }
 
@@ -438,9 +460,9 @@ ChemDrawStyleImporter::ImportResult finalizeResult(const ParsedStyleFields& f,
     }
 
     const QString fileLabel = !sourceHint.isEmpty() ? QFileInfo(sourceHint).fileName() : QStringLiteral("ChemDraw");
-    QString derivedName = stripChemDrawExtension(f.docName);
+    QString derivedName = sanitizeImportedString(stripChemDrawExtension(f.docName));
     if (derivedName.isEmpty() && !sourceHint.isEmpty()) {
-        derivedName = stripChemDrawExtension(QFileInfo(sourceHint).fileName());
+        derivedName = sanitizeImportedString(stripChemDrawExtension(QFileInfo(sourceHint).fileName()));
     }
     if (derivedName.isEmpty()) derivedName = QStringLiteral("Imported ChemDraw Style");
 

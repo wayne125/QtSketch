@@ -277,6 +277,13 @@ bool SettingsService::savePreset(const QString& name, bool allowOverwrite) {
         provenance = m_pendingImportProvenance;
         m_pendingImportName.clear();
         m_pendingImportProvenance.clear();
+        if (m_pendingImportStyle) {
+            m_draftDrawingStyle = *m_pendingImportStyle;
+            m_pendingImportStyle.reset();
+            emit draftChanged();
+        }
+    } else {
+        m_pendingImportStyle.reset();
     }
     return savePresetWithProvenance(trimmed, provenance, allowOverwrite);
 }
@@ -296,6 +303,7 @@ bool SettingsService::savePresetWithProvenance(const QString& name,
         if (!allowOverwrite) {
             m_pendingImportName = provenance.isEmpty() ? QString() : m_presets[existingIdx].name;
             m_pendingImportProvenance = provenance;
+            m_pendingImportStyle.reset();
             emit presetOverwritePrompt(m_presets[existingIdx].name);
             return false;
         }

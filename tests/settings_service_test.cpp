@@ -719,8 +719,12 @@ int main() {
             lf.close();
         }
         QSignalSpy leakSpy(&service, &SettingsService::presetOverwritePrompt);
+        const double ptBeforeDecline = service.draftBondLengthInUnit("pt");
+        QSignalSpy draftSpyDecline(&service, &SettingsService::draftChanged);
         CHECK(!service.importChemDrawStyleFromFile(QUrl::fromLocalFile(leakCdx), true) && leakSpy.count() == 1,
               "ChemDraw import prompts overwrite on ProvLeak");
+        CHECK(std::abs(service.draftBondLengthInUnit("pt") - ptBeforeDecline) < 0.01 && draftSpyDecline.count() == 0,
+              "declined/pending ChemDraw overwrite leaves previous draft intact and emits no draftChanged");
         // Decline implicitly and export/import a native .qtsstyle.json with the same name
         const QString leakJson = tmp.filePath("ProvLeak.qtsstyle.json");
         service.initializeDraft(DrawingStyle::defaults(), PageSettings::defaults());
@@ -733,6 +737,13 @@ int main() {
         CHECK(leakMap.value("name").toString() == QLatin1String("ProvLeak") &&
               leakMap.value("provenance").toString() == QLatin1String("Custom user preset"),
               "JSON overwrite does not inherit stale ChemDraw provenance");
+        // Accepting a ChemDraw overwrite applies the imported style as draft and saves it
+        service.initializeDraft(DrawingStyle::defaults(), PageSettings::defaults());
+        CHECK(!service.importChemDrawStyleFromFile(QUrl::fromLocalFile(leakCdx), true), "ChemDraw re-import prompts again");
+        CHECK(service.savePreset("ProvLeak", true) && std::abs(service.draftBondLengthInUnit("pt") - 15.00) < 0.05,
+              "accepted ChemDraw overwrite applies imported draft");
+        CHECK(service.getPresets().last().toMap().value("provenance").toString().startsWith(QLatin1String("Imported ChemDraw style")),
+              "accepted ChemDraw overwrite keeps import provenance");
         CHECK(service.deletePreset(service.getPresets().size() - 1), "cleanup ProvLeak preset");
     }
 

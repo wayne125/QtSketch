@@ -385,6 +385,54 @@ int main(int argc, char** argv) {
         CHECK(!emptyCdxml.ok && !emptyCdxml.errorMessage.isEmpty(), "rejects empty <CDXML/> with no style properties");
     }
 
+    // 7. Review fixes: 0x081A-0x081F override tags, CDXML short-circuit/depth, string sanitising
+    {
+        QByteArray ov = makeCdxHeader(true);
+        QByteArray bl7; appendI32(bl7, qRound(14.40 * 65536.0)); appendProp(ov, 0x0805, bl7);
+        QByteArray sz; appendI16(sz, 200); appendProp(ov, 0x081C, sz);   // LabelSize 200/20 = 10 pt
+        QByteArray csz; appendI16(csz, 180); appendProp(ov, 0x081D, csz); // CaptionSize 180/20 = 9 pt
+        QByteArray lface; appendU16(lface, 0x0001); appendProp(ov, 0x081E, lface); // LabelFace bold
+        QByteArray cface; appendU16(cface, 0x0000); appendProp(ov, 0x081F, cface); // CaptionFace plain
+        QByteArray lfont; appendU16(lfont, 7); appendProp(ov, 0x081A, lfont);
+        QByteArray cfont; appendU16(cfont, 7); appendProp(ov, 0x081B, cfont);
+        appendProp(ov, 0x0100, makeFontTable(7, 1252, "Verdana"));
+        appendU16(ov, 0x0000);
+        const auto ovRes = ChemDrawStyleImporter::importFromBytes(ov, QStringLiteral("ov.cdx"));
+        CHECK(ovRes.ok, "0x081A-0x081F override fixture imports");
+        CHECK(near(ovRes.drawingStyle.effectiveAtomFontSizePt(), 10.0), "0x081C LabelSize decoded in 1/20 pt (200 -> 10 pt)");
+        CHECK(near(ovRes.drawingStyle.captionFontSizePt, 9.0), "0x081D CaptionSize decoded in 1/20 pt (180 -> 9 pt)");
+        CHECK(ovRes.drawingStyle.atomFontBold && !ovRes.drawingStyle.captionFontBold, "0x081E/0x081F face overrides applied");
+        CHECK(ovRes.drawingStyle.fontFamily == QLatin1String("Verdana") &&
+              ovRes.drawingStyle.captionFontFamily == QLatin1String("Verdana"), "0x081A/0x081B font id overrides resolve via font table");
+
+        // CDXML: nothing after the first <page> is parsed
+        const auto pageCut = ChemDrawStyleImporter::importFromBytes(
+            QByteArray("<CDXML BondLength=\"14.4\"><page><broken"), QStringLiteral("p.cdxml"));
+        CHECK(pageCut.ok && near(pageCut.drawingStyle.bondLength * ptPerModel, 14.4),
+              "CDXML parsing stops at first <page> (later malformed content ignored)");
+
+        // CDXML: excessive nesting before <page> is rejected
+        QByteArray deep("<CDXML BondLength=\"14.4\">");
+        for (int i = 0; i < 200; ++i) deep.append("<a>");
+        const auto deepRes = ChemDrawStyleImporter::importFromBytes(deep, QStringLiteral("deep.cdxml"));
+        CHECK(!deepRes.ok && deepRes.errorMessage.contains(QLatin1String("deep")), "CDXML nesting depth limit enforced");
+
+        // Name / font strings: control chars stripped, length capped
+        QByteArray longName("<CDXML BondLength=\"14.4\" Name=\"A&#x7F;B");
+        longName.append(QByteArray(5000, 'x'));
+        longName.append("\"><fonttable><font id=\"3\" name=\"Ar&#x7F;ial");
+        longName.append(QByteArray(5000, 'y'));
+        longName.append("\"/></fonttable><labelfont/></CDXML>");
+        QByteArray withFont = longName;
+        withFont.replace("<labelfont/>", "");
+        withFont.replace("BondLength=", "LabelFont=\"3\" BondLength=");
+        const auto longRes = ChemDrawStyleImporter::importFromBytes(withFont, QStringLiteral("long.cdxml"));
+        CHECK(longRes.ok && longRes.name.size() <= 128 && longRes.name.startsWith(QLatin1String("AB")) &&
+              !longRes.name.contains(QChar(0x7F)), "imported preset name capped and control chars stripped");
+        CHECK(longRes.ok && longRes.drawingStyle.fontFamily.size() <= 128 && longRes.drawingStyle.fontFamily.startsWith(QLatin1String("Arial")) &&
+              !longRes.drawingStyle.fontFamily.contains(QChar(0x7F)), "imported font family capped and control chars stripped");
+    }
+
     std::printf("\nSummary: %d passed, %d failed.\n", g_pass, g_fail);
     return g_fail == 0 ? 0 : 1;
 }
