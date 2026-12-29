@@ -2,6 +2,7 @@
 #ifndef APPPREFERENCESSERVICE_H
 #define APPPREFERENCESSERVICE_H
 
+#include <QJsonObject>
 #include <QObject>
 #include <QSettings>
 #include <QString>
@@ -209,8 +210,19 @@ private:
     static int normalizeAutosaveSec(int sec);
     static int normalizePngDpi(int dpi);
     static double clampCropMarginPt(double pt);
+    // Library path validation: returns true and sets `out` (cleaned, absolute) when acceptable.
+    // Empty clears; relative paths are rejected; UNC/network paths are rejected while Strict Offline is on.
+    static bool normalizeLibraryPath(const QString& raw, bool strictOffline, QString& out);
+public:
+    static bool isNetworkPath(const QString& path);
+private:
 
     QString m_filePath;
+    // Set when the existing preferences file could not be read or backed up: setters must not
+    // overwrite it (the original may hold the user's real preferences).
+    bool m_persistenceBlocked = false;
+    int m_loadedSchemaVersion = 0;
+    QJsonObject m_unknownKeys; // keys written by a newer/other build, preserved verbatim on save
 
     QString m_themeMode = QStringLiteral("light");
     bool m_effectiveDarkMode = false;

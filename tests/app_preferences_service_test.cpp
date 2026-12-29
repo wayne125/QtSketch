@@ -418,6 +418,92 @@ int main(int argc, char** argv) {
               "templateLibraryReloadInPlace: partial-invalid SDF commits valid records and warns");
     }
 
+    // 14. Blocked persistence: setters must not overwrite an unreadable/un-backup-able file
+    {
+        const QString path = dir.filePath("blocked/preferences.json");
+        QDir().mkpath(path + QStringLiteral(".corrupt")); // directory blocks QFile::copy()
+        QFile f(path);
+        CHECK(f.open(QIODevice::WriteOnly), "blocked: created corrupt file");
+        const QByteArray origBytes("{broken-json");
+        f.write(origBytes);
+        f.close();
+        AppPreferencesService prefs(path, false);
+        prefs.setCompactDensity(true);
+        prefs.setLastSessionFiles({QStringLiteral("C:/x.qtsketch")});
+        {
+            QFile check(path);
+            CHECK(check.open(QIODevice::ReadOnly) && check.readAll() == origBytes,
+                  "blocked: setters do not overwrite original preferences file");
+        }
+        CHECK(prefs.compactDensity() && prefs.lastError().contains(QLatin1String("not saved")),
+              "blocked: in-memory change kept and truthful error reported");
+        // Explicit reset is a deliberate replacement and unblocks persistence.
+        prefs.resetToFactoryDefaults();
+        QFile check2(path);
+        CHECK(check2.open(QIODevice::ReadOnly) && QJsonDocument::fromJson(check2.readAll()).isObject(),
+              "blocked: explicit reset replaces the file");
+    }
+
+    // 15. Newer schemaVersion / unknown keys are preserved on rewrite
+    {
+        const QString path = dir.filePath("newer/preferences.json");
+        QDir().mkpath(QFileInfo(path).absolutePath());
+        QFile f(path);
+        CHECK(f.open(QIODevice::WriteOnly), "schema: created newer-version file");
+        f.write(R"({"schemaVersion": 7, "migratedFromQtSettings": true, "themeMode": "dark", "futureKey": {"a": 1}})");
+        f.close();
+        {
+            AppPreferencesService prefs(path, false);
+            CHECK(prefs.themeMode() == "dark", "schema: known keys of newer file loaded");
+            prefs.setCompactDensity(true);
+        }
+        QFile rf(path);
+        CHECK(rf.open(QIODevice::ReadOnly), "schema: reopen rewritten file");
+        const QJsonObject o = QJsonDocument::fromJson(rf.readAll()).object();
+        CHECK(o.value("schemaVersion").toInt() == 7, "schema: newer schemaVersion not downgraded");
+        CHECK(o.value("futureKey").toObject().value("a").toInt() == 1, "schema: unknown key preserved on save");
+        CHECK(o.value("compactDensity").toBool(), "schema: new change persisted");
+    }
+
+    // 16. Library path validation
+    {
+        const QString path = dir.filePath("paths/preferences.json");
+        AppPreferencesService prefs(path, false);
+        prefs.setCustomTemplatesDir(dir.filePath("tpl"));
+        const QString good = prefs.customTemplatesDir();
+        prefs.setCustomTemplatesDir(QStringLiteral("relative/dir"));
+        CHECK(prefs.customTemplatesDir() == good && !prefs.lastError().isEmpty(), "relative templates dir rejected");
+        prefs.setCustomMonomerKetPath(QStringLiteral("rel.ket"));
+        CHECK(prefs.customMonomerKetPath().isEmpty(), "relative monomer path rejected");
+        prefs.setCustomTemplatesDir(QString());
+        CHECK(prefs.customTemplatesDir().isEmpty(), "empty clears templates dir");
+        CHECK(AppPreferencesService::isNetworkPath(QStringLiteral("\\\\host\\share\\x")), "UNC detected");
+        CHECK(AppPreferencesService::isNetworkPath(QStringLiteral("//host/share/x")), "forward UNC detected");
+        CHECK(!AppPreferencesService::isNetworkPath(QStringLiteral("C:/x")), "drive path not network");
+        prefs.setStrictOfflineMode(true);
+        prefs.setCustomTemplatesDir(QStringLiteral("\\\\host\\share\\tpl"));
+        CHECK(prefs.customTemplatesDir().isEmpty(), "UNC templates dir rejected in Strict Offline");
+        prefs.setCustomMonomerKetPath(QStringLiteral("//host/share/m.ket"));
+        CHECK(prefs.customMonomerKetPath().isEmpty(), "UNC monomer path rejected in Strict Offline");
+        prefs.setStrictOfflineMode(false);
+        prefs.setCustomTemplatesDir(QStringLiteral("//host/share/tpl"));
+        CHECK(prefs.customTemplatesDir() == QStringLiteral("//host/share/tpl"), "UNC allowed when not strict offline");
+        CHECK(AppPreferencesService::customTemplatesDirSnapshot() == QStringLiteral("//host/share/tpl"), "snapshot has UNC when online");
+        prefs.setStrictOfflineMode(true);
+        CHECK(AppPreferencesService::customTemplatesDirSnapshot().isEmpty(), "snapshot hides UNC once Strict Offline enabled");
+        prefs.setStrictOfflineMode(false);
+
+        // Import with relative path ignored
+        const QString imp = dir.filePath("paths/import.json");
+        QFile f(imp);
+        CHECK(f.open(QIODevice::WriteOnly), "paths: import file created");
+        f.write(R"({"customTemplatesDir": "relative", "customMonomerKetPath": "also/rel.ket"})");
+        f.close();
+        prefs.setCustomTemplatesDir(QString());
+        CHECK(prefs.importPreferencesJson(imp) && prefs.customTemplatesDir().isEmpty() && prefs.customMonomerKetPath().isEmpty(),
+              "import ignores relative library paths");
+    }
+
     std::printf("\nSummary: %d passed, %d failed.\n", g_pass, g_fail);
     return g_fail == 0 ? 0 : 1;
 }

@@ -127,9 +127,11 @@ QString DocumentManager::reloadTemplateLibrary() {
     const ResolvedTemplatePaths paths = resolveTemplatePaths();
     QString err;
     if (!m_templateLibrary->reload(paths.fg, paths.library, paths.salts, &err)) {
+        m_failedCustomTemplatesDir = paths.customDir;
         return err;
     }
     m_loadedCustomTemplatesDir = paths.customDir;
+    m_failedCustomTemplatesDir.reset();
     emit templateLibraryReloaded();
     if (err.isEmpty()) return QString();
     QStringList customWarnings;
@@ -196,11 +198,18 @@ int DocumentManager::addDocument() {
             m_loadedCustomTemplatesDir.clear();
         }
         m_templateLibrary = std::move(lib);
-    } else if (m_loadedCustomTemplatesDir != paths.customDir) {
+    } else if (m_loadedCustomTemplatesDir != paths.customDir
+               && !(m_failedCustomTemplatesDir && *m_failedCustomTemplatesDir == paths.customDir)) {
+        // A dir that already failed to load is not re-parsed on every new tab; it is retried
+        // only when the configured dir changes (or via an explicit reloadTemplateLibrary()).
         QString err;
         if (m_templateLibrary->reload(paths.fg, paths.library, paths.salts, &err)) {
             m_loadedCustomTemplatesDir = paths.customDir;
+            m_failedCustomTemplatesDir.reset();
             emit templateLibraryReloaded();
+        } else {
+            m_failedCustomTemplatesDir = paths.customDir;
+            qWarning() << "QtSketch: custom template library failed to load from" << paths.customDir << "-" << err;
         }
     }
     auto *proc = new V8Process(this, m_templateLibrary.get());

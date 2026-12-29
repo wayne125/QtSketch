@@ -1,5 +1,6 @@
 #pragma once
 #include <QObject>
+#include <optional>
 #include <QMap>
 #include <QList>
 #include <QVariantList>
@@ -70,4 +71,5 @@ private:
     // it exists.
     std::unique_ptr<TemplateLibrary> m_templateLibrary;
     QString m_loadedCustomTemplatesDir;
+    std::optional<QString> m_failedCustomTemplatesDir;
 };

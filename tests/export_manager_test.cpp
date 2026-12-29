@@ -269,9 +269,15 @@ int main(int argc, char** argv) {
             prefs.setExportPngBackground("transparent");
             prefs.setExportCropMarginPt(24.0);
 
+            // Default crop margin only applies to Infinite canvas (matches PDF); paged output is unpadded.
+            QVariantMap infinitePage;
+            infinitePage["canvasMode"] = "infinite";
+            QVariantMap infiniteOpts;
+            infiniteOpts["pageSettings"] = infinitePage;
+
             QString prefPngPath = tempDir.filePath("test_pref_export.png");
             QSignalSpy spyPref(&manager, &ExportManager::exportFinished);
-            manager.exportToFile(benzeneMolfile, QUrl::fromLocalFile(prefPngPath), "png");
+            manager.exportToFile(benzeneMolfile, QUrl::fromLocalFile(prefPngPath), "png", infiniteOpts);
             CHECK(waitForExport(manager, spyPref, 10000), "pref-driven PNG export finished");
             CHECK(spyPref.count() == 1 && spyPref.takeFirst()[0].toBool(), "pref-driven PNG export succeeded");
             QImage prefImg(prefPngPath);
@@ -291,9 +297,21 @@ int main(int argc, char** argv) {
             }
             CHECK(foundDarkStroke, "export always renders dark publication strokes even in Dark Mode");
 
+            // Stronger guard: output must be pixel-identical regardless of theme mode, so any
+            // future wiring of Theme/themeMode into the export pipeline fails here.
+            prefs.setThemeMode("light");
+            QString lightPngPath = tempDir.filePath("test_pref_export_light.png");
+            QSignalSpy spyLight(&manager, &ExportManager::exportFinished);
+            manager.exportToFile(benzeneMolfile, QUrl::fromLocalFile(lightPngPath), "png", infiniteOpts);
+            CHECK(waitForExport(manager, spyLight, 10000) && spyLight.takeFirst()[0].toBool(), "light-theme PNG export succeeded");
+            QImage lightImg(lightPngPath);
+            CHECK(!lightImg.isNull() && lightImg == prefImg, "export output identical in light and dark theme modes");
+            QFile::remove(lightPngPath);
+            prefs.setThemeMode("dark");
+
             // Explicit caller override still beats preference default.
             QString overridePath = tempDir.filePath("test_override_export.png");
-            QVariantMap overrideOpts;
+            QVariantMap overrideOpts = infiniteOpts;
             overrideOpts["dpi"] = 600;
             overrideOpts["backgroundColor"] = "white";
             QSignalSpy spyOvr(&manager, &ExportManager::exportFinished);
@@ -306,7 +324,7 @@ int main(int argc, char** argv) {
 
             // Direct cropMarginPt check: 24 pt vs 0 pt at 150 DPI adds 2 * 24 * 150 / 72 = 100 px per axis.
             QString margin0Path = tempDir.filePath("test_crop_0pt.png");
-            QVariantMap margin0Opts;
+            QVariantMap margin0Opts = infiniteOpts;
             margin0Opts["cropMarginPt"] = 0.0;
             QSignalSpy spyM0(&manager, &ExportManager::exportFinished);
             manager.exportToFile(benzeneMolfile, QUrl::fromLocalFile(margin0Path), "png", margin0Opts);
@@ -316,6 +334,20 @@ int main(int argc, char** argv) {
                   std::abs((prefImg.width() - m0Img.width()) - 100) <= 1 &&
                   std::abs((prefImg.height() - m0Img.height()) - 100) <= 1,
                   "exportCropMarginPt=24 vs 0.0 adds 100 +/- 1 px per axis at 150 DPI");
+
+            // Regression: paged document with default prefs must NOT receive the 24 pt default margin.
+            QString pagedPath = tempDir.filePath("test_paged_default.png");
+            QSignalSpy spyPaged(&manager, &ExportManager::exportFinished);
+            manager.exportToFile(benzeneMolfile, QUrl::fromLocalFile(pagedPath), "png");
+            CHECK(waitForExport(manager, spyPaged, 10000) && spyPaged.takeFirst()[0].toBool(), "paged default PNG export succeeded");
+            QImage pagedImg(pagedPath);
+            CHECK(!pagedImg.isNull() && std::abs(pagedImg.width() - m0Img.width()) <= 1 &&
+                  std::abs(pagedImg.height() - m0Img.height()) <= 1,
+                  "paged PNG default export has no crop margin padding");
+            CHECK(!manager.defaultOptions("png").contains("cropMarginPt") &&
+                  !manager.defaultOptions("svg").contains("cropMarginPt"),
+                  "png/svg defaultOptions do not force cropMarginPt");
+            QFile::remove(pagedPath);
 
             QFile::remove(margin0Path);
             QFile::remove(prefPngPath);

@@ -392,6 +392,22 @@ def phase2_app_options_and_dark_mode_wired():
         require(token in mw, f"missing {token} in MainWindow.qml")
 
 
+@rule
+def pr34_review_followups_wired():
+    mw = read("MainWindow.qml")
+    require("function onLastErrorChanged()" in mw and "_reportPrefsError" in mw,
+            "MainWindow.qml must surface AppPreferencesService.lastError from ordinary setters")
+    require("suppressPrefsErrorPopup" in read("dialogs/AppOptionsDialog.qml"),
+            "AppOptionsDialog export/import must suppress the duplicate global error popup")
+    for fn in ("function loadUserTemplates()", "function saveUserTemplates()"):
+        body = mw[mw.index(fn):mw.index(fn) + 600]
+        require("customTemplatesDir" not in body.split("\n    }\n")[0],
+                f"{fn} must keep user_templates.json in AppData, independent of customTemplatesDir")
+    tp = read("ToolPanel.qml")
+    require("_thumbEpoch" in tp and "onTemplateLibraryReloaded" in tp,
+            "ToolPanel.qml must invalidate thumbnail requests on template catalog reload")
+
+
 def main():
     failed = 0
     for fn in RULES:

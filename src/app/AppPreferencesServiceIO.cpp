@@ -77,6 +77,29 @@ void applyThemeToStyleHints(const QString& mode) {
 }
 } // namespace
 
+bool AppPreferencesService::isNetworkPath(const QString& path) {
+    const QString p = QDir::fromNativeSeparators(path.trimmed());
+    if (!p.startsWith(QLatin1String("//"))) return false;
+    // "//?/C:/..." and "//./C:/..." are local device paths; "//?/UNC/host/..." and "//host/..." are network.
+    if (p.startsWith(QLatin1String("//?/")) || p.startsWith(QLatin1String("//./"))) {
+        const QString rest = p.mid(4);
+        return rest.startsWith(QLatin1String("UNC/"), Qt::CaseInsensitive);
+    }
+    return true;
+}
+
+bool AppPreferencesService::normalizeLibraryPath(const QString& raw, bool strictOffline, QString& out) {
+    // Trailing whitespace is significant in filesystem paths, so the value is not trimmed.
+    if (raw.trimmed().isEmpty()) { out.clear(); return true; }
+    // Windows drive-absolute form is accepted on every platform so stored prefs stay portable.
+    const bool driveAbs = raw.size() >= 3 && raw.at(0).isLetter() && raw.at(1) == QLatin1Char(':')
+        && (raw.at(2) == QLatin1Char('/') || raw.at(2) == QLatin1Char('\\'));
+    if (!driveAbs && !QFileInfo(raw).isAbsolute()) return false;
+    if (strictOffline && isNetworkPath(raw)) return false;
+    out = isNetworkPath(raw) ? raw : QDir::cleanPath(raw);
+    return true;
+}
+
 void AppPreferencesService::applyStartupColorScheme(const QString& prefsPath) {
     const QString path = prefsPath.isEmpty() ? defaultPreferencesFilePath() : prefsPath;
     AppPreferencesService bootstrap(path, prefsPath.isEmpty());
@@ -128,8 +151,8 @@ void AppPreferencesService::applyDefaults() {
 }
 
 QJsonObject AppPreferencesService::toJsonObject() const {
-    QJsonObject obj;
-    obj.insert(QStringLiteral("schemaVersion"), kSchemaVersion);
+    QJsonObject obj = m_unknownKeys;
+    obj.insert(QStringLiteral("schemaVersion"), std::max(kSchemaVersion, m_loadedSchemaVersion));
     obj.insert(QStringLiteral("migratedFromQtSettings"), m_migratedFromQtSettings);
     obj.insert(QStringLiteral("themeMode"), m_themeMode);
     obj.insert(QStringLiteral("keepCanvasPaperWhiteInDarkMode"), m_keepCanvasPaperWhiteInDarkMode);
@@ -197,8 +220,18 @@ void AppPreferencesService::applyJsonObject(const QJsonObject& obj, bool include
 
     if (obj.contains(QLatin1String("crashRecoveryIntervalSec"))) m_crashRecoveryIntervalSec = normalizeAutosaveSec(obj.value(QLatin1String("crashRecoveryIntervalSec")).toInt(60));
     if (obj.contains(QLatin1String("autoSaveSavedFilesInPlace"))) m_autoSaveSavedFilesInPlace = obj.value(QLatin1String("autoSaveSavedFilesInPlace")).toBool();
-    if (obj.contains(QLatin1String("customTemplatesDir"))) m_customTemplatesDir = obj.value(QLatin1String("customTemplatesDir")).toString();
-    if (obj.contains(QLatin1String("customMonomerKetPath"))) m_customMonomerKetPath = obj.value(QLatin1String("customMonomerKetPath")).toString();
+    // Strict Offline from the same object takes precedence when deciding whether network paths are allowed.
+    const bool strictForPaths = obj.contains(QLatin1String("strictOfflineMode"))
+        ? obj.value(QLatin1String("strictOfflineMode")).toBool() : m_strictOfflineMode;
+    QString cleanedPath;
+    if (obj.contains(QLatin1String("customTemplatesDir"))
+        && normalizeLibraryPath(obj.value(QLatin1String("customTemplatesDir")).toString(), strictForPaths, cleanedPath)) {
+        m_customTemplatesDir = cleanedPath;
+    }
+    if (obj.contains(QLatin1String("customMonomerKetPath"))
+        && normalizeLibraryPath(obj.value(QLatin1String("customMonomerKetPath")).toString(), strictForPaths, cleanedPath)) {
+        m_customMonomerKetPath = cleanedPath;
+    }
     if (obj.contains(QLatin1String("exportPngDpi"))) m_exportPngDpi = normalizePngDpi(obj.value(QLatin1String("exportPngDpi")).toInt(600));
     if (obj.contains(QLatin1String("exportPngBackground"))) m_exportPngBackground = normalizePngBackground(obj.value(QLatin1String("exportPngBackground")).toString());
     if (obj.contains(QLatin1String("exportCropMarginPt"))) m_exportCropMarginPt = clampCropMarginPt(obj.value(QLatin1String("exportCropMarginPt")).toDouble(6.0));
@@ -210,26 +243,37 @@ void AppPreferencesService::applyJsonObject(const QJsonObject& obj, bool include
 void AppPreferencesService::loadFromDisk(bool migrateLegacySettings) {
     applyDefaults();
     m_migratedFromQtSettings = false;
+    m_persistenceBlocked = false;
+    m_loadedSchemaVersion = 0;
+    m_unknownKeys = QJsonObject();
 
     bool loadedOk = false;
     bool needRewrite = false;
     if (!m_filePath.isEmpty() && QFile::exists(m_filePath)) {
         QFile f(m_filePath);
         if (!f.open(QIODevice::ReadOnly)) {
-            setLastError(QStringLiteral("Could not read existing preferences file: %1").arg(m_filePath));
+            m_persistenceBlocked = true;
+            setLastError(QStringLiteral("Could not read existing preferences file: %1. Changes apply to this session only; the file will not be overwritten.").arg(m_filePath));
             return;
         }
         QJsonParseError pe;
         const QJsonDocument doc = QJsonDocument::fromJson(f.readAll(), &pe);
         f.close();
         if (pe.error == QJsonParseError::NoError && doc.isObject()) {
-            applyJsonObject(doc.object(), true);
+            const QJsonObject root = doc.object();
+            applyJsonObject(root, true);
+            m_loadedSchemaVersion = root.value(QLatin1String("schemaVersion")).toInt(0);
+            const QJsonObject known = toJsonObject();
+            for (auto it = root.constBegin(); it != root.constEnd(); ++it) {
+                if (!known.contains(it.key())) m_unknownKeys.insert(it.key(), it.value());
+            }
             loadedOk = true;
         } else {
             const QString corruptPath = m_filePath + QStringLiteral(".corrupt");
             QFile::remove(corruptPath);
             if (!QFile::copy(m_filePath, corruptPath)) {
-                setLastError(QStringLiteral("Corrupt preferences file could not be backed up to %1; original preserved").arg(corruptPath));
+                m_persistenceBlocked = true;
+                setLastError(QStringLiteral("Corrupt preferences file could not be backed up to %1; original preserved. Changes apply to this session only.").arg(corruptPath));
                 return;
             }
             setLastError(QStringLiteral("Corrupt preferences file backed up to %1").arg(corruptPath));
@@ -293,6 +337,12 @@ void AppPreferencesService::migrateFromQSettings(QSettings& settings) {
 
 bool AppPreferencesService::saveToDisk(const QString& path, bool recordError) {
     if (path.isEmpty()) return false;
+    if (m_persistenceBlocked && path == m_filePath) {
+        if (recordError) {
+            setLastError(QStringLiteral("Preferences not saved: the existing file %1 could not be read or backed up and was left untouched. Changes apply to this session only.").arg(path));
+        }
+        return false;
+    }
     QDir().mkpath(QFileInfo(path).absolutePath());
     QSaveFile out(path);
     const QByteArray payload = QJsonDocument(toJsonObject()).toJson(QJsonDocument::Indented);
@@ -339,9 +389,12 @@ bool AppPreferencesService::importPreferencesJson(const QString& filePath) {
     }
     const QJsonObject prevJson = toJsonObject();
     const bool prevMigrated = m_migratedFromQtSettings;
+    const bool prevBlocked = m_persistenceBlocked;
+    m_persistenceBlocked = false; // explicit import is a deliberate replacement of the unreadable file
     applyJsonObject(doc.object(), false);
     m_migratedFromQtSettings = true;
     if (!m_filePath.isEmpty() && !saveToDisk(m_filePath, false)) {
+        m_persistenceBlocked = prevBlocked;
         applyDefaults();
         applyJsonObject(prevJson, false);
         m_migratedFromQtSettings = prevMigrated;
@@ -364,7 +417,9 @@ void AppPreferencesService::resetToFactoryDefaults() {
     m_migratedFromQtSettings = true;
     applyColorSchemeHint();
     syncProcessSnapshots();
-    saveToDisk(m_filePath, true);
+    const bool prevBlocked = m_persistenceBlocked;
+    m_persistenceBlocked = false; // explicit reset is a deliberate replacement
+    if (!saveToDisk(m_filePath, true)) m_persistenceBlocked = prevBlocked; // failure surfaced via lastError
     if (!prevMigrated) emit migratedFromQtSettingsChanged();
     emitAllChanged();
 }

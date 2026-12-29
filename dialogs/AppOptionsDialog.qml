@@ -109,7 +109,10 @@ TaskDialog {
         defaultSuffix: "json"
         nameFilters: ["QtSketch Options (*.json)"]
         onAccepted: {
-            if (!AppPreferencesService.exportPreferencesToFile(selectedFile)) {
+            if (root.win) root.win.suppressPrefsErrorPopup = true
+            const ok = AppPreferencesService.exportPreferencesToFile(selectedFile)
+            if (root.win) root.win.suppressPrefsErrorPopup = false
+            if (!ok) {
                 root._showError(AppPreferencesService.lastError || "Could not export application options.")
             }
         }
@@ -121,7 +124,10 @@ TaskDialog {
         fileMode: FileDialog.OpenFile
         nameFilters: ["QtSketch Options (*.json)", "All files (*)"]
         onAccepted: {
-            if (!AppPreferencesService.importPreferencesFromFile(selectedFile)) {
+            if (root.win) root.win.suppressPrefsErrorPopup = true
+            const ok = AppPreferencesService.importPreferencesFromFile(selectedFile)
+            if (root.win) root.win.suppressPrefsErrorPopup = false
+            if (!ok) {
                 root._showError(AppPreferencesService.lastError || "Could not import application options.")
             }
         }

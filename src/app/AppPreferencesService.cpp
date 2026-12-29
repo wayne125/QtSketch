@@ -164,8 +164,9 @@ void AppPreferencesService::syncProcessSnapshots() const {
     s.exportPngDpi = m_exportPngDpi;
     s.exportPngBackground = m_exportPngBackground;
     s.exportCropMarginPt = m_exportCropMarginPt;
-    s.customTemplatesDir = m_customTemplatesDir;
-    s.customMonomerKetPath = m_customMonomerKetPath;
+    // Network paths are never handed to loaders while Strict Offline is on (covers pref toggled after path set).
+    s.customTemplatesDir = (m_strictOfflineMode && isNetworkPath(m_customTemplatesDir)) ? QString() : m_customTemplatesDir;
+    s.customMonomerKetPath = (m_strictOfflineMode && isNetworkPath(m_customMonomerKetPath)) ? QString() : m_customMonomerKetPath;
     s.defaultStylePreset = m_defaultStylePreset;
     s.newDocColorModeOverride = m_newDocColorModeOverride;
     s.defaultShowGrid = m_defaultShowGrid;
@@ -331,16 +332,28 @@ void AppPreferencesService::setAutoSaveSavedFilesInPlace(bool value) {
 }
 
 void AppPreferencesService::setCustomTemplatesDir(const QString& value) {
-    if (m_customTemplatesDir == value) return;
-    m_customTemplatesDir = value;
+    QString clean;
+    if (!normalizeLibraryPath(value, m_strictOfflineMode, clean)) {
+        setLastError(QStringLiteral("Templates folder rejected: must be an absolute local path (network paths are not allowed in Strict Offline mode)."));
+        emit customTemplatesDirChanged(); // resync any bound editor with the unchanged value
+        return;
+    }
+    if (m_customTemplatesDir == clean) return;
+    m_customTemplatesDir = clean;
     syncProcessSnapshots();
     saveToDisk(m_filePath);
     emit customTemplatesDirChanged();
 }
 
 void AppPreferencesService::setCustomMonomerKetPath(const QString& value) {
-    if (m_customMonomerKetPath == value) return;
-    m_customMonomerKetPath = value;
+    QString clean;
+    if (!normalizeLibraryPath(value, m_strictOfflineMode, clean)) {
+        setLastError(QStringLiteral("Monomer library rejected: must be an absolute local path (network paths are not allowed in Strict Offline mode)."));
+        emit customMonomerKetPathChanged();
+        return;
+    }
+    if (m_customMonomerKetPath == clean) return;
+    m_customMonomerKetPath = clean;
     syncProcessSnapshots();
     saveToDisk(m_filePath);
     emit customMonomerKetPathChanged();

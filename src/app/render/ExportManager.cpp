@@ -83,11 +83,11 @@ static QVariantMap buildDefaultOptionsForFormat(const QString& format) {
     } else if (fmt == "svg") {
         options["addMetadata"] = true;
         options["textSelectable"] = true;
-        options["cropMarginPt"] = AppPreferencesService::exportCropMarginPtSnapshot();
+        options["infiniteCropMarginPt"] = AppPreferencesService::exportCropMarginPtSnapshot();
     } else if (fmt == "png") {
         options["dpi"] = AppPreferencesService::exportPngDpiSnapshot();
         options["backgroundColor"] = AppPreferencesService::exportPngBackgroundSnapshot();
-        options["cropMarginPt"] = AppPreferencesService::exportCropMarginPtSnapshot();
+        options["infiniteCropMarginPt"] = AppPreferencesService::exportCropMarginPtSnapshot();
     }
     return options;
 }
@@ -269,7 +269,7 @@ void ExportManager::exportProjectToFile(const QString& projectJson, const QUrl& 
             });
             return;
         }
-        if (actualFormat == QLatin1String("pdf") && !callerSetCropMargin
+        if (!callerSetCropMargin && merged.contains(QStringLiteral("infiniteCropMarginPt"))
             && scene.pageSettings().canvasMode == PageSettings::CanvasMode::Infinite) {
             merged.insert(QStringLiteral("cropMarginPt"), merged.value(QStringLiteral("infiniteCropMarginPt"), 6.0));
         }
@@ -336,7 +336,7 @@ void ExportManager::exportToFile(const QString& molfile, const QUrl& fileUrl,
             });
             return;
         }
-        if (actualFormat == QLatin1String("pdf") && !callerSetCropMargin
+        if (!callerSetCropMargin && merged.contains(QStringLiteral("infiniteCropMarginPt"))
             && scene.pageSettings().canvasMode == PageSettings::CanvasMode::Infinite) {
             merged.insert(QStringLiteral("cropMarginPt"), merged.value(QStringLiteral("infiniteCropMarginPt"), 6.0));
         }

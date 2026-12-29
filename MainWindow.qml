@@ -1043,12 +1043,25 @@ ApplicationWindow {
         window._recoveredFiles = []
     }
 
+    // Set by dialogs that surface AppPreferencesService.lastError themselves (export/import) to avoid a duplicate popup.
+    property bool suppressPrefsErrorPopup: false
+
+    // Failed preference saves from ordinary setters would otherwise be silent (UI shows the change, disk does not).
+    function _reportPrefsError() {
+        const msg = AppPreferencesService.lastError
+        if (window.suppressPrefsErrorPopup || !msg || msg.length === 0) return
+        if (messageDialogsGroup && messageDialogsGroup.workerErrorDialog) {
+            messageDialogsGroup.workerErrorDialog.errorText = msg
+            messageDialogsGroup.workerErrorDialog.severe = false
+            messageDialogsGroup.workerErrorDialog.open()
+        }
+    }
+
     property var _userTemplates: []
 
     function loadUserTemplates() {
-        const baseDir = AppPreferencesService.customTemplatesDir !== ""
-            ? AppPreferencesService.customTemplatesDir
-            : StandardPaths.writableLocation(StandardPaths.AppDataLocation)
+        // Always AppData: switching the custom library folder must not hide or orphan saved user templates.
+        const baseDir = StandardPaths.writableLocation(StandardPaths.AppDataLocation)
         const path = baseDir + "/user_templates.json"
         if (fileIO.exists(path)) {
             const data = fileIO.read(path)
@@ -1063,9 +1076,8 @@ ApplicationWindow {
     }
     
     function saveUserTemplates() {
-        const baseDir = AppPreferencesService.customTemplatesDir !== ""
-            ? AppPreferencesService.customTemplatesDir
-            : StandardPaths.writableLocation(StandardPaths.AppDataLocation)
+        // Always AppData: switching the custom library folder must not hide or orphan saved user templates.
+        const baseDir = StandardPaths.writableLocation(StandardPaths.AppDataLocation)
         fileIO.mkpath(baseDir)
         fileIO.write(baseDir + "/user_templates.json", JSON.stringify(window._userTemplates))
     }
@@ -1291,6 +1303,7 @@ ApplicationWindow {
         property bool allowPubChemNameLookup: false
     }
     Component.onCompleted: {
+        Qt.callLater(window._reportPrefsError) // surface a load-time preferences error (unreadable/corrupt file)
         if (uiSettings.recentFilesJoined !== "") {
             uiSettings.recentFiles = RecentFiles.fromJoined(uiSettings.recentFilesJoined)
             uiSettings.recentFilesJoined = ""
@@ -1418,6 +1431,7 @@ ApplicationWindow {
     Connections {
         target: AppPreferencesService
         function onEffectiveDarkModeChanged() { Theme.isDark = AppPreferencesService.effectiveDarkMode }
+        function onLastErrorChanged() { window._reportPrefsError() }
         function onKeepCanvasPaperWhiteInDarkModeChanged() { Theme.keepCanvasPaperWhiteInDarkMode = AppPreferencesService.keepCanvasPaperWhiteInDarkMode }
         function onCompactDensityChanged() {
             Theme.compactDensity = AppPreferencesService.compactDensity

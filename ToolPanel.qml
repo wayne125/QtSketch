@@ -339,6 +339,26 @@ Rectangle {
     property var _libraryAllItems: []
     property var _libraryGroups: []
     property var _thumbnails: ({})
+    // Bumped when the template catalog reloads; thumbnail request ids embed it so a late
+    // reply computed from the previous catalog is ignored.
+    property int _thumbEpoch: 0
+
+    function _thumbReqId(kind, name) { return "thumb_" + kind + "_" + root._thumbEpoch + ":" + name }
+    // Returns the template name when reqId (already known to start with prefix) belongs to the current epoch, else "".
+    function _thumbName(reqId, prefix) {
+        var rest = reqId.substring(prefix.length)
+        var sep = rest.indexOf(":")
+        if (sep < 0 || parseInt(rest.substring(0, sep)) !== root._thumbEpoch) return ""
+        return rest.substring(sep + 1)
+    }
+
+    Connections {
+        target: DocumentManager
+        function onTemplateLibraryReloaded() {
+            root._thumbEpoch++
+            root._thumbnails = ({})
+        }
+    }
 
     Connections {
         target: root.sketch
@@ -351,7 +371,7 @@ Rectangle {
                     saltsList.model = labels
                     root._thumbnails = ({})
                     for (var s = 0; s < labels.length; ++s) {
-                        sketch.requestTemplateThumbnail(labels[s], "thumb_ss_" + labels[s])
+                        sketch.requestTemplateThumbnail(labels[s], root._thumbReqId("ss", labels[s]))
                     }
                 } catch (e) {}
             } else if (reqId === "fg_list") {
@@ -363,12 +383,13 @@ Rectangle {
                     // Request thumbnails for each FG
                     root._thumbnails = ({})
                     for (var t = 0; t < fgLabels.length; ++t) {
-                        sketch.requestTemplateThumbnail(fgLabels[t], "thumb_fg_" + fgLabels[t])
+                        sketch.requestTemplateThumbnail(fgLabels[t], root._thumbReqId("fg", fgLabels[t]))
                     }
                 } catch (e) {}
             } else if (reqId.indexOf("thumb_fg_") === 0) {
                 try {
-                    var name = reqId.substring(9)
+                    var name = root._thumbName(reqId, "thumb_fg_")
+                    if (name === "") return
                     var thumb = JSON.parse(data)
                     var updated = Object.assign({}, root._thumbnails)
                     updated[name] = thumb
@@ -376,7 +397,8 @@ Rectangle {
                 } catch (e) {}
             } else if (reqId.indexOf("thumb_ss_") === 0) {
                 try {
-                    var name = reqId.substring(9)
+                    var name = root._thumbName(reqId, "thumb_ss_")
+                    if (name === "") return
                     var thumb = JSON.parse(data)
                     var updated = Object.assign({}, root._thumbnails)
                     updated[name] = thumb
@@ -384,7 +406,8 @@ Rectangle {
                 } catch (e) {}
             } else if (reqId.indexOf("thumb_lib_") === 0) {
                 try {
-                    var name = reqId.substring(10)
+                    var name = root._thumbName(reqId, "thumb_lib_")
+                    if (name === "") return
                     var thumb = JSON.parse(data)
                     var updated = Object.assign({}, root._thumbnails)
                     updated[name] = thumb
@@ -407,7 +430,7 @@ Rectangle {
                     root._applyLibraryFilter()
                     root._thumbnails = ({})
                     for (var l = 0; l < libItems.length; ++l) {
-                        sketch.requestTemplateThumbnail(libItems[l].label, "thumb_lib_" + libItems[l].label)
+                        sketch.requestTemplateThumbnail(libItems[l].label, root._thumbReqId("lib", libItems[l].label))
                     }
                 } catch (e) {}
             }
