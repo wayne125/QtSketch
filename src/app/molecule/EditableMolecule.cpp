@@ -1171,6 +1171,30 @@ QPointF EditableMolecule::computeCentroid() const {
     return QPointF(sumX / count, sumY / count);
 }
 
+QPointF EditableMolecule::computeScaleCenter() const {
+    if (m_mol >= 0 && !m_atomIdx.isEmpty()) return computeCentroid();
+    double minX = std::numeric_limits<double>::max(), minY = minX;
+    double maxX = std::numeric_limits<double>::lowest(), maxY = maxX;
+    bool any = false;
+    const auto add = [&](double x, double y) {
+        if (!std::isfinite(x) || !std::isfinite(y)) return;
+        minX = std::min(minX, x); maxX = std::max(maxX, x);
+        minY = std::min(minY, y); maxY = std::max(maxY, y);
+        any = true;
+    };
+    for (const auto& t : m_ext.texts) add(t.x, t.y);
+    for (const auto& a : m_ext.rxnArrows) { add(a.x1, a.y1); add(a.x2, a.y2); }
+    for (const auto& p : m_ext.rxnPluses) add(p.x, p.y);
+    for (const auto& m : m_ext.multitailArrows) {
+        const QList<double>& pts = m.headAndTails;
+        for (int i = 0; i + 1 < pts.size(); i += 2) add(pts[i], pts[i + 1]);
+    }
+    for (const auto& im : m_ext.images) { add(im.x, im.y); add(im.x + im.w, im.y + im.h); }
+    for (const BracketBox& b : m_ext.brackets) { add(b.minX, b.minY); add(b.maxX, b.maxY); }
+    if (!any) return QPointF(0, 0);
+    return QPointF((minX + maxX) / 2.0, (minY + maxY) / 2.0);
+}
+
 int EditableMolecule::atomCharge(AtomId id) const {
     if (m_mol < 0 || !m_atomIdx.contains(id)) return 0;
     activateSession();

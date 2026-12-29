@@ -413,43 +413,102 @@ void DocumentState::markContentReplaced() {
     ++m_chemistryRevision;
 }
 
-void DocumentState::setDrawingStyle(const DrawingStyle& style) {
+DrawingStyle DocumentState::normalizedIncomingStyle(const DrawingStyle& style) const {
     DrawingStyle newStyle = style;
     if (newStyle.modelToMmScale <= 0) {
         newStyle.modelToMmScale = m_drawingStyle.modelToMmScale;
     }
-    if (m_drawingStyle == newStyle && m_showExplicitH == newStyle.showExplicitH) {
-        return;
+    // A changed bond length is held to the editable range (setBondLengthFromUnit's clamp):
+    // a style file or preset with an extreme value would otherwise drive the rescale to
+    // scatter coordinates past the placement bounds or collapse them to a point. An
+    // unchanged (possibly legacy, out-of-range) bond length is left alone.
+    if (newStyle.bondLength != m_drawingStyle.bondLength) {
+        if (!std::isfinite(newStyle.bondLength) || newStyle.bondLength <= 0.0) {
+            newStyle.bondLength = m_drawingStyle.bondLength;
+        } else {
+            newStyle.bondLength = std::clamp(newStyle.bondLength, DrawingStyle::kMinBondLength,
+                                             DrawingStyle::kMaxBondLength);
+        }
+    }
+    return newStyle;
+}
+
+bool DocumentState::makeDrawingStyleCommand(const DrawingStyle& newStyle, bool rescaleExisting,
+                                            EditCommand& cmd) {
+    const bool rescale = rescaleExisting && m_drawingStyle.bondLength > 0.0
+        && newStyle.bondLength > 0.0 && m_drawingStyle.bondLength != newStyle.bondLength;
+    if (!rescale && m_drawingStyle == newStyle && m_showExplicitH == newStyle.showExplicitH) {
+        return false;
     }
 
-    DrawingStyle oldStyle = m_drawingStyle;
+    const DrawingStyle oldStyle = m_drawingStyle;
     const bool oldShowH = m_showExplicitH;
     const bool changesShowH = (oldStyle.showExplicitH != newStyle.showExplicitH);
+    const auto assignStyle = [this, changesShowH](const DrawingStyle& target, bool targetShowH) {
+        if (changesShowH) {
+            m_drawingStyle = target;
+            m_showExplicitH = targetShowH;
+        } else {
+            const bool keepH = m_showExplicitH;
+            m_drawingStyle = target;
+            m_drawingStyle.showExplicitH = keepH;
+            m_showExplicitH = keepH;
+        }
+    };
+
+    if (!rescale) {
+        cmd.affectsChemistry = false;
+        cmd.execute = [assignStyle, newStyle]() { assignStyle(newStyle, newStyle.showExplicitH); };
+        cmd.invert = [assignStyle, oldStyle, oldShowH]() { assignStyle(oldStyle, oldShowH); };
+        return true;
+    }
+
+    // Whole-drawing rescale: new/old bond-length ratio about the drawing's centre
+    // (atom centroid, or the extension-geometry box centre for a drawing with no atoms).
+    const double scaleFactor = newStyle.bondLength / m_drawingStyle.bondLength;
+    const QPointF centroid = m_molecule.computeScaleCenter();
+
+    // Save old atom positions and annotation placement anchors
+    QHash<AtomId, QPointF> oldPositions;
+    for (AtomId id : m_molecule.atomIds()) {
+        double x, y;
+        if (m_molecule.atomPos(id, x, y)) {
+            oldPositions[id] = QPointF(x, y);
+        }
+    }
+    const QList<AnnotationLink> oldLinks = m_annotationLinks;
+
+    cmd.execute = [this, assignStyle, newStyle, scaleFactor, centroid]() {
+        m_molecule.scaleAllCoordinates(scaleFactor, centroid.x(), centroid.y());
+        for (AnnotationLink& link : m_annotationLinks) {
+            link.placedAt = QPointF(
+                centroid.x() + (link.placedAt.x() - centroid.x()) * scaleFactor,
+                centroid.y() + (link.placedAt.y() - centroid.y()) * scaleFactor);
+        }
+        // modelToMmScale is fixed for the document's lifetime (newStyle already
+        // carries the document's true scale). The coordinate rescale above,
+        // combined with the unchanged scale, is what makes a bond-length
+        // change actually affect the final physical/export size -- do NOT
+        // re-capture a legacy scale here, that would cancel the rescale out.
+        assignStyle(newStyle, newStyle.showExplicitH);
+    };
+    cmd.invert = [this, assignStyle, oldStyle, oldShowH, oldPositions, oldLinks, scaleFactor, centroid]() {
+        for (auto it = oldPositions.constBegin(); it != oldPositions.constEnd(); ++it) {
+            m_molecule.setAtomPos(it.key(), it.value().x(), it.value().y());
+        }
+        // Arrows, pluses, texts, images and brackets were scaled with the atoms.
+        m_molecule.scaleExtensionGeometry(1.0 / scaleFactor, centroid.x(), centroid.y());
+        m_annotationLinks = oldLinks;
+        assignStyle(oldStyle, oldShowH);
+    };
+    return true;
+}
+
+void DocumentState::setDrawingStyle(const DrawingStyle& style) {
     EditCommand cmd;
-    cmd.affectsChemistry = false;
-    cmd.execute = [this, newStyle, changesShowH]() {
-        if (changesShowH) {
-            m_drawingStyle = newStyle;
-            m_showExplicitH = newStyle.showExplicitH;
-        } else {
-            const bool keepH = m_showExplicitH;
-            m_drawingStyle = newStyle;
-            m_drawingStyle.showExplicitH = keepH;
-            m_showExplicitH = keepH;
-        }
-    };
-    cmd.invert = [this, oldStyle, oldShowH, changesShowH]() {
-        if (changesShowH) {
-            m_drawingStyle = oldStyle;
-            m_showExplicitH = oldShowH;
-        } else {
-            const bool keepH = m_showExplicitH;
-            m_drawingStyle = oldStyle;
-            m_drawingStyle.showExplicitH = keepH;
-            m_showExplicitH = keepH;
-        }
-    };
-    executeCommand(std::move(cmd));
+    if (makeDrawingStyleCommand(normalizedIncomingStyle(style), /*rescaleExisting=*/false, cmd)) {
+        executeCommand(std::move(cmd));
+    }
 }
 
 void DocumentState::setDrawingStyleDirect(const DrawingStyle& style) {
@@ -462,90 +521,9 @@ void DocumentState::setDrawingStyleDirect(const DrawingStyle& style) {
 }
 
 void DocumentState::applyDrawingStyleWithRescale(const DrawingStyle& style, bool rescaleExisting) {
-    // undo divides by this
-    if (!(style.bondLength > 0.0) || !(m_drawingStyle.bondLength > 0.0)) return;
-
-    DrawingStyle newStyle = style;
-    if (newStyle.modelToMmScale <= 0) {
-        newStyle.modelToMmScale = m_drawingStyle.modelToMmScale;
-    }
-
-    // Check if bond length is changing and rescaling is requested
-    if (rescaleExisting && m_drawingStyle.bondLength != newStyle.bondLength) {
-        // Compute scale factor: new/old bond length ratio
-        double scaleFactor = newStyle.bondLength / m_drawingStyle.bondLength;
-        
-        // Compute centroid as the scaling center
-        QPointF centroid = m_molecule.computeCentroid();
-        
-        // Create a command that captures both the style change and coordinate rescale
-        // We need to capture old state for undo
-        DrawingStyle oldStyle = m_drawingStyle;
-        const bool oldShowH = m_showExplicitH;
-        const bool changesShowH = (oldStyle.showExplicitH != newStyle.showExplicitH);
-        
-        // Save old atom positions and annotation placement anchors
-        QHash<AtomId, QPointF> oldPositions;
-        for (AtomId id : m_molecule.atomIds()) {
-            double x, y;
-            if (m_molecule.atomPos(id, x, y)) {
-                oldPositions[id] = QPointF(x, y);
-            }
-        }
-        const QList<AnnotationLink> oldLinks = m_annotationLinks;
-        
-        // Create the command
-        EditCommand cmd;
-        cmd.execute = [this, newStyle, changesShowH, scaleFactor, centroid]() {
-            // Rescale all coordinates
-            m_molecule.scaleAllCoordinates(scaleFactor, centroid.x(), centroid.y());
-            for (AnnotationLink& link : m_annotationLinks) {
-                link.placedAt = QPointF(
-                    centroid.x() + (link.placedAt.x() - centroid.x()) * scaleFactor,
-                    centroid.y() + (link.placedAt.y() - centroid.y()) * scaleFactor);
-            }
-
-            // modelToMmScale is fixed for the document's lifetime (newStyle already
-            // carries the document's true scale, seeded via SettingsService's
-            // draft from the real DrawingStyle). The coordinate rescale above,
-            // combined with the unchanged scale, is what makes a bond-length
-            // change actually affect the final physical/export size -- do NOT
-            // re-capture a legacy scale here, that would cancel the rescale out.
-            if (changesShowH) {
-                m_drawingStyle = newStyle;
-                m_showExplicitH = newStyle.showExplicitH;
-            } else {
-                const bool keepH = m_showExplicitH;
-                m_drawingStyle = newStyle;
-                m_drawingStyle.showExplicitH = keepH;
-                m_showExplicitH = keepH;
-            }
-        };
-        cmd.invert = [this, oldStyle, oldShowH, changesShowH, oldPositions, oldLinks, scaleFactor, centroid]() {
-            // Restore old positions
-            for (auto it = oldPositions.constBegin(); it != oldPositions.constEnd(); ++it) {
-                m_molecule.setAtomPos(it.key(), it.value().x(), it.value().y());
-            }
-            // Arrows, pluses, texts, images and brackets were scaled with the atoms.
-            m_molecule.scaleExtensionGeometry(1.0 / scaleFactor, centroid.x(), centroid.y());
-            m_annotationLinks = oldLinks;
-            
-            // Restore old style
-            if (changesShowH) {
-                m_drawingStyle = oldStyle;
-                m_showExplicitH = oldShowH;
-            } else {
-                const bool keepH = m_showExplicitH;
-                m_drawingStyle = oldStyle;
-                m_drawingStyle.showExplicitH = keepH;
-                m_showExplicitH = keepH;
-            }
-        };
-        
+    EditCommand cmd;
+    if (makeDrawingStyleCommand(normalizedIncomingStyle(style), rescaleExisting, cmd)) {
         executeCommand(std::move(cmd));
-    } else {
-        // Bond length not changing (or rescaling disabled): apply style without moving atoms
-        setDrawingStyle(newStyle);
     }
 }
 
@@ -563,6 +541,34 @@ void DocumentState::setPageSettings(const PageSettings& settings) {
     };
     cmd.invert = [this, oldSettings]() {
         m_pageSettings = oldSettings;
+    };
+    executeCommand(std::move(cmd));
+}
+
+void DocumentState::applyDocumentSettings(const DrawingStyle& style, const PageSettings& page,
+                                          bool rescaleExisting) {
+    EditCommand styleCmd;
+    const bool styleChanges = makeDrawingStyleCommand(normalizedIncomingStyle(style), rescaleExisting, styleCmd);
+    const bool pageChanges = !(m_pageSettings == page);
+    if (!styleChanges && !pageChanges) return;
+    if (!pageChanges) {
+        executeCommand(std::move(styleCmd));
+        return;
+    }
+
+    const PageSettings oldPage = m_pageSettings;
+    const PageSettings newPage = page;
+    EditCommand cmd;
+    cmd.affectsChemistry = styleChanges && styleCmd.affectsChemistry;
+    std::function<void()> styleExec = styleChanges ? styleCmd.execute : std::function<void()>();
+    std::function<void()> styleInv = styleChanges ? styleCmd.invert : std::function<void()>();
+    cmd.execute = [this, styleExec, newPage]() {
+        if (styleExec) styleExec();
+        m_pageSettings = newPage;
+    };
+    cmd.invert = [this, styleInv, oldPage]() {
+        m_pageSettings = oldPage;
+        if (styleInv) styleInv();
     };
     executeCommand(std::move(cmd));
 }

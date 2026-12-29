@@ -556,6 +556,76 @@ int main() {
               "changing colorMode clears preset match");
     }
 
+
+    // PR #32 review: presets / imported styles keep their PHYSICAL bond length when the
+    // document's modelToMmScale differs from the one they were saved under.
+    std::printf("--- Test PR32: preset/import bond length is physical across modelToMmScale ---\n");
+    {
+        const double defaultScale = 5.08 / 1.5;
+        const double legacyScale = 2.54; // legacy doc: bondLength 2.0 model -> 5.08 mm
+        CHECK(std::abs(DrawingStyle::defaults().rebasedToScale(legacyScale).bondLengthInUnit("mm") - 5.08) < 1e-9,
+              "rebasedToScale keeps the physical bond length");
+        DrawingStyle extreme = DrawingStyle::defaults();
+        extreme.bondLength = 9.0;
+        CHECK(std::abs(extreme.rebasedToScale(defaultScale / 100.0).bondLength - DrawingStyle::kMaxBondLength) < 1e-9,
+              "rebasedToScale clamps a converted bond length to the editable range");
+        DrawingStyle legacyLong = DrawingStyle::defaults();
+        legacyLong.bondLength = 12.0;
+        CHECK(legacyLong.rebasedToScale(legacyLong.modelToMmScale).bondLength == 12.0,
+              "rebasedToScale to the same scale leaves bondLength untouched");
+
+        SettingsService svc;
+        DrawingStyle legacyDoc = DrawingStyle::defaults();
+        legacyDoc.bondLength = 2.0;
+        legacyDoc.modelToMmScale = legacyScale;
+        legacyDoc.lineWidth = 0.77; // not identical to any built-in (defaults == ACS 1996 physically)
+        svc.initializeDraft(legacyDoc, PageSettings::defaults());
+        CHECK(svc.savePreset(QStringLiteral("PR32 Legacy Scale"), true), "save preset from a legacy-scale doc");
+
+        DrawingStyle newDoc = DrawingStyle::defaults(); // scale 5.08/1.5
+        svc.initializeDraft(newDoc, PageSettings::defaults());
+        CHECK(svc.loadPresetByName(QStringLiteral("PR32 Legacy Scale")), "load that preset into a default-scale doc");
+        const DrawingStyle loaded = svc.getDraftDrawingStyle();
+        CHECK(std::abs(loaded.bondLengthInUnit("mm") - 5.08) < 1e-6 && std::abs(loaded.bondLength - 1.5) < 1e-6 &&
+              std::abs(loaded.modelToMmScale - defaultScale) < 1e-12,
+              "loadPreset converts bond length to the document's scale (5.08 mm, not 6.77 mm)");
+
+        // matchingPresetName compares physically: the legacy doc's style matches the preset,
+        // and so does the same physical style expressed in the default scale.
+        CHECK(svc.matchingPresetName(legacyDoc.toJson()) == QLatin1String("PR32 Legacy Scale"),
+              "matchingPresetName matches the preset in its own scale");
+        DrawingStyle sameButDefaultScale = legacyDoc.rebasedToScale(defaultScale);
+        CHECK(svc.matchingPresetName(sameButDefaultScale.toJson()) == QLatin1String("PR32 Legacy Scale"),
+              "matchingPresetName matches the same physical style under another scale");
+        DrawingStyle wrongPhysical = legacyDoc;
+        wrongPhysical.modelToMmScale = defaultScale; // same model bondLength, different mm
+        CHECK(svc.matchingPresetName(wrongPhysical.toJson()) != QLatin1String("PR32 Legacy Scale"),
+              "matchingPresetName rejects a different physical bond length with equal model units");
+        CHECK(svc.deletePreset(svc.getPresets().size() - 1), "cleanup PR32 preset");
+
+        // Import: a .qtsstyle.json written under a legacy scale applies at the same physical size.
+        QTemporaryDir tmp;
+        const QString path = tmp.filePath("pr32_legacy.qtsstyle.json");
+        QJsonObject root;
+        root["schemaVersion"] = 1;
+        root["name"] = "PR32 Import";
+        root["drawingStyle"] = legacyDoc.toJson();
+        QFile f(path);
+        if (f.open(QIODevice::WriteOnly)) { f.write(QJsonDocument(root).toJson()); f.close(); }
+        svc.initializeDraft(newDoc, PageSettings::defaults());
+        CHECK(svc.importStyleFromFile(QUrl::fromLocalFile(path), false), "import legacy-scale style file");
+        const DrawingStyle imported = svc.getDraftDrawingStyle();
+        CHECK(std::abs(imported.bondLengthInUnit("mm") - 5.08) < 1e-6 && std::abs(imported.modelToMmScale - defaultScale) < 1e-12,
+              "importStyleFromFile keeps the file's physical bond length under the document scale");
+
+        // resetDraftToDefaults: defaults are 5.08 mm physically, whatever the doc scale.
+        svc.initializeDraft(legacyDoc, PageSettings::defaults());
+        svc.resetDraftToDefaults();
+        CHECK(std::abs(svc.getDraftDrawingStyle().bondLengthInUnit("mm") - 5.08) < 1e-6 &&
+              std::abs(svc.getDraftDrawingStyle().modelToMmScale - legacyScale) < 1e-12,
+              "resetDraftToDefaults gives the default physical bond length under the doc scale");
+    }
+
     std::printf("\nSummary: %d passed, %d failed.\n", g_pass, g_fail);
     return g_fail == 0 ? 0 : 1;
 }

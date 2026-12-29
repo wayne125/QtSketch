@@ -119,13 +119,15 @@ Item {
                     if (a.isotope && a.isotope > 0) textStr = a.isotope.toString() + textStr
                     retract += root.measureCached(ctx, textStr) / 2
                 }
-                const subSize = Math.max(7, fontSize * 0.72)
+                const subSize = Math.max(1, fontSize * 0.72)
                 ctx.font = atomFontWeight + subSize + "px " + atomFamilyCss
                 if (cipDisplay) retract += root.measureCached(ctx, isChiralCarbon ? cipDisplay : " " + cipDisplay) / 2
                 return retract
             }
 
-            const fontSize = Math.max(5, Math.min(48, Theme.clampFontSize(Theme.baseFontSize, root.scale) * (atomPt / 10.0)))
+            // Must match LabelLayer's atom font (physical pt via ptToCanvasPx) so bond
+            // retraction tracks the drawn label size.
+            const fontSize = Math.max(1, Math.min(400, atomPt * ptPx))
 
             // 1. Draw Bonds
             ctx.lineCap = "round"

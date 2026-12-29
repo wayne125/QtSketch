@@ -130,9 +130,11 @@ Item {
             const showStereo = (ds.showStereoLabels !== false)
             const showCheckBadges = (ds.showCheckWarningBadges !== false)
 
-            const fontSize = Math.max(5, Math.min(48, Theme.clampFontSize(Theme.baseFontSize, root.scale) * (atomPt / 10.0)))
-            const superSize = Math.max(6, fontSize * 0.72)
-            const subSize   = Math.max(6, fontSize * 0.72)
+            // Physical size, same pt->px factor as strokes and the exporter, so the
+            // label-to-bond ratio on canvas matches export at every zoom level.
+            const fontSize = Math.max(1, Math.min(400, atomPt * ptPx))
+            const superSize = Math.max(1, fontSize * 0.72)
+            const subSize   = Math.max(1, fontSize * 0.72)
 
             function atomCipDisplay(atom) {
                 if (!showStereo) return ""

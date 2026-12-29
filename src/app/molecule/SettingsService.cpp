@@ -251,8 +251,9 @@ int SettingsService::findPresetIndex(const QString& name) const {
 bool SettingsService::loadPreset(int index) {
     if (index < 0 || index >= m_presets.size()) return false;
     const StylePreset& preset = m_presets[index];
-    m_draftDrawingStyle = preset.drawingStyle;
-    m_draftDrawingStyle.modelToMmScale = m_originalDrawingStyle.modelToMmScale;
+    // Presets carry their own modelToMmScale; keep the physical bond length when the
+    // document's fixed scale differs.
+    m_draftDrawingStyle = preset.drawingStyle.rebasedToScale(m_originalDrawingStyle.modelToMmScale);
     m_draftPageSettings = preset.pageSettings;
     emit draftChanged();
     return true;
@@ -349,7 +350,9 @@ QString SettingsService::matchingPresetName(const QJsonObject& styleJson) const 
     const auto near = [](double a, double b) { return std::abs(a - b) < 1e-2; };
     for (const StylePreset& p : m_presets) {
         const DrawingStyle& s = p.drawingStyle;
-        if (near(probe.bondLength, s.bondLength) &&
+        // Bond length compared physically: the probe (a document) and the preset may each
+        // carry a different modelToMmScale.
+        if (near(probe.bondLengthInUnit(QStringLiteral("mm")), s.bondLengthInUnit(QStringLiteral("mm"))) &&
             near(probe.lineWidth, s.lineWidth) &&
             near(probe.boldWidthPt, s.boldWidthPt) &&
             near(probe.bondSpacingPct, s.bondSpacingPct) &&
@@ -413,8 +416,7 @@ bool SettingsService::hasChanges() const {
 }
 
 void SettingsService::resetDraftToDefaults() {
-    m_draftDrawingStyle = DrawingStyle::defaults();
-    m_draftDrawingStyle.modelToMmScale = m_originalDrawingStyle.modelToMmScale;
+    m_draftDrawingStyle = DrawingStyle::defaults().rebasedToScale(m_originalDrawingStyle.modelToMmScale);
     m_draftPageSettings = PageSettings::defaults();
     emit draftChanged();
 }

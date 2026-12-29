@@ -219,6 +219,10 @@ public:
     
     // Apply drawing style with optional whole-drawing rescale (for bond length changes)
     Q_INVOKABLE void applyDrawingStyleWithRescale(const QJsonObject& style, bool rescaleExisting = true);
+    // Document Settings "Apply": drawing style (with optional rescale) and page settings as
+    // ONE undoable command, so a single Undo reverts the whole dialog change.
+    Q_INVOKABLE void applyDocumentSettings(const QJsonObject& style, const QJsonObject& pageSettings,
+                                           bool rescaleExisting = true);
     
     // Get current page settings as JSON
     Q_INVOKABLE QJsonObject getPageSettings() const;

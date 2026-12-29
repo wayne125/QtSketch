@@ -324,8 +324,10 @@ bool SettingsService::importStyleFromFile(const QUrl& fileUrl, bool saveAsCustom
         return false;
     }
 
-    DrawingStyle ds = DrawingStyle::fromJson(root[QLatin1String("drawingStyle")].toObject(), DrawingStyle::defaults());
-    ds.modelToMmScale = m_originalDrawingStyle.modelToMmScale;
+    // The file's bondLength is in its own modelToMmScale (default scale when absent);
+    // re-express it under the document's scale so the physical bond length survives.
+    const DrawingStyle ds = DrawingStyle::fromJson(root[QLatin1String("drawingStyle")].toObject(), DrawingStyle::defaults())
+        .rebasedToScale(m_originalDrawingStyle.modelToMmScale);
     const PageSettings ps = root.contains(QLatin1String("pageSettings")) && root[QLatin1String("pageSettings")].isObject()
         ? PageSettings::fromJson(root[QLatin1String("pageSettings")].toObject(), PageSettings::defaults())
         : m_draftPageSettings;

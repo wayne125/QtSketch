@@ -1656,26 +1656,36 @@ QJsonObject V8Process::getDrawingStyle() const {
     return m_docState->drawingStyle().toJson();
 }
 
+// Merges a (possibly partial) style JSON over the document's current style. The
+// document's modelToMmScale is fixed; a style that carries its own scale (a preset, a
+// style copied from another document) is rebased so its bond length stays physically
+// the same instead of being reinterpreted in this document's model units.
+static DrawingStyle styleForDocument(const QJsonObject& style, const DrawingStyle& current) {
+    return DrawingStyle::fromJson(style, current, /*allowLegacyCaptionFallback=*/false)
+        .rebasedToScale(current.modelToMmScale);
+}
+
 void V8Process::setDrawingStyle(const QJsonObject& style) {
-    DrawingStyle ds = DrawingStyle::fromJson(style, m_docState->drawingStyle(), /*allowLegacyCaptionFallback=*/false);
-    ds.modelToMmScale = m_docState->drawingStyle().modelToMmScale;
-    m_docState->setDrawingStyle(ds);
+    m_docState->setDrawingStyle(styleForDocument(style, m_docState->drawingStyle()));
     applyLocalState();
 }
 
 void V8Process::syncDrawingStyleDirect(const QJsonObject& style) {
-    DrawingStyle ds = DrawingStyle::fromJson(style, m_docState->drawingStyle(), /*allowLegacyCaptionFallback=*/false);
-    ds.modelToMmScale = m_docState->drawingStyle().modelToMmScale;
-    m_docState->setDrawingStyleDirect(ds);
+    m_docState->setDrawingStyleDirect(styleForDocument(style, m_docState->drawingStyle()));
     emit drawingStyleChanged();
     emit bondLengthChanged();
 }
 
 void V8Process::applyDrawingStyleWithRescale(const QJsonObject& style, bool rescaleExisting) {
-    DrawingStyle ds = DrawingStyle::fromJson(style, m_docState->drawingStyle(), /*allowLegacyCaptionFallback=*/false);
-    // Always preserve the document's fixed physical scale across style changes.
-    ds.modelToMmScale = m_docState->drawingStyle().modelToMmScale;
-    m_docState->applyDrawingStyleWithRescale(ds, rescaleExisting);
+    m_docState->applyDrawingStyleWithRescale(styleForDocument(style, m_docState->drawingStyle()), rescaleExisting);
+    applyLocalState();
+}
+
+void V8Process::applyDocumentSettings(const QJsonObject& style, const QJsonObject& pageSettings,
+                                      bool rescaleExisting) {
+    const DrawingStyle ds = styleForDocument(style, m_docState->drawingStyle());
+    const PageSettings ps = PageSettings::fromJson(pageSettings, m_docState->pageSettings());
+    m_docState->applyDocumentSettings(ds, ps, rescaleExisting);
     applyLocalState();
 }
 

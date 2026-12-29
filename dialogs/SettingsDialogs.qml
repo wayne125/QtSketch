@@ -84,8 +84,9 @@ Item {
 
             const doc = DocumentManager.documentFor(currentDocId)
             if (doc) {
-                doc.applyDrawingStyleWithRescale(SettingsService.getDraftDrawingStyleJson(), rescaleExisting)
-                doc.setPageSettings(SettingsService.getDraftPageSettingsJson())
+                // One undo step for the whole dialog: style (+ rescale) and page together.
+                doc.applyDocumentSettings(SettingsService.getDraftDrawingStyleJson(),
+                                          SettingsService.getDraftPageSettingsJson(), rescaleExisting)
                 const style = doc.getDrawingStyle()
                 const pageSettings = doc.getPageSettings()
                 SettingsService.initializeDraftFromJson(style, pageSettings)
@@ -183,7 +184,8 @@ Item {
                                 Layout.fillWidth: true
                                 validator: DoubleValidator {
                                     bottom: settingsDialog._unitMin(0.1)
-                                    top: settingsDialog._unitMax(20.0)
+                                    // Matches DrawingStyle::fromJson's lineWidthPt clamp (0.1-6 pt).
+                                    top: settingsDialog._unitMax(6.0)
                                     decimals: 4
                                     notation: DoubleValidator.StandardNotation
                                 }
@@ -208,7 +210,8 @@ Item {
                                 Layout.fillWidth: true
                                 validator: DoubleValidator {
                                     bottom: settingsDialog._unitMin(0.2)
-                                    top: settingsDialog._unitMax(40.0)
+                                    // Matches DrawingStyle::fromJson's boldWidthPt clamp (0.2-12 pt).
+                                    top: settingsDialog._unitMax(12.0)
                                     decimals: 4
                                     notation: DoubleValidator.StandardNotation
                                 }
@@ -316,6 +319,7 @@ Item {
                             primitives: settingsDialog.targetDoc ? settingsDialog.targetDoc.primitives : null
                             draftStyle: SettingsService.draftStyleMap
                             currentBondLength: settingsDialog.targetDoc ? settingsDialog.targetDoc.bondLength : 1.5
+                            rescaleExisting: settingsDialog.rescaleExisting
                             previewScale: 2.0
                         }
                     }

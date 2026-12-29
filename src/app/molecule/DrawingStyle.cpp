@@ -110,8 +110,25 @@ void DrawingStyle::setBondLengthFromUnit(double value, const QString& unit) {
     const double scale = validPositive(modelToMmScale, kDefaultScale);
     const double nextModel = unitToMm(value, unit) / scale;
     if (std::isfinite(nextModel) && nextModel > 0.0) {
-        bondLength = std::clamp(nextModel, 0.2, 10.0);
+        bondLength = std::clamp(nextModel, kMinBondLength, kMaxBondLength);
     }
+}
+
+DrawingStyle DrawingStyle::rebasedToScale(double targetScale) const {
+    DrawingStyle out = *this;
+    if (!std::isfinite(targetScale) || targetScale <= 0.0) return out;
+    const double ownScale = validPositive(modelToMmScale, kDefaultScale);
+    if (ownScale == targetScale) {
+        out.modelToMmScale = targetScale;
+        return out;
+    }
+    const double physicalMm = validPositive(bondLength, 1.5) * ownScale;
+    const double rebased = physicalMm / targetScale;
+    if (std::isfinite(rebased) && rebased > 0.0) {
+        out.bondLength = std::clamp(rebased, kMinBondLength, kMaxBondLength);
+    }
+    out.modelToMmScale = targetScale;
+    return out;
 }
 
 QString DrawingStyle::colorModeToString(ColorMode mode) {

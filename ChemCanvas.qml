@@ -2374,11 +2374,21 @@ Item {
                         // tools' click-to-extend gesture already uses), so the new bond doesn't
                         // land on top of one that's already there.
                         const clickDx = m.x - pressX, clickDy = m.y - pressY
-                        const wasClick = (clickDx * clickDx + clickDy * clickDy) < 25
+                        let wasClick = (clickDx * clickDx + clickDy * clickDy) < 25
                         const shiftHeld = (m.modifiers & Qt.ShiftModifier) !== 0
                         let endChemP = wasClick
                             ? { x: startX + docBondLength, y: startY }
                             : root.computeBondDragEndChem(startX, startY, m.x, m.y, shiftHeld)
+                        if (!wasClick) {
+                            // Grid snap can pull a short drag's end back onto its start; a
+                            // zero-length bond (two atoms at identical coordinates) is never
+                            // wanted, so treat that drag as a click.
+                            const snapDx = endChemP.x - startX, snapDy = endChemP.y - startY
+                            if (snapDx * snapDx + snapDy * snapDy < 1e-6 * docBondLength * docBondLength) {
+                                wasClick = true
+                                endChemP = { x: startX + docBondLength, y: startY }
+                            }
+                        }
                         if (wasClick && startAtomId !== null) {
                             const suggested = sketch.suggestBondEndpoint(startAtomId, docBondLength)
                             if (suggested && suggested.x !== undefined) endChemP = suggested

@@ -7825,6 +7825,99 @@ static void test_phase1aRescaleFlagAndChainAngle() {
     }
 }
 
+
+// PR #32 review: Settings Apply is one undo step; rescale input is bounded; a drawing with
+// only extension geometry rescales about its own centre, not the origin.
+static void test_pr32DocumentSettingsApplyRegressions() {
+    std::printf("--- Test: PR #32 applyDocumentSettings / rescale regressions ---\n");
+    auto posOf = [](const DocumentState& doc, AtomId id) {
+        double x = 0.0, y = 0.0;
+        doc.molecule().atomPos(id, x, y);
+        return QPointF(x, y);
+    };
+    {   // style rescale + page change = ONE undo step that restores both
+        DocumentState doc;
+        const AtomId a = doc.addAtom(QStringLiteral("C"), 0.0, 0.0);
+        const AtomId b = doc.addAtom(QStringLiteral("C"), 1.5, 0.0);
+        doc.addBond(a, b, 1);
+        const DrawingStyle oldStyle = doc.drawingStyle();
+        const PageSettings oldPage = doc.pageSettings();
+        const QPointF bBefore = posOf(doc, b);
+
+        DrawingStyle bigger = oldStyle;
+        bigger.bondLength = 3.0;
+        PageSettings newPage(297.0, 420.0, 15.0, 15.0, 20.0, 20.0);
+        doc.applyDocumentSettings(bigger, newPage, true);
+        CHECK(std::abs(doc.drawingStyle().bondLength - 3.0) < 1e-9 && doc.pageSettings() == newPage,
+              "applyDocumentSettings applies style and page");
+        const double distAfter = std::hypot(posOf(doc, b).x() - posOf(doc, a).x(), posOf(doc, b).y() - posOf(doc, a).y());
+        CHECK(std::abs(distAfter - 3.0) < 1e-6, "applyDocumentSettings rescales the drawing");
+
+        doc.undo();
+        CHECK(doc.drawingStyle() == oldStyle && doc.pageSettings() == oldPage,
+              "ONE undo restores both drawing style and page settings");
+        CHECK(std::abs(posOf(doc, b).x() - bBefore.x()) < 1e-9 && std::abs(posOf(doc, b).y() - bBefore.y()) < 1e-9,
+              "the same undo restores atom coordinates");
+        CHECK(doc.molecule().atomCount() == 2 && doc.molecule().bondCount() == 1,
+              "that undo did not also revert the earlier bond edit");
+        doc.redo();
+        CHECK(std::abs(doc.drawingStyle().bondLength - 3.0) < 1e-9 && doc.pageSettings() == newPage,
+              "redo re-applies style and page together");
+    }
+    {   // page-only and no-op cases
+        DocumentState doc;
+        doc.addAtom(QStringLiteral("C"), 0.0, 0.0);
+        const PageSettings oldPage = doc.pageSettings();
+        PageSettings newPage(100.0, 100.0, 5.0, 5.0, 5.0, 5.0);
+        doc.applyDocumentSettings(doc.drawingStyle(), newPage, true);
+        CHECK(doc.pageSettings() == newPage, "page-only applyDocumentSettings applies the page");
+        doc.undo();
+        CHECK(doc.pageSettings() == oldPage && doc.molecule().atomCount() == 1,
+              "page-only apply undoes in one step");
+        doc.redo();
+        doc.markClean();
+        doc.applyDocumentSettings(doc.drawingStyle(), doc.pageSettings(), true);
+        CHECK(!doc.isDirty(), "unchanged applyDocumentSettings records nothing");
+    }
+    {   // extreme bond length from a style file is clamped before driving the rescale
+        DocumentState doc;
+        const AtomId a = doc.addAtom(QStringLiteral("C"), 0.0, 0.0);
+        const AtomId b = doc.addAtom(QStringLiteral("C"), 1.5, 0.0);
+        DrawingStyle huge = doc.drawingStyle();
+        huge.bondLength = 1e9;
+        doc.applyDrawingStyleWithRescale(huge, true);
+        const double dist = std::hypot(posOf(doc, b).x() - posOf(doc, a).x(), posOf(doc, b).y() - posOf(doc, a).y());
+        CHECK(std::abs(doc.drawingStyle().bondLength - DrawingStyle::kMaxBondLength) < 1e-9 &&
+              std::abs(dist - DrawingStyle::kMaxBondLength) < 1e-6,
+              "bondLength 1e9 is clamped to kMaxBondLength (coordinates scaled by the clamped ratio)");
+        DrawingStyle tiny = doc.drawingStyle();
+        tiny.bondLength = 1e-9;
+        doc.applyDrawingStyleWithRescale(tiny, true);
+        CHECK(std::abs(doc.drawingStyle().bondLength - DrawingStyle::kMinBondLength) < 1e-9,
+              "bondLength 1e-9 is clamped to kMinBondLength");
+    }
+    {   // extension-only drawing scales about its own centre
+        DocumentState doc;
+        const RxnArrowId arr = doc.addRxnArrow(10.0, 6.0);
+        double x1 = 0, y1 = 0, x2 = 0, y2 = 0;
+        doc.molecule().rxnArrowEndpoints(arr, x1, y1, x2, y2);
+        const double midX = (x1 + x2) / 2.0, midY = (y1 + y2) / 2.0;
+        DrawingStyle bigger = doc.drawingStyle();
+        bigger.bondLength = doc.drawingStyle().bondLength * 2.0;
+        doc.applyDrawingStyleWithRescale(bigger, true);
+        double nx1 = 0, ny1 = 0, nx2 = 0, ny2 = 0;
+        doc.molecule().rxnArrowEndpoints(arr, nx1, ny1, nx2, ny2);
+        CHECK(std::abs((nx1 + nx2) / 2.0 - midX) < 1e-9 && std::abs((ny1 + ny2) / 2.0 - midY) < 1e-9,
+              "arrow-only drawing keeps its centre when rescaled (no drift toward origin)");
+        CHECK(std::abs(std::hypot(nx2 - nx1, ny2 - ny1) - 2.0 * std::hypot(x2 - x1, y2 - y1)) < 1e-9,
+              "arrow-only drawing is still scaled by the bond-length ratio");
+        doc.undo();
+        doc.molecule().rxnArrowEndpoints(arr, nx1, ny1, nx2, ny2);
+        CHECK(std::abs(nx1 - x1) < 1e-9 && std::abs(ny1 - y1) < 1e-9 && std::abs(nx2 - x2) < 1e-9 && std::abs(ny2 - y2) < 1e-9,
+              "undo restores the arrow exactly");
+    }
+}
+
 int main() {
     test_pr31ChemistryAndAnnotationRegressions();
     test_newAtomDoesNotInheritFromDeletedAtom();
@@ -7984,6 +8077,7 @@ int main() {
     test_richTextEditingUndoAndAnnotationLinks();
     test_biopolymerM1InvalidationAndHighWaterIds();
     test_phase1aRescaleFlagAndChainAngle();
+    test_pr32DocumentSettingsApplyRegressions();
     std::printf("Summary: %d passed, %d failed.\n", g_pass, g_fail);
     return g_fail == 0 ? 0 : 1;
 }

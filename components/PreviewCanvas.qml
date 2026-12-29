@@ -11,6 +11,9 @@ Canvas {
     property var primitives: null
     property var draftStyle: null
     property real currentBondLength: 1.5
+    // Mirrors the dialog's "Rescale existing structures": when off, Apply keeps the real
+    // document's coordinates, so the preview must not grow/shrink them either.
+    property bool rescaleExisting: true
     property real draftBondLength: 1.5
     property real draftLineWidth: 0.6
     property string draftFontFamily: "Arial"
@@ -77,8 +80,13 @@ Canvas {
         const baseBondLen = (hasReal && currentBondLength > 0) ? currentBondLength : 1.5
         const modelToMm = (ds && ds.modelToMmScale > 0) ? ds.modelToMmScale : (5.08 / 1.5)
         const ptToModel = (25.4 / 72.0) / modelToMm
-        const modelToPx = previewScale * 22.0 * (bl / baseBondLen)
-        const ptPx = ptToModel * modelToPx
+        const basePx = previewScale * 22.0
+        // Geometry follows the bond-length change exactly as Apply will (coordinates scaled
+        // by new/old only when rescaling). Point sizes are physical and never scale with the
+        // bond ratio: Apply leaves pt-based widths/fonts untouched.
+        const geomScale = (hasReal && !rescaleExisting) ? 1.0 : (bl / baseBondLen)
+        const modelToPx = basePx * geomScale
+        const ptPx = ptToModel * basePx
 
         let midX = 0
         let midY = 0
@@ -253,6 +261,7 @@ Canvas {
     onPrimitivesChanged: requestPaint()
     onDraftStyleChanged: requestPaint()
     onCurrentBondLengthChanged: requestPaint()
+    onRescaleExistingChanged: requestPaint()
     onDraftBondLengthChanged: requestPaint()
     onDraftLineWidthChanged: requestPaint()
     onDraftFontFamilyChanged: requestPaint()

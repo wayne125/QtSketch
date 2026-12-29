@@ -93,6 +93,15 @@ public:
     double modelToPt(double modelUnits) const;
     double bondLengthInUnit(const QString& unit) const;
     void setBondLengthFromUnit(double value, const QString& unit);
+    // Same physical bond length, re-expressed under targetScale (mm per model unit):
+    // bondLength is converted by modelToMmScale/targetScale and modelToMmScale becomes
+    // targetScale. Presets and imported styles carry their own scale, so this is how they
+    // are applied to a document whose fixed scale differs. A converted result is clamped
+    // to the editable bond-length range; an equal scale or invalid targetScale leaves
+    // bondLength untouched.
+    DrawingStyle rebasedToScale(double targetScale) const;
+    static constexpr double kMinBondLength = 0.2;
+    static constexpr double kMaxBondLength = 10.0;
 
     // Enum <-> JSON string helpers
     static QString colorModeToString(ColorMode mode);
