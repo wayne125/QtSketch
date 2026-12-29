@@ -66,6 +66,12 @@ public:
     const DrawingStyle& drawingStyle() const { return m_drawingStyle; }
     const PageSettings& pageSettings() const { return m_pageSettings; }
 
+    // Default stroke/carbon foreground when colorMode is CPK or Monochrome (Qt::black by default;
+    // overridden by dark-mode UI card depictions without altering CustomForeground export behavior).
+    void setDefaultForegroundColor(const QColor& color) {
+        m_defaultForegroundColor = color.isValid() ? color : QColor(Qt::black);
+    }
+
     // Clear the scene
     void clear();
 
@@ -85,6 +91,9 @@ private:
     void drawLabel(QPainter* painter, const QFont& font, const QPointF& modelPos,
                    const QString& text, Qt::Alignment align,
                    const QPointF& offsetPt = QPointF()) const;
+    void drawAtomLabel(QPainter* painter, const QFont& font, const QPointF& modelPos,
+                       const AtomPrim& atom, const QString& text) const;
+    QSizeF measureAtomLabel(const AtomPrim& atom, const QString& text) const;
 
     // Directions (radians, model coordinates) of the bonds at an atom.
     QList<double> bondAnglesAt(const AtomPrim& atom) const;
@@ -134,6 +143,7 @@ private:
     QFontMetricsF m_regularFontMetrics;
     QFontMetricsF m_boldFontMetrics;
     QFontMetricsF m_mapFontMetrics;
+    QColor m_defaultForegroundColor = QColor(Qt::black);
 };
 
 #endif // RENDERSCENE_H

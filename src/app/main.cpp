@@ -24,6 +24,7 @@
 #include "FileIO.h"
 #include "AppController.h"
 #include "AppPreferencesService.h"
+#include "render/ChemImageProvider.h"
 
 static QFile* g_logFile = nullptr;
 static QTextStream* g_logStream = nullptr;
@@ -147,6 +148,7 @@ int main(int argc, char *argv[])
 
     QQuickWindow::setTextRenderType(QQuickWindow::NativeTextRendering);
     QQmlApplicationEngine engine;
+    engine.addImageProvider(QStringLiteral("chem"), new ChemImageProvider());
     if (!macBundleQmlDir.isEmpty()) {
         engine.addImportPath(macBundleQmlDir);
     }

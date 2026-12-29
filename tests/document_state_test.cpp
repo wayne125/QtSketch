@@ -8003,10 +8003,10 @@ static void test_phase3DualUndoBudget() {
     {
         DocumentState doc;
         doc.setUndoLimits(200, 1024ULL * 1024ULL); // 1 MiB
-        const QByteArray img512k(512 * 1024, 'A');
-        doc.addImage(img512k, 0.0, 0.0, 1.0, 1.0);
-        doc.addImage(img512k, 2.0, 0.0, 1.0, 1.0);
-        doc.addImage(img512k, 4.0, 0.0, 1.0, 1.0);
+        // Three distinct buffers: one shared buffer would be (correctly) counted once.
+        doc.addImage(QByteArray(512 * 1024, 'A'), 0.0, 0.0, 1.0, 1.0);
+        doc.addImage(QByteArray(512 * 1024, 'C'), 2.0, 0.0, 1.0, 1.0);
+        doc.addImage(QByteArray(512 * 1024, 'D'), 4.0, 0.0, 1.0, 1.0);
         CHECK(doc.historyCount() == 1 && doc.canUndo(),
               "1 MiB budget evicts older 512 KiB image commands while keeping latest 1 undoable");
 
@@ -8038,8 +8038,39 @@ static void test_phase3DualUndoBudget() {
         doc.changeAtomLabel(a1, QStringLiteral("N"));
         doc.changeAtomLabel(a2, QStringLiteral("O"));
         doc.changeAtomLabel(a3, QStringLiteral("S"));
-        CHECK(doc.historyCount() == 1 && doc.currentHistoryBytes() <= 1024ULL * 1024ULL,
-              "snapshot-backed edits count cloned 600 KiB image and stay within 1 MiB budget");
+        // Every label snapshot shares the image buffer (copy-on-write), so it is counted once.
+        CHECK(doc.historyCount() == 7 && doc.currentHistoryBytes() >= 600ULL * 1024ULL &&
+                  doc.currentHistoryBytes() <= 1024ULL * 1024ULL,
+              "snapshot-backed edits count the shared 600 KiB image once and keep all 7 steps in 1 MiB");
+    }
+    // One 12 MB embedded image must not cost 12 MB per undo step under the default 64 MiB budget.
+    {
+        DocumentState doc;
+        doc.setUndoLimits(200, 64ULL * 1024ULL * 1024ULL);
+        QList<AtomId> atoms;
+        for (int i = 0; i < 60; ++i) atoms.append(doc.molecule().addAtom(QStringLiteral("C"), i * 2.0, 0.0));
+        doc.addImage(QByteArray(12 * 1024 * 1024, 'I'), 1.0, 5.0, 1.0, 1.0);
+        for (int i = 0; i < 60; ++i) {
+            doc.changeAtomLabel(atoms[i], (i % 2) ? QStringLiteral("N") : QStringLiteral("O"));
+        }
+        CHECK(doc.historyCount() == 61,
+              "12 MB image: all 60 snapshot-backed label edits stay undoable under 64 MiB");
+        CHECK(doc.currentHistoryBytes() >= 12ULL * 1024ULL * 1024ULL &&
+                  doc.currentHistoryBytes() < 20ULL * 1024ULL * 1024ULL,
+              "12 MB image: history counts the shared image buffer once");
+    }
+    // Distinct SDF payload strings are counted, shared ones once.
+    {
+        DocumentState doc;
+        doc.setUndoLimits(200, 64ULL * 1024ULL * 1024ULL);
+        SdfFields fields;
+        fields.append({QStringLiteral("BIG"), QString(1024 * 1024, QLatin1Char('Q'))});
+        doc.molecule().setSdfFields(fields);
+        const AtomId c = doc.molecule().addAtom(QStringLiteral("C"), 0.0, 0.0);
+        for (int i = 0; i < 20; ++i) doc.changeAtomLabel(c, (i % 2) ? QStringLiteral("C") : QStringLiteral("N"));
+        CHECK(doc.historyCount() == 20 && doc.currentHistoryBytes() >= 2ULL * 1024ULL * 1024ULL &&
+                  doc.currentHistoryBytes() < 4ULL * 1024ULL * 1024ULL,
+              "1 Mi-char SDF value shared by 20 snapshots is counted once (2 MiB UTF-16)");
     }
     // Variable-length SDF fields are counted in ExtensionData::estimatedBytes()
     {
@@ -8081,6 +8112,39 @@ static void test_phase3SnapshotLeakAndCommitMoveBytes() {
         const bool ok = ProjectFile::fromJson(QJsonObject{}, dst, style, page);
         CHECK(!ok && dst.takePendingSnapshotBytes() == 0,
               "snapshotLeak: failed ProjectFile::fromJson leaves zero pending snapshot bytes");
+    }
+    // A refused label change must not leave its snapshot bytes pending for the next command.
+    {
+        DocumentState doc;
+        doc.setUndoLimits(200, 64ULL * 1024ULL * 1024ULL);
+        const AtomId a = doc.molecule().addAtom(QStringLiteral("C"), 0.0, 0.0);
+        doc.molecule().addImage(0.0, 0.0, 1.0, 1.0, QByteArray(512 * 1024, 'R'));
+        (void)doc.molecule().takePendingSnapshotBytes();
+        doc.changeAtomLabel(a, QStringLiteral("Xyz"));
+        CHECK(!doc.canUndo() && doc.molecule().atomSymbol(a) == QLatin1String("C"),
+              "snapshotLeak: pseudo-atom label is refused without an undo step");
+        CHECK(doc.molecule().takePendingSnapshotBytes() == 0 &&
+                  doc.molecule().takePendingSnapshotPayloads().isEmpty(),
+              "snapshotLeak: refused changeAtomLabel leaves no pending snapshot bytes or payloads");
+    }
+    // A paste during a live drag keeps its own snapshot bytes; the nested move commit does not take them.
+    {
+        DocumentState doc;
+        doc.setUndoLimits(200, 64ULL * 1024ULL * 1024ULL);
+        const AtomId a = doc.molecule().addAtom(QStringLiteral("C"), 0.0, 0.0);
+        doc.molecule().addImage(5.0, 5.0, 1.0, 1.0, QByteArray(512 * 1024, 'T'));
+        (void)doc.molecule().takePendingSnapshotBytes();
+        doc.selectAtom(a);
+        doc.moveSelectionLive(1.0, 0.0);
+        EditableMolecule src;
+        src.addAtom(QStringLiteral("O"), 0.0, 0.0);
+        const StringResult srcMol = src.toMolfile();
+        CHECK(srcMol.success, "liveDragPaste: source molfile built");
+        doc.insertStructureAt(srcMol.value, 10.0, 0.0);
+        CHECK(doc.historyCount() == 2, "liveDragPaste: move and paste recorded as two commands");
+        doc.setUndoLimits(1, 64ULL * 1024ULL * 1024ULL);
+        CHECK(doc.historyCount() == 1 && doc.currentHistoryBytes() >= 512ULL * 1024ULL,
+              "liveDragPaste: paste command keeps its snapshot (with shared image) after the move is evicted");
     }
     // commitMove records non-trivial estimatedBytes proportional to moved selection.
     {

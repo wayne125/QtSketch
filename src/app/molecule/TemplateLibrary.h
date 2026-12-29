@@ -43,6 +43,7 @@
 // needed for this field. The same mechanism (indigoGetProperty on the
 // reparsed handle) is reused for <group> (sub-project 14).
 
+#include <cstdint>
 #include <QString>
 #include <QStringList>
 #include <QHash>
@@ -54,6 +55,7 @@ public:
     ~TemplateLibrary();
 
     bool reload(const QString& fgSdfPath, const QString& librarySdfPath, const QString& saltsSdfPath, QString* errorOut = nullptr);
+    uint64_t reloadEpoch() const { return m_reloadEpoch; }
 
     TemplateLibrary(const TemplateLibrary&) = delete;
     TemplateLibrary& operator=(const TemplateLibrary&) = delete;
@@ -106,6 +108,7 @@ private:
     // before any indigo call that touches m_session's state, mirroring
     // EditableMolecule's own activateSession() pattern.
     unsigned long long m_session = 0;
+    uint64_t m_reloadEpoch = 0;
     QHash<QString, int> m_fgStructs;
     QHash<QString, int> m_libraryStructs;
     QHash<QString, int> m_saltsStructs;

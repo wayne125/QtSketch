@@ -61,9 +61,12 @@ AnchoredPicker {
                 width: 42
                 height: 42
                 radius: 4
-                color: ptMouse.containsMouse ? Qt.lighter(root.getColorForType(modelData.type, modelData.number), 1.1) : root.getColorForType(modelData.type, modelData.number)
+                readonly property color baseTileColor: root.getColorForType(modelData.type, modelData.number)
+                color: ptMouse.containsMouse
+                       ? Qt.lighter(baseTileColor, Theme.isDark ? 1.24 : 1.08)
+                       : baseTileColor
                 border {
-                    color: ptMouse.containsMouse ? Theme.accent : Qt.darker(color, 1.2)
+                    color: ptMouse.containsMouse ? Theme.accent : (Theme.isDark ? Qt.lighter(baseTileColor, 1.35) : Qt.darker(color, 1.2))
                     width: ptMouse.containsMouse ? 2 : 1
                 }
 

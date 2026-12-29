@@ -414,9 +414,13 @@ Item {
                     ctx.lineWidth = shaftW
                     ctx.lineCap = "round"
 
-                    if (mode === "curved-mechanism" && ar.curvature) {
-                        // Curved quadratic shaft + open arrowhead at end
-                        const ctrl = canvas.chemToCanvas(ar.curvature.x, ar.curvature.y)
+                    if (mode === "curved-mechanism") {
+                        // Curved quadratic shaft + open arrowhead at end (synthesizes upward arc if curvature is unset)
+                        const dxArc = a2.x - a1.x
+                        const dyArc = a2.y - a1.y
+                        const ctrl = ar.curvature
+                            ? canvas.chemToCanvas(ar.curvature.x, ar.curvature.y)
+                            : { x: (a1.x + a2.x) * 0.5 + dyArc * 0.38, y: (a1.y + a2.y) * 0.5 - dxArc * 0.38 }
                         ctx.beginPath()
                         ctx.moveTo(a1.x, a1.y)
                         ctx.quadraticCurveTo(ctrl.x, ctrl.y, a2.x, a2.y)

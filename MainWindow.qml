@@ -21,6 +21,23 @@ ApplicationWindow {
     // native OS window decorations (macOS traffic-light buttons, desktop WM chrome).
     flags: Theme.isWindows ? (Qt.Window | Qt.FramelessWindowHint) : Qt.Window
 
+    // Keep stock FluentWinUI3 controls (Label, Button, ComboBox, CheckBox, TabButton)
+    // synchronized when Theme.isDark toggles live at runtime without requiring restart.
+    palette.window: Theme.background
+    palette.windowText: Theme.textPrimary
+    palette.base: Theme.surface
+    palette.alternateBase: Theme.paneBackground
+    palette.text: Theme.textPrimary
+    palette.button: Theme.paneBackground
+    palette.buttonText: Theme.textPrimary
+    palette.brightText: Theme.textPrimary
+    palette.placeholderText: Theme.textTertiary
+    palette.light: Theme.hover
+    palette.mid: Theme.outline
+    palette.dark: Theme.outline
+    palette.highlight: Theme.accent
+    palette.highlightedText: "#FFFFFF"
+
     // Fluent's SmokeFillColorDefault: the scrim behind a modal content dialog.
     Overlay.modal: Rectangle { color: Theme.smokeFill }
 
@@ -1683,7 +1700,7 @@ ApplicationWindow {
         Shortcut {
             readonly property string _seq: ShortcutRegistry.revision >= 0 ? ShortcutRegistry.sequenceFor("app.command_palette") : ""
             sequence: _seq
-            enabled: _seq !== ""
+            enabled: _seq !== "" && !appOptionsDialog.opened && !settingsDialogsGroup.settingsDialog.opened && !templateBrowserDialog.opened && !userTemplateDialog.opened
             onActivated: commandPalette.open()
         }
         Shortcut {
@@ -3461,6 +3478,7 @@ ApplicationWindow {
         StoichiometryPanel {
             id: stoichiometryPanel
             visible: window.stoichiometryPanelVisible
+            onVisibleChanged: if (visible) { window.msPanelVisible = false; window.biopolymerWorkspaceVisible = false }
             Layout.fillWidth: true
             Layout.preferredHeight: window.stoichiometryPanelVisible ? window.stoichiometryPanelHeight : 0
             sketch: window.activeSketch
@@ -3501,6 +3519,7 @@ ApplicationWindow {
         MSPanel {
             id: msPanel
             visible: window.msPanelVisible
+            onVisibleChanged: if (visible) { window.stoichiometryPanelVisible = false; window.biopolymerWorkspaceVisible = false }
             Layout.fillWidth: true
             Layout.preferredHeight: window.msPanelVisible ? window.msPanelHeight : 0
             sketch: window.activeSketch
@@ -3542,8 +3561,11 @@ ApplicationWindow {
         BiopolymerWorkspacePane {
             id: biopolymerWorkspacePane
             visible: window.biopolymerWorkspaceVisible
+            onVisibleChanged: if (visible) { window.stoichiometryPanelVisible = false; window.msPanelVisible = false }
             Layout.fillWidth: true
-            Layout.preferredHeight: window.biopolymerWorkspaceVisible ? window.biopolymerWorkspaceHeight : 0
+            Layout.preferredHeight: window.biopolymerWorkspaceVisible
+                ? (biopolymerWorkspacePane.drawerOpen ? Math.max(330, window.biopolymerWorkspaceHeight) : window.biopolymerWorkspaceHeight)
+                : 0
             sketch: window.activeSketch
             win: window
             onCloseRequested: window.biopolymerWorkspaceVisible = false
@@ -3914,7 +3936,7 @@ ApplicationWindow {
     property bool stoichiometryPanelVisible: false
     property real stoichiometryPanelHeight: 230
     property bool biopolymerWorkspaceVisible: false
-    property real biopolymerWorkspaceHeight: 260
+    property real biopolymerWorkspaceHeight: 280
 
     function toggleBiopolymerWorkspace() {
         biopolymerWorkspaceVisible = !biopolymerWorkspaceVisible
@@ -4627,6 +4649,18 @@ ApplicationWindow {
         win: window
     }
 
+    TemplateBrowserDialog {
+        id: templateBrowserDialog
+        win: window
+        sketch: window.activeSketch
+        currentTool: activeCanvas ? activeCanvas.currentTool : "SELECT"
+        onTemplateSelected: (toolId) => window.selectTool(toolId)
+    }
+
+    function openTemplateBrowser(categoryName) {
+        templateBrowserDialog.openCategory(categoryName || "")
+    }
+
     // TaskDialog rather than a raw Dialog: TaskDialog already supplies
     // modal:true + anchors.centerIn:parent (components/TaskDialog.qml), which
     // this dialog was re-deriving by hand via explicit x/y bindings on
@@ -4679,9 +4713,10 @@ ApplicationWindow {
 
     Popup {
         id: imageConfirmBanner
-        x: (window.width - width) / 2
-        y: window.height - height - 30
-        width: Math.min(window.width - 40,
+        parent: Overlay.overlay
+        x: parent ? Math.round((parent.width - width) / 2) : 0
+        y: parent ? (parent.height - height - 38) : 0
+        width: Math.min((parent ? parent.width : window.width) - 40,
                         bannerLabelMetrics.advanceWidth + keepBannerBtn.implicitWidth + undoBannerBtn.implicitWidth + 110)
         height: 52
         padding: 0

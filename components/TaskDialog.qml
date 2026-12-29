@@ -11,7 +11,24 @@ import Sketch.App
 // layout, same as BiopolymerDialog's existing local statusLabel already does.
 Dialog {
     modal: true
+    focus: true
+    closePolicy: Popup.CloseOnEscape
     anchors.centerIn: parent
+
+    palette.window: Theme.surface
+    palette.windowText: Theme.textPrimary
+    palette.base: Theme.surface
+    palette.alternateBase: Theme.paneBackground
+    palette.text: Theme.textPrimary
+    palette.button: Theme.paneBackground
+    palette.buttonText: Theme.textPrimary
+    palette.brightText: Theme.textPrimary
+    palette.placeholderText: Theme.textTertiary
+    palette.light: Theme.hover
+    palette.mid: Theme.outline
+    palette.dark: Theme.outline
+    palette.highlight: Theme.accent
+    palette.highlightedText: "#FFFFFF"
 
     property string statusText: ""
     property color statusColor: Theme.textSecondary

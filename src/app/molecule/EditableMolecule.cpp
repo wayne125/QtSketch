@@ -1967,7 +1967,8 @@ MoleculeSnapshot EditableMolecule::snapshot() const {
     s.m_sgroupLabels = m_sgroupLabels;
     s.m_ezWasSpecified = m_ezWasSpecified;
     if (!m_snapshotAccountingPaused) {
-        m_pendingSnapshotBytes += s.estimatedBytes();
+        m_pendingSnapshotBytes += s.estimatedUnsharedBytes();
+        s.collectSharedPayloads(m_pendingSnapshotPayloads);
     }
     return s;
 }

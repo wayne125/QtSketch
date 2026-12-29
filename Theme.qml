@@ -143,7 +143,7 @@ QtObject {
     // One tool cell + margins
     readonly property real toolPanelWidth: compactDensity ? 40 : 48
     readonly property real leftRailWidth: compactDensity ? 62 : 76
-    readonly property real propertyPanelWidth: compactDensity ? 248 : 276
+    readonly property real propertyPanelWidth: compactDensity ? 296 : 312
     readonly property real ribbonExpandedHeight: 84
     readonly property real ribbonSingleLineHeight: 36
 
@@ -246,8 +246,22 @@ QtObject {
         "actinide": "#FF99CC"
     }
 
+    readonly property var darkElementColors: ({
+        "nonmetal": "#1F495E",
+        "alkali": "#5A2A2D",
+        "alkaline": "#5A4224",
+        "transition": "#4E2E3A",
+        "post-transition": "#3A3E45",
+        "metalloid": "#2A4A33",
+        "halogen": "#4F4B22",
+        "noble": "#52441E",
+        "lanthanide": "#4C2C54",
+        "actinide": "#542942"
+    })
+
     function getColorForType(type) {
-        return elementColors[type] || background
+        const map = isDark ? darkElementColors : elementColors
+        return map[type] || background
     }
 
     readonly property var elementColorMap: { "H": "#000000", "C": "#000000", "N": "#3050F8", "O": "#FF0D0D", "F": "#90E050", "P": "#FF8000", "S": "#C39A00", "Cl": "#1FF01F", "Br": "#A62929", "I": "#940094" }

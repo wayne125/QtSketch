@@ -615,7 +615,18 @@ public:
     bool popBracket();
     int bracketCount() const;
     bool bracketAt(int index, double& minX, double& minY, double& maxX, double& maxY) const;
-    size_t takePendingSnapshotBytes() const { return std::exchange(m_pendingSnapshotBytes, 0); }
+    // Drains both the pending byte count and the pending shared payloads (see RetainedPayloads).
+    size_t takePendingSnapshotBytes() const {
+        m_pendingSnapshotPayloads = RetainedPayloads();
+        return std::exchange(m_pendingSnapshotBytes, 0);
+    }
+    // Drains only the pending shared payloads; call before takePendingSnapshotBytes().
+    RetainedPayloads takePendingSnapshotPayloads() const { return std::exchange(m_pendingSnapshotPayloads, RetainedPayloads()); }
+    // Puts back pending accounting taken out earlier (used around a nested command).
+    void restorePendingSnapshotAccounting(size_t bytes, const RetainedPayloads& payloads) const {
+        m_pendingSnapshotBytes += bytes;
+        m_pendingSnapshotPayloads.append(payloads);
+    }
     struct SnapshotAccountingPauseGuard {
         const EditableMolecule* mol = nullptr;
         bool prev = false;
@@ -632,12 +643,20 @@ public:
     struct PendingSnapshotTransaction {
         const EditableMolecule* mol = nullptr;
         size_t baseline = 0;
+        qsizetype baselineBytesPayloads = 0;
+        qsizetype baselineStringPayloads = 0;
         bool committed = false;
         explicit PendingSnapshotTransaction(const EditableMolecule& m)
-            : mol(&m), baseline(m.m_pendingSnapshotBytes) {}
+            : mol(&m), baseline(m.m_pendingSnapshotBytes),
+              baselineBytesPayloads(m.m_pendingSnapshotPayloads.bytes.size()),
+              baselineStringPayloads(m.m_pendingSnapshotPayloads.strings.size()) {}
         void commit() { committed = true; }
         ~PendingSnapshotTransaction() {
-            if (!committed && mol) mol->m_pendingSnapshotBytes = baseline;
+            if (committed || !mol) return;
+            mol->m_pendingSnapshotBytes = baseline;
+            RetainedPayloads& p = mol->m_pendingSnapshotPayloads;
+            if (p.bytes.size() > baselineBytesPayloads) p.bytes.resize(baselineBytesPayloads);
+            if (p.strings.size() > baselineStringPayloads) p.strings.resize(baselineStringPayloads);
         }
     };
 
@@ -648,6 +667,7 @@ private:
     int m_mol = -1;               // Indigo molecule handle, -1 = invalid
     QString m_lastError;
     mutable size_t m_pendingSnapshotBytes = 0;
+    mutable RetainedPayloads m_pendingSnapshotPayloads;
     mutable bool m_snapshotAccountingPaused = false;
 
     QHash<AtomId, int> m_atomIdx; // external stable ID -> indigo atom index

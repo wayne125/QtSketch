@@ -360,7 +360,10 @@ ColumnLayout {
 
                     Button {
                         text: "Clear"
+                        implicitWidth: 62
                         implicitHeight: 24
+                        leftPadding: 8
+                        rightPadding: 8
                         enabled: rowRect.modelData.sequence !== ""
                         onClicked: {
                             root.cancelRecording()
@@ -372,7 +375,10 @@ ColumnLayout {
 
                     Button {
                         text: "Reset"
+                        implicitWidth: 62
                         implicitHeight: 24
+                        leftPadding: 8
+                        rightPadding: 8
                         enabled: rowRect.modelData.isModified
                         onClicked: {
                             root.cancelRecording()

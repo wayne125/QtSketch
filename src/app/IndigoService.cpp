@@ -1010,6 +1010,7 @@ void IndigoService::enumerateTautomers(const QString &molfile) {
                 ? QStringLiteral("Tautomer 1 (canonical)")
                 : QStringLiteral("Tautomer %1").arg(i + 1);
             rec.props.append({QStringLiteral("SMILES"), res.entries[i].canonSmiles});
+            rec.thumbnail = SdfBatch::thumbnailFromMolfile(rec.molfileText);
             records.append(rec);
         }
         const QString note = res.note;
@@ -1709,6 +1710,7 @@ void IndigoService::enumerateStereoisomers(const QString &molfile) {
             if (!res.entries[i].canonSmiles.isEmpty()) {
                 rec.props.append({QStringLiteral("SMILES"), res.entries[i].canonSmiles});
             }
+            rec.thumbnail = SdfBatch::thumbnailFromMolfile(rec.molfileText);
             records.append(rec);
         }
         const QString note = res.note;

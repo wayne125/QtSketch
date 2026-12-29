@@ -95,8 +95,10 @@ EditCommand makeMolAndBioCommand(DocumentState& doc,
     cmd.biopolymerAuthoritative = true;
     (void)doc.molecule().takePendingSnapshotBytes();
     cmd.estimatedBytes = beforeBioSnap->estimatedBytes() + afterBioSnap->estimatedBytes() +
-                         (beforeMol ? beforeMol->estimatedBytes() : 0) +
-                         (afterMol ? afterMol->estimatedBytes() : 0);
+                         (beforeMol ? beforeMol->estimatedUnsharedBytes() : 0) +
+                         (afterMol ? afterMol->estimatedUnsharedBytes() : 0);
+    if (beforeMol) beforeMol->collectSharedPayloads(cmd.retainedPayloads);
+    if (afterMol) afterMol->collectSharedPayloads(cmd.retainedPayloads);
     cmd.execute = [docPtr, afterMol, afterBioSnap]() {
         docPtr->molecule().restore(*afterMol);
         docPtr->setBiopolymerStateAuthoritative(*afterBioSnap);

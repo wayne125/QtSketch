@@ -119,6 +119,8 @@ public:
     Q_INVOKABLE void requestFunctionalGroupsList();
     Q_INVOKABLE void requestTemplateLibraryList();
     Q_INVOKABLE void requestTemplateThumbnail(const QString& name, const QString& reqId, const QString& category = QString());
+    Q_INVOKABLE QVariantMap getTemplateCatalog() const;
+    Q_INVOKABLE QString internTemplateDepiction(const QString& data, bool isFunctionalGroup = false) const;
     Q_INVOKABLE void addRxnArrow(double x, double y, const QString& mode = QString());
     Q_INVOKABLE void addRxnPlus(double x, double y);
     Q_INVOKABLE void addCurvedArrow(double x1, double y1, double ctrlX, double ctrlY, double x2, double y2);

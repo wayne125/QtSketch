@@ -62,8 +62,12 @@ Canvas {
     onPaint: {
         const ctx = getContext("2d")
         ctx.clearRect(0, 0, width, height)
-        ctx.fillStyle = "#FFFFFF"
+        const paperBg = Theme.canvasPaperColor.toString()
+        ctx.fillStyle = paperBg
         ctx.fillRect(0, 0, width, height)
+        ctx.strokeStyle = Theme.canvasPageBorderColor.toString()
+        ctx.lineWidth = 1
+        ctx.strokeRect(0.5, 0.5, Math.max(0, width - 1), Math.max(0, height - 1))
 
         const ds = root.draftStyle
         const hasReal = !!(primitives && (
@@ -111,7 +115,8 @@ Canvas {
         }
 
         const colorMode = ds && ds.colorMode ? ds.colorMode : (draftMonochrome ? "monochrome" : "cpk")
-        const fgColor = (colorMode === "custom" && ds && ds.customForegroundHex) ? ds.customForegroundHex : "#000000"
+        const defaultStroke = Theme.canvasStrokeColor.toString()
+        const fgColor = (colorMode === "custom" && ds && ds.customForegroundHex) ? ds.customForegroundHex : defaultStroke
         const lineW = Math.max(0.4, (ds && ds.lineWidthPt > 0 ? ds.lineWidthPt : draftLineWidth) * ptPx)
         const boldHalfW = Math.max(1.0, (ds && ds.boldWidthPt > 0 ? ds.boldWidthPt : 2.0) * ptPx)
         const spacingPct = (ds && ds.bondSpacingPct > 0) ? ds.bondSpacingPct : 18.0
@@ -302,13 +307,14 @@ Canvas {
             const a = atoms[i]
             const text = labelByAtomId[a.id] || ""
             if (text.length === 0) continue
+            const sym = a.element || a.label || ""
             const x = toX(a.x), y = toY(a.y)
             if (a.isSgroup) {
                 const tw = ctx.measureText(text).width
-                ctx.fillStyle = "#FFFFFF"
+                ctx.fillStyle = paperBg
                 ctx.fillRect(x - tw * 0.5 - 4, y - atomPx * 0.55, tw + 8, atomPx * 1.1)
             }
-            ctx.fillStyle = (colorMode === "cpk") ? (a.color || "#000000") : fgColor
+            ctx.fillStyle = (colorMode === "cpk") ? Theme.getCanvasElementColor(sym, a.color) : fgColor
             ctx.fillText(text, x, y)
         }
 
@@ -384,4 +390,10 @@ Canvas {
     onDraftFontSizeChanged: requestPaint()
     onDraftMonochromeChanged: requestPaint()
     onPreviewScaleChanged: requestPaint()
+
+    Connections {
+        target: Theme
+        function onIsDarkChanged() { root.requestPaint() }
+        function onKeepCanvasPaperWhiteInDarkModeChanged() { root.requestPaint() }
+    }
 }

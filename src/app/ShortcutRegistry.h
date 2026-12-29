@@ -87,6 +87,7 @@ private:
     QStringList conflictingIds(const QString& actionId, const QString& normSeq) const;
     static QString normalizeProfile(const QString& raw);
     static QString normalizeSequenceString(const QString& raw);
+    static bool isValidSequenceString(const QString& raw);
     static bool isWindowLevelAction(const ShortcutActionDef& def);
     static bool scopesOverlap(const ShortcutActionDef& a, const ShortcutActionDef& b);
     static bool sequencesConflict(const QString& seqA, const QString& seqB);

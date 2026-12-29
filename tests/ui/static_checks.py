@@ -403,9 +403,9 @@ def pr34_review_followups_wired():
         body = mw[mw.index(fn):mw.index(fn) + 600]
         require("customTemplatesDir" not in body.split("\n    }\n")[0],
                 f"{fn} must keep user_templates.json in AppData, independent of customTemplatesDir")
-    tp = read("ToolPanel.qml")
-    require("_thumbEpoch" in tp and "onTemplateLibraryReloaded" in tp,
-            "ToolPanel.qml must invalidate thumbnail requests on template catalog reload")
+    tbd = read("dialogs/TemplateBrowserDialog.qml")
+    require("onTemplateLibraryReloaded" in tbd and "refreshCatalog()" in tbd,
+            "TemplateBrowserDialog.qml must refresh template catalog on templateLibraryReloaded")
     dm = read("src/app/DocumentManager.cpp")
     require("bytes.size() > ProjectFile::MaxProjectFileBytes" in dm,
             "DocumentManager::saveDocumentProject must enforce ProjectFile::MaxProjectFileBytes before writing")
@@ -427,6 +427,13 @@ def phase3_shortcuts_checks_and_clipboard_wired():
     for token in ("ShortcutOptionsPane {", "undoMaxSteps", "undoMaxMemoryMiB", "wheelMode",
                   "wheelZoomFactor", "atomSnapRadiusPx", "validationMode",
                   "clipboardCopyPng", "clipboardCopySvg", "clipboardCopyMolfile", "clipboardCopySmiles"):
+        require(token in opt, f"missing {token} in dialogs/AppOptionsDialog.qml")
+    # Undo limits are staged: no live per-step write, and trimming history needs confirmation.
+    for live in ("onValueModified: AppPreferencesService.undoMaxSteps",
+                 "onValueModified: AppPreferencesService.undoMaxMemoryMiB"):
+        require(live not in opt, f"undo limit spinbox applies live in dialogs/AppOptionsDialog.qml: {live}")
+    for token in ("function applyUndoLimits(", "DocumentManager.undoEntriesLostWithLimits(",
+                  "undoTrimConfirmDialog"):
         require(token in opt, f"missing {token} in dialogs/AppOptionsDialog.qml")
     mw = read("MainWindow.qml")
     for bare in ('Shortcut { sequence: "S"', 'Shortcut { sequence: "E"', 'Shortcut { sequence: "B"', 'Shortcut { sequence: "R"'):

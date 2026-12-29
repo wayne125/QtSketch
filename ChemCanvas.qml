@@ -1289,7 +1289,8 @@ Item {
         anchors.fill: parent
         hoverEnabled: true
         acceptedButtons: Qt.LeftButton | Qt.MiddleButton | Qt.RightButton
-        cursorShape: {
+
+        function computeCursorShape() {
             if (mouse.panning) return Qt.ClosedHandCursor
             if (mouse.movingText) return Qt.SizeAllCursor
             if (rotatingSelection) return Qt.CrossCursor
@@ -1319,6 +1320,27 @@ Item {
             if (currentTool === "SELECT_LASSO") return Qt.ArrowCursor
             if (currentTool === "ERASE") return Qt.PointingHandCursor
             return Qt.CrossCursor
+        }
+
+        function refreshCursorShape() {
+            const next = computeCursorShape()
+            if (mouse.cursorShape !== next) mouse.cursorShape = next
+        }
+
+        onMouseXChanged: Qt.callLater(refreshCursorShape)
+        onMouseYChanged: Qt.callLater(refreshCursorShape)
+        onPanningChanged: refreshCursorShape()
+        onMovingTextChanged: refreshCursorShape()
+        onRotatingSelectionChanged: refreshCursorShape()
+        onResizingSelectionChanged: refreshCursorShape()
+        Component.onCompleted: refreshCursorShape()
+
+        Connections {
+            target: root
+            function onCurrentToolChanged() { mouse.refreshCursorShape() }
+            function onSelectedImageIdChanged() { mouse.refreshCursorShape() }
+            function onSelectedTextIdChanged() { mouse.refreshCursorShape() }
+            function on_RenderVersionChanged() { Qt.callLater(mouse.refreshCursorShape) }
         }
 
         property real pressX: 0
@@ -1521,13 +1543,19 @@ Item {
                     selectedTextId = hitText.id
                     sketch.selectItem(null, null)
                     _overlayVersion++
+                    textContextMenu._hitText = hitText
+                    textContextMenu.popup(m.x, m.y)
+                } else if (hitAtom !== null) {
+                    atomContextMenu._hitAtom = hitAtom
+                    atomContextMenu.popup(m.x, m.y)
+                } else if (hitBond !== null) {
+                    bondContextMenu._hitBond = hitBond
+                    bondContextMenu.popup(m.x, m.y)
+                } else {
+                    canvasContextMenu._clickX = m.x
+                    canvasContextMenu._clickY = m.y
+                    canvasContextMenu.popup(m.x, m.y)
                 }
-                contextMenu._hitAtom = hitAtom
-                contextMenu._hitBond = hitBond
-                contextMenu._hitText = hitText
-                contextMenu._clickX = m.x
-                contextMenu._clickY = m.y
-                contextMenu.popup(m.x, m.y)
                 return
             }
             if (m.button === Qt.LeftButton) {
@@ -2517,121 +2545,111 @@ Item {
     }
 
     Menu {
-        id: contextMenu
+        id: atomContextMenu
         property var _hitAtom: null
-        property var _hitBond: null
-        property var _hitText: null
-        property real _clickX: 0
-        property real _clickY: 0
 
         MenuItem {
             text: "Properties…"
-            visible: contextMenu._hitAtom !== null
-            // resolveHitAtom: _hitAtom may be a contracted sgroup pill id here, which
-            // requestAtomProperties/changeAtomCharge don't understand (unlike
-            // deleteAtomById below, which deliberately handles both cases itself).
-            onTriggered: if (contextMenu._hitAtom !== null) sketch.requestAtomProperties(resolveHitAtom(contextMenu._hitAtom))
+            onTriggered: if (atomContextMenu._hitAtom !== null) sketch.requestAtomProperties(resolveHitAtom(atomContextMenu._hitAtom))
         }
         MenuItem {
             text: "Charge +"
-            visible: contextMenu._hitAtom !== null
-            onTriggered: if (contextMenu._hitAtom !== null) {
-                const realAtomId = resolveHitAtom(contextMenu._hitAtom)
+            onTriggered: if (atomContextMenu._hitAtom !== null) {
+                const realAtomId = resolveHitAtom(atomContextMenu._hitAtom)
                 const atom = sketch.primitives.atomsById[realAtomId.toString()]
                 if (atom) sketch.changeAtomCharge(realAtomId, (atom.charge || 0) + 1)
             }
         }
         MenuItem {
             text: "Charge −"
-            visible: contextMenu._hitAtom !== null
-            onTriggered: if (contextMenu._hitAtom !== null) {
-                const realAtomId = resolveHitAtom(contextMenu._hitAtom)
+            onTriggered: if (atomContextMenu._hitAtom !== null) {
+                const realAtomId = resolveHitAtom(atomContextMenu._hitAtom)
                 const atom = sketch.primitives.atomsById[realAtomId.toString()]
                 if (atom) sketch.changeAtomCharge(realAtomId, (atom.charge || 0) - 1)
             }
         }
         MenuItem {
             text: "Attachment Point 1"
-            visible: contextMenu._hitAtom !== null
-            onTriggered: if (contextMenu._hitAtom !== null) sketch.setAttachmentPoint(resolveHitAtom(contextMenu._hitAtom), 1)
+            onTriggered: if (atomContextMenu._hitAtom !== null) sketch.setAttachmentPoint(resolveHitAtom(atomContextMenu._hitAtom), 1)
         }
         MenuItem {
             text: "Attachment Point 2"
-            visible: contextMenu._hitAtom !== null
-            onTriggered: if (contextMenu._hitAtom !== null) sketch.setAttachmentPoint(resolveHitAtom(contextMenu._hitAtom), 2)
+            onTriggered: if (atomContextMenu._hitAtom !== null) sketch.setAttachmentPoint(resolveHitAtom(atomContextMenu._hitAtom), 2)
         }
         MenuItem {
             text: "Clear Attachment Point"
-            visible: contextMenu._hitAtom !== null
-            onTriggered: if (contextMenu._hitAtom !== null) sketch.setAttachmentPoint(resolveHitAtom(contextMenu._hitAtom), 0)
+            onTriggered: if (atomContextMenu._hitAtom !== null) sketch.setAttachmentPoint(resolveHitAtom(atomContextMenu._hitAtom), 0)
         }
+        MenuSeparator {}
         MenuItem {
             text: "Delete Atom"
-            visible: contextMenu._hitAtom !== null
-            // deleteAtomById already handles a contracted sgroup pill id itself
-            // (deletes the whole group) -- do NOT resolve here, unlike the items above.
-            onTriggered: if (contextMenu._hitAtom !== null) { sketch.deleteAtomById(contextMenu._hitAtom); refresh() }
+            onTriggered: if (atomContextMenu._hitAtom !== null) { sketch.deleteAtomById(atomContextMenu._hitAtom); refresh() }
         }
+    }
 
-        MenuSeparator { visible: contextMenu._hitAtom !== null || contextMenu._hitBond !== null }
+    Menu {
+        id: bondContextMenu
+        property var _hitBond: null
 
         MenuItem {
             text: "Single Bond"
-            visible: contextMenu._hitBond !== null
-            onTriggered: if (contextMenu._hitBond !== null) { sketch.changeBondType(contextMenu._hitBond, 1, 0); refresh() }
+            onTriggered: if (bondContextMenu._hitBond !== null) { sketch.changeBondType(bondContextMenu._hitBond, 1, 0); refresh() }
         }
         MenuItem {
             text: "Double Bond"
-            visible: contextMenu._hitBond !== null
-            onTriggered: if (contextMenu._hitBond !== null) { sketch.changeBondType(contextMenu._hitBond, 2, 0); refresh() }
+            onTriggered: if (bondContextMenu._hitBond !== null) { sketch.changeBondType(bondContextMenu._hitBond, 2, 0); refresh() }
         }
         MenuItem {
             text: "Triple Bond"
-            visible: contextMenu._hitBond !== null
-            onTriggered: if (contextMenu._hitBond !== null) { sketch.changeBondType(contextMenu._hitBond, 3, 0); refresh() }
+            onTriggered: if (bondContextMenu._hitBond !== null) { sketch.changeBondType(bondContextMenu._hitBond, 3, 0); refresh() }
         }
+        MenuSeparator {}
         MenuItem {
             text: "Delete Bond"
-            visible: contextMenu._hitBond !== null
-            onTriggered: if (contextMenu._hitBond !== null) { sketch.deleteBondById(contextMenu._hitBond); refresh() }
+            onTriggered: if (bondContextMenu._hitBond !== null) { sketch.deleteBondById(bondContextMenu._hitBond); refresh() }
         }
+    }
+
+    Menu {
+        id: textContextMenu
+        property var _hitText: null
 
         MenuItem {
             text: "Edit Text"
-            visible: contextMenu._hitText !== null
-            onTriggered: if (contextMenu._hitText !== null) root.startInlineTextEdit(contextMenu._hitText)
+            onTriggered: if (textContextMenu._hitText !== null) root.startInlineTextEdit(textContextMenu._hitText)
         }
         MenuItem {
             text: "Copy Text"
-            visible: contextMenu._hitText !== null
-            onTriggered: if (contextMenu._hitText !== null) {
-                sketch.setOsClipboardText(contextMenu._hitText.content)
-                TextFormatting.setCopiedTextAnnotation(contextMenu._hitText)
+            onTriggered: if (textContextMenu._hitText !== null) {
+                sketch.setOsClipboardText(textContextMenu._hitText.content)
+                TextFormatting.setCopiedTextAnnotation(textContextMenu._hitText)
                 root.clipboardPreview = null
             }
         }
         MenuItem {
             text: "Duplicate Text"
-            visible: contextMenu._hitText !== null
-            onTriggered: if (contextMenu._hitText !== null) root.duplicateTextAnnotation(contextMenu._hitText.id)
+            onTriggered: if (textContextMenu._hitText !== null) root.duplicateTextAnnotation(textContextMenu._hitText.id)
         }
+        MenuSeparator {}
         MenuItem {
             text: "Delete Text"
-            visible: contextMenu._hitText !== null
-            onTriggered: if (contextMenu._hitText !== null) {
-                const delId = contextMenu._hitText.id
+            onTriggered: if (textContextMenu._hitText !== null) {
+                const delId = textContextMenu._hitText.id
                 sketch.deleteText(delId)
                 if (root.selectedTextId === delId) root.selectedTextId = -1
             }
         }
+    }
 
-        MenuSeparator { visible: contextMenu._hitAtom === null && contextMenu._hitBond === null && contextMenu._hitText === null }
+    Menu {
+        id: canvasContextMenu
+        property real _clickX: 0
+        property real _clickY: 0
 
         MenuItem {
             text: "Paste"
-            visible: contextMenu._hitAtom === null && contextMenu._hitBond === null && contextMenu._hitText === null
             onTriggered: {
-                const pos = canvasToChem(contextMenu._clickX, contextMenu._clickY)
+                const pos = canvasToChem(canvasContextMenu._clickX, canvasContextMenu._clickY)
                 if (root._canPasteCopiedText()) {
                     root._pasteCopiedTextAt(pos)
                 } else {
@@ -2642,12 +2660,11 @@ Item {
         }
         MenuItem {
             text: "Select All"
-            visible: contextMenu._hitAtom === null && contextMenu._hitBond === null && contextMenu._hitText === null
             onTriggered: { sketch.selectAll(); refresh() }
         }
+        MenuSeparator {}
         MenuItem {
             text: "Clear Canvas"
-            visible: contextMenu._hitAtom === null && contextMenu._hitBond === null && contextMenu._hitText === null
             onTriggered: { sketch.clearCanvas(); refresh() }
         }
     }

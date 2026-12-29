@@ -5,8 +5,13 @@ import "js/Selection.js" as Selection
 
 Popup {
     id: root
-    width: 400
-    height: Math.min(600, 76 + filteredCommands.length * 36)
+    width: 440
+    padding: 0
+    topPadding: 0
+    bottomPadding: 0
+    leftPadding: 0
+    rightPadding: 0
+    height: Math.min(600, 96 + Math.max(1, filteredCommands.length) * 38)
     x: parent ? (parent.width - width) / 2 : 0
     y: parent ? Math.max(24, Math.round(parent.height * 0.14)) : 24
     modal: true
@@ -85,9 +90,11 @@ Popup {
             window.setRibbonMode(window.uiSettings.ribbonMode === "simplified" ? "classic" : "simplified")
         } },
 
+        { name: "Tools: Template Window…", action: function() { window.openTemplateBrowser("") } },
         { name: "Tools: Compare Similarity…", action: function() { window.similarityDialog.open() } },
         { name: "Tools: Spectrum Viewer", action: function() { window.msPanelVisible = !window.msPanelVisible } },
-        { name: "Tools: Drawing Settings…", action: function() { window.settingsDialogsGroup.settingsDialog.open() } }
+        { name: "Tools: Drawing Settings…", action: function() { window.settingsDialogsGroup.settingsDialog.open() } },
+        { name: "Help: Keyboard Shortcuts…", action: function() { window.openAppOptions(4) } }
     ]
 
     property var filteredCommands: commandRegistry

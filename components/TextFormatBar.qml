@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Controls
+import QtQuick.Templates as T
 import Sketch.App
 import "../js/TextFormatting.js" as TextFormatting
 
@@ -40,11 +41,16 @@ Rectangle {
     readonly property var targetBBox: {
         if (!canvas || !hasTarget) return null
         if (editing) {
+            const w = inlineEditor.width
+            const h = inlineEditor.height
+            const pt = inlineEditor.anchorCanvas
+            const ex = Math.max(4, Math.min(Math.max(4, canvas.width - w - 4), pt.x - 6))
+            const ey = Math.max(4, Math.min(Math.max(4, canvas.height - h - 4), pt.y - 4))
             return {
-                minX: inlineEditor.x,
-                minY: inlineEditor.y,
-                maxX: inlineEditor.x + inlineEditor.width,
-                maxY: inlineEditor.y + inlineEditor.height
+                minX: ex,
+                minY: ey,
+                maxX: ex + w,
+                maxY: ey + h
             }
         }
         return canvas.textBBoxCanvas(targetPrim)
@@ -360,12 +366,12 @@ Rectangle {
 
         Rectangle { width: 1; height: 18; color: Theme.outline; anchors.verticalCenter: parent.verticalCenter }
 
-        Button {
+        T.AbstractButton {
             id: colorBtn
             focusPolicy: Qt.NoFocus
-            implicitWidth: 28
+            hoverEnabled: true
+            implicitWidth: 26
             implicitHeight: 24
-            padding: 2
             ToolTip.visible: hovered
             ToolTip.text: "Text color"
             onClicked: colorPopup.opened ? colorPopup.close() : colorPopup.open()

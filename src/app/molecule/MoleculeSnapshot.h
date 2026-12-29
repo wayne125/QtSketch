@@ -40,13 +40,19 @@ public:
     ~MoleculeSnapshot() { freeHandle(); }
 
     bool isValid() const { return m_clone >= 0; }
+    // Full estimate, implicitly shared payloads (images, SDF fields, text content) included.
     size_t estimatedBytes() const {
+        return estimatedUnsharedBytes() + (m_ext.estimatedBytes() - m_ext.estimatedUnsharedBytes());
+    }
+    // Estimate without the shared payloads; history accounting adds those once per distinct buffer.
+    size_t estimatedUnsharedBytes() const {
         return sizeof(MoleculeSnapshot)
             + static_cast<size_t>(m_atomIdx.size()) * 128
             + static_cast<size_t>(m_bondIdx.size()) * 96
             + static_cast<size_t>(m_sgroupIdx.size()) * 96
-            + m_ext.estimatedBytes();
+            + m_ext.estimatedUnsharedBytes();
     }
+    void collectSharedPayloads(RetainedPayloads& out) const { m_ext.collectSharedPayloads(out); }
 
 private:
     friend class EditableMolecule;

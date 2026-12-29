@@ -22,6 +22,7 @@
 #include "app/PlacementEngines.h"
 #include "app/BondAngleSuggester.h"
 #include "app/ms/MSFacade.h"
+#include "app/render/ChemImageProvider.h"
 #include "app/molecule/BiopolymerWorkspace.h"
 #include "app/molecule/BiopolymerTabHost.h"
 #include "app/IndigoService.h"
@@ -137,6 +138,7 @@ QString V8Process::buildSdfBatchListJson() const {
         rec["index"] = i;
         rec["label"] = m_sdfBatch.labelAt(i);
         rec["thumb"] = thumbObj;
+        rec["imgKey"] = ChemImageProvider::internStructure(m_sdfBatch.molfileAt(i), false);
         records.append(rec);
     }
     QJsonObject root;
@@ -165,6 +167,10 @@ void V8Process::sendCommand(const QString& cmd, const QVariantList& args) {
             for (const QString& n : names) {
                 QJsonObject o;
                 o["label"] = n;
+                const int h = m_templateLibrary->saltOrSolvent(n);
+                if (h >= 0) {
+                    o["imgKey"] = ChemImageProvider::internStructure(m_templateLibrary->molfileText(h), false);
+                }
                 arr.append(o);
             }
             emit structureReady(QStringLiteral("salts"),
@@ -180,6 +186,10 @@ void V8Process::sendCommand(const QString& cmd, const QVariantList& args) {
                 QJsonObject o;
                 o["label"] = n;
                 o["group"] = m_templateLibrary->functionalGroupGroup(n);
+                const int h = m_templateLibrary->functionalGroup(n);
+                if (h >= 0) {
+                    o["imgKey"] = ChemImageProvider::internStructure(m_templateLibrary->molfileText(h), true);
+                }
                 arr.append(o);
             }
             emit structureReady(QStringLiteral("fg_list"),
@@ -194,6 +204,10 @@ void V8Process::sendCommand(const QString& cmd, const QVariantList& args) {
                 QJsonObject o;
                 o["label"] = n;
                 o["group"] = m_templateLibrary->libraryTemplateGroup(n);
+                const int h = m_templateLibrary->libraryTemplate(n);
+                if (h >= 0) {
+                    o["imgKey"] = ChemImageProvider::internStructure(m_templateLibrary->molfileText(h), false);
+                }
                 arr.append(o);
             }
             emit structureReady(QStringLiteral("library_list"),
@@ -956,6 +970,141 @@ void V8Process::insertLibraryTemplateFused(const QString& fgName, double cx, dou
 void V8Process::requestSaltsAndSolventsList() { sendCommand("getSaltsAndSolventsList"); }
 void V8Process::requestFunctionalGroupsList() { sendCommand("getFunctionalGroupsList"); }
 void V8Process::requestTemplateLibraryList() { sendCommand("getTemplateLibraryList"); }
+
+namespace {
+QString formatTemplateDisplayName(const QString& rawLabel) {
+    // Turn "ALA-L-Alanine" / "ASP-D-Aspartic acid" into "L-Alanine (Ala)" / "D-Aspartic acid (Asp)".
+    static const QRegularExpression kAminoRe(QStringLiteral("^([A-Z]{3})-([DL])-(.+)$"));
+    const QRegularExpressionMatch m = kAminoRe.match(rawLabel);
+    if (m.hasMatch()) {
+        QString code = m.captured(1).toLower();
+        if (!code.isEmpty()) code[0] = code[0].toUpper();
+        const QString stereo = m.captured(2);
+        const QString name = m.captured(3).trimmed();
+        return QStringLiteral("%1-%2 (%3)").arg(stereo, name, code);
+    }
+    // Turn "1_2_3-Oxadiazole" into "1,2,3-Oxadiazole" and "Ferrocene_covalent" into "Ferrocene covalent".
+    static const QRegularExpression kDigitUnderscoreRe(QStringLiteral("(\\d)_(\\d)"));
+    QString cleaned = rawLabel;
+    while (cleaned.contains(kDigitUnderscoreRe)) {
+        cleaned.replace(kDigitUnderscoreRe, QStringLiteral("\\1,\\2"));
+    }
+    cleaned.replace(QLatin1Char('_'), QLatin1Char(' '));
+    return cleaned;
+}
+} // namespace
+
+QString V8Process::internTemplateDepiction(const QString& data, bool isFunctionalGroup) const {
+    return ChemImageProvider::internStructure(data, isFunctionalGroup);
+}
+
+QVariantMap V8Process::getTemplateCatalog() const {
+    static const TemplateLibrary* s_cachedLib = nullptr;
+    static uint64_t s_cachedEpoch = 0;
+    static QVariantMap s_cachedCatalog;
+    if (!m_templateLibrary) return QVariantMap();
+    if (s_cachedLib == m_templateLibrary &&
+        s_cachedEpoch == m_templateLibrary->reloadEpoch() &&
+        !s_cachedCatalog.isEmpty()) {
+        return s_cachedCatalog;
+    }
+
+    QVariantList fgItems;
+    QStringList fgNames = m_templateLibrary->functionalGroupNames();
+    std::sort(fgNames.begin(), fgNames.end(), [](const QString& a, const QString& b) {
+        return a.compare(b, Qt::CaseInsensitive) < 0;
+    });
+    for (const QString& n : fgNames) {
+        const int h = m_templateLibrary->functionalGroup(n);
+        const QString key = h >= 0
+            ? ChemImageProvider::internStructure(m_templateLibrary->molfileText(h), true)
+            : QString();
+        QVariantMap item;
+        item[QStringLiteral("label")] = n;
+        item[QStringLiteral("displayName")] = n;
+        item[QStringLiteral("category")] = QStringLiteral("Functional Groups");
+        item[QStringLiteral("toolId")] = QStringLiteral("FG_") + n;
+        item[QStringLiteral("imgKey")] = key;
+        fgItems.append(item);
+    }
+
+    QVariantList libItems;
+    QStringList libGroups;
+    QSet<QString> seenGroups;
+    const QStringList libNames = m_templateLibrary->libraryTemplateNames();
+    for (const QString& n : libNames) {
+        const QString grp = m_templateLibrary->libraryTemplateGroup(n).trimmed().isEmpty()
+            ? QStringLiteral("Other")
+            : m_templateLibrary->libraryTemplateGroup(n).trimmed();
+        if (!seenGroups.contains(grp)) {
+            seenGroups.insert(grp);
+            libGroups.append(grp);
+        }
+        const int h = m_templateLibrary->libraryTemplate(n);
+        const QString key = h >= 0
+            ? ChemImageProvider::internStructure(m_templateLibrary->molfileText(h), false)
+            : QString();
+        QVariantMap item;
+        item[QStringLiteral("label")] = n;
+        item[QStringLiteral("displayName")] = formatTemplateDisplayName(n);
+        item[QStringLiteral("category")] = grp;
+        item[QStringLiteral("toolId")] = QStringLiteral("LIB_") + n;
+        item[QStringLiteral("imgKey")] = key;
+        libItems.append(item);
+    }
+
+    // Sort library categories into a natural chemistry-first order (Amino Acids & Rings near top).
+    static const QStringList kPreferredOrder = {
+        QStringLiteral("L-Amino Acids"),
+        QStringLiteral("D-Amino Acids"),
+        QStringLiteral("Aromatics"),
+        QStringLiteral("Heterocyclic Rings"),
+        QStringLiteral("Rings"),
+        QStringLiteral("Bicycles"),
+        QStringLiteral("Bridged Polycyclics"),
+        QStringLiteral("Nucleobases"),
+        QStringLiteral("Sugars"),
+        QStringLiteral("alpha-D-Sugars"),
+        QStringLiteral("beta-D-Sugars"),
+        QStringLiteral("D-Sugars"),
+        QStringLiteral("Crown Ethers"),
+        QStringLiteral("3D Templates")
+    };
+    std::sort(libGroups.begin(), libGroups.end(), [](const QString& a, const QString& b) {
+        const int ia = kPreferredOrder.indexOf(a);
+        const int ib = kPreferredOrder.indexOf(b);
+        if (ia >= 0 && ib >= 0) return ia < ib;
+        if (ia >= 0) return true;
+        if (ib >= 0) return false;
+        return a.compare(b, Qt::CaseInsensitive) < 0;
+    });
+
+    QVariantList ssItems;
+    const QStringList ssNames = m_templateLibrary->saltOrSolventNames();
+    for (const QString& n : ssNames) {
+        const int h = m_templateLibrary->saltOrSolvent(n);
+        const QString key = h >= 0
+            ? ChemImageProvider::internStructure(m_templateLibrary->molfileText(h), false)
+            : QString();
+        QVariantMap item;
+        item[QStringLiteral("label")] = n;
+        item[QStringLiteral("displayName")] = n;
+        item[QStringLiteral("category")] = QStringLiteral("Salts & Solvents");
+        item[QStringLiteral("toolId")] = QStringLiteral("SS_") + n;
+        item[QStringLiteral("imgKey")] = key;
+        ssItems.append(item);
+    }
+
+    QVariantMap out;
+    out[QStringLiteral("functionalGroups")] = fgItems;
+    out[QStringLiteral("libraryItems")] = libItems;
+    out[QStringLiteral("libraryGroups")] = libGroups;
+    out[QStringLiteral("saltsAndSolvents")] = ssItems;
+    s_cachedLib = m_templateLibrary;
+    s_cachedEpoch = m_templateLibrary->reloadEpoch();
+    s_cachedCatalog = out;
+    return out;
+}
 // Render + normalize a single thumbnail's atoms/bonds. Runs entirely on whatever thread calls
 // it, using whatever Indigo session is already active there -- caller's responsibility.
 static QString renderThumbnailJson(const QString& molfile) {

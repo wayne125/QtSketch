@@ -91,6 +91,7 @@ public:
     QHash<QString, QString> propsAt(int index) const;
     SdfFields fieldsAt(int index) const;   // the same data fields, in file order
     Thumbnail thumbnailAt(int index) const;
+    static Thumbnail thumbnailFromMolfile(const QString& molfileText);
 
 private:
     unsigned long long m_session = 0;

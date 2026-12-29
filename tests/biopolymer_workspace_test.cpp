@@ -251,6 +251,22 @@ private slots:
         }
     }
 
+    // The create command retains a before and an after BiopolymerState; the undo budget must count them.
+    void testCreateChainChargesRetainedBiopolymerStates() {
+        DocumentState doc;
+        BiopolymerWorkspace ws(doc);
+        const size_t beforeBioBytes = doc.biopolymerState().estimatedBytes();
+        const size_t beforeMolBytes = doc.molecule().untrackedSnapshot().estimatedUnsharedBytes();
+        const QVariantMap created = ws.createChainWithSequence(QStringLiteral("A"), QStringLiteral("Peptide"),
+                                                               QStringLiteral("ACDEFGHIKLMNPQRSTVWY"));
+        QVERIFY2(created.value("ok").toBool(), qPrintable(created.value("error").toString()));
+        QCOMPARE(doc.historyCount(), 1);
+        const size_t afterBioBytes = doc.biopolymerState().estimatedBytes();
+        const size_t afterMolBytes = doc.molecule().untrackedSnapshot().estimatedUnsharedBytes();
+        QVERIFY2(doc.currentHistoryBytes() >= beforeBioBytes + afterBioBytes + beforeMolBytes + afterMolBytes,
+                 "createChainWithSequence must charge both retained BiopolymerState copies");
+    }
+
     void testTransactionalQmlEditActions() {
         DocumentState doc;
         BiopolymerWorkspace ws(doc);

@@ -13,9 +13,18 @@ TaskDialog {
     property int currentCategory: 0
 
     title: "Application Options"
-    width: 720
-    height: 560
+    width: 840
+    height: 600
     standardButtons: Dialog.NoButton
+
+    function resetCategoryScroll() {
+        if (optScroll && optScroll.contentItem) {
+            optScroll.contentItem.contentY = 0
+            optScroll.contentItem.contentX = 0
+        }
+    }
+
+    onCurrentCategoryChanged: resetCategoryScroll()
 
     function syncControlsFromService() {
         themeModeCombo.currentIndex = _indexOf(themeModeCombo.values, AppPreferencesService.themeMode)
@@ -62,7 +71,10 @@ TaskDialog {
         allowPubChemCheck.checked = !AppPreferencesService.strictOfflineMode && AppPreferencesService.allowPubChemNameLookup
     }
 
-    onOpened: root.syncControlsFromService()
+    onOpened: {
+        root.syncControlsFromService()
+        root.resetCategoryScroll()
+    }
     onClosed: shortcutOptionsPane.cancelRecording()
 
     Connections {
@@ -110,6 +122,34 @@ TaskDialog {
             if (arr[i] === value) return i
         }
         return 0
+    }
+
+    // Writes the staged undo limits. When they would drop undo steps from open documents, asks first.
+    function applyUndoLimits(confirmed) {
+        const steps = undoStepsSpin.value
+        const mib = undoMemorySpin.value
+        if (!confirmed) {
+            const lost = DocumentManager.undoEntriesLostWithLimits(steps, mib)
+            if (lost > 0) {
+                undoTrimConfirmDialog.lostEntries = lost
+                undoTrimConfirmDialog.open()
+                return
+            }
+        }
+        AppPreferencesService.undoMaxSteps = steps
+        AppPreferencesService.undoMaxMemoryMiB = mib
+    }
+
+    MessageDialog {
+        id: undoTrimConfirmDialog
+        property int lostEntries: 0
+        title: "Lower Undo Limits"
+        text: "The new undo limits drop " + lostEntries + " undo/redo step"
+              + (lostEntries === 1 ? "" : "s") + " from open documents. This cannot be undone. Apply them?"
+        buttons: MessageDialog.Yes | MessageDialog.Cancel
+        onButtonClicked: (button) => {
+            if (button === MessageDialog.Yes) root.applyUndoLimits(true)
+        }
     }
 
     function _showError(msg) {
@@ -296,8 +336,12 @@ TaskDialog {
                 contentWidth: availableWidth
 
                 StackLayout {
+                    id: optStack
                     width: optScroll.availableWidth
                     currentIndex: root.currentCategory
+                    implicitHeight: (currentIndex >= 0 && currentIndex < children.length && children[currentIndex])
+                        ? children[currentIndex].implicitHeight
+                        : 0
 
                     // ── Category 0: General & Appearance ─────────────────────
                     ColumnLayout {
@@ -508,6 +552,8 @@ TaskDialog {
                             rowSpacing: 8
                             columnSpacing: 14
 
+                            // Staged: lowering a limit trims every open document's undo history for
+                            // good, so the values apply only on Apply (with a confirmation when they trim).
                             Label { text: "Max Undo Steps (25\u2013500):" }
                             SpinBox {
                                 id: undoStepsSpin
@@ -515,7 +561,6 @@ TaskDialog {
                                 to: 500
                                 stepSize: 25
                                 value: AppPreferencesService.undoMaxSteps
-                                onValueModified: AppPreferencesService.undoMaxSteps = value
                             }
 
                             Label { text: "Memory Budget (MiB, 16\u2013256):" }
@@ -525,7 +570,26 @@ TaskDialog {
                                 to: 256
                                 stepSize: 16
                                 value: AppPreferencesService.undoMaxMemoryMiB
-                                onValueModified: AppPreferencesService.undoMaxMemoryMiB = value
+                            }
+
+                            Item { Layout.preferredWidth: 1 }
+                            RowLayout {
+                                spacing: 8
+                                Button {
+                                    id: applyUndoLimitsButton
+                                    text: "Apply Undo Limits"
+                                    enabled: undoStepsSpin.value !== AppPreferencesService.undoMaxSteps
+                                             || undoMemorySpin.value !== AppPreferencesService.undoMaxMemoryMiB
+                                    onClicked: root.applyUndoLimits(false)
+                                }
+                                Button {
+                                    text: "Revert"
+                                    enabled: applyUndoLimitsButton.enabled
+                                    onClicked: {
+                                        undoStepsSpin.value = AppPreferencesService.undoMaxSteps
+                                        undoMemorySpin.value = AppPreferencesService.undoMaxMemoryMiB
+                                    }
+                                }
                             }
                         }
 

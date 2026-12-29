@@ -949,6 +949,8 @@ QVariantMap BiopolymerWorkspace::createChainWithSequence(const QString& name,
     EditCommand cmd;
     cmd.affectsChemistry = true;
     cmd.biopolymerAuthoritative = true;
+    // Molecule snapshot bytes are added from the pending count in executeCommand.
+    cmd.estimatedBytes = 256 + beforeBio->estimatedBytes() + afterBio->estimatedBytes();
     DocumentState* docPtr = &m_document;
     cmd.execute = [docPtr, afterMol, afterBio]() {
         docPtr->molecule().restore(*afterMol);

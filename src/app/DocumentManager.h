@@ -42,6 +42,9 @@ public:
     Q_INVOKABLE QString reloadTemplateLibrary();
     Q_INVOKABLE QVariantMap saveDocumentProject(int docId, const QUrl& fileUrl, const QString& expectedFingerprint = QString());
     Q_INVOKABLE void applyUndoLimits(int maxSteps, int maxMemoryMiB);
+    // Total undo/redo entries applyUndoLimits(maxSteps, maxMemoryMiB) would drop across all open
+    // documents. Read-only: lets the options dialog confirm before trimming history.
+    Q_INVOKABLE int undoEntriesLostWithLimits(int maxSteps, int maxMemoryMiB) const;
 
     // BiopolymerTabHost interface (tab-level OpenAsNew + non-destructive recovery)
     int activeTabId() const override;

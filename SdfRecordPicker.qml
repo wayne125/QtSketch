@@ -5,9 +5,9 @@ import QtCore
 
 AnchoredPicker {
     id: root
-    width: 280
-    height: 400
-    title: "Browse records..."
+    width: 536
+    height: 560
+    title: "Browse SDF Records"
 
     property alias model: recordList.model
     property int recordCount: 0
@@ -23,64 +23,62 @@ AnchoredPicker {
 
     ColumnLayout {
         anchors.fill: parent
-        spacing: 4
+        spacing: 6
 
         Label {
             Layout.fillWidth: true
-            text: root.recordCount > 500 ? "showing first 500 of " + root.recordCount + " records" : root.recordCount + " records"
+            text: root.recordCount > 500
+                  ? "Showing first 500 of " + root.recordCount + " records"
+                  : root.recordCount + " records"
             font.pixelSize: Theme.fontSizeLabel
             color: Theme.textSecondary
             horizontalAlignment: Text.AlignHCenter
             visible: root.recordCount > 1
         }
 
-        Button {
+        GridLayout {
             Layout.fillWidth: true
-            text: "Find Common Scaffold"
+            columns: 2
+            columnSpacing: 6
+            rowSpacing: 4
             visible: root.recordCount > 1
-            onClicked: root.findScaffoldRequested()
-        }
 
-        Button {
-            Layout.fillWidth: true
-            text: "Decompose to R-Groups"
-            visible: root.recordCount > 1
-            onClicked: root.decomposeRequested()
-        }
-
-        Button {
-            Layout.fillWidth: true
-            text: "Decompose to R-Groups (Per-Molecule)"
-            visible: root.recordCount > 1
-            onClicked: root.decomposePerMoleculeRequested()
-        }
-
-        Button {
-            Layout.fillWidth: true
-            text: "Rank by Similarity to Active Structure"
-            visible: root.recordCount > 1
-            onClicked: root.rankBySimilarityRequested()
-        }
-
-        Button {
-            Layout.fillWidth: true
-            text: "Align Batch to Common Scaffold"
-            visible: root.recordCount > 1
-            onClicked: root.alignToScaffoldRequested()
-        }
-
-        Button {
-            Layout.fillWidth: true
-            text: "Export Batch as Image Grid…"
-            visible: root.recordCount > 1
-            onClicked: root.exportGridRequested()
-        }
-
-        Button {
-            Layout.fillWidth: true
-            text: "Export Batch to File…"
-            visible: root.recordCount > 1
-            onClicked: root.exportBatchFileRequested()
+            Button {
+                Layout.fillWidth: true
+                text: "Find Common Scaffold"
+                onClicked: root.findScaffoldRequested()
+            }
+            Button {
+                Layout.fillWidth: true
+                text: "Align to Common Scaffold"
+                onClicked: root.alignToScaffoldRequested()
+            }
+            Button {
+                Layout.fillWidth: true
+                text: "Decompose to R-Groups"
+                onClicked: root.decomposeRequested()
+            }
+            Button {
+                Layout.fillWidth: true
+                text: "Per-Molecule R-Groups"
+                onClicked: root.decomposePerMoleculeRequested()
+            }
+            Button {
+                Layout.fillWidth: true
+                text: "Rank by Similarity"
+                onClicked: root.rankBySimilarityRequested()
+            }
+            Button {
+                Layout.fillWidth: true
+                text: "Export Image Grid…"
+                onClicked: root.exportGridRequested()
+            }
+            Button {
+                Layout.fillWidth: true
+                Layout.columnSpan: 2
+                text: "Export Batch to File…"
+                onClicked: root.exportBatchFileRequested()
+            }
         }
 
         GridView {
@@ -88,18 +86,29 @@ AnchoredPicker {
             Layout.fillWidth: true
             Layout.fillHeight: true
             clip: true
-            cellWidth: 110
-            cellHeight: 48
+            readonly property int columns: Math.max(2, Math.floor((width - 6) / 162))
+            cellWidth: Math.floor((width - 6) / columns)
+            cellHeight: 124
+            cacheBuffer: 480
             model: []
             ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
-            delegate: ThumbnailGridItem {
+            delegate: Item {
+                id: recWrap
                 required property var modelData
                 required property int index
-                label: modelData.label
-                thumbData: modelData.thumb
-                onClicked: {
-                    root.recordChosen(modelData.index)
-                    root.close()
+                width: recordList.cellWidth
+                height: recordList.cellHeight
+
+                ThumbnailGridItem {
+                    anchors.fill: parent
+                    anchors.margins: 3
+                    label: recWrap.modelData.label || ("#" + (recWrap.modelData.index + 1))
+                    imgKey: recWrap.modelData.imgKey || ""
+                    thumbData: recWrap.modelData.thumb || null
+                    onClicked: {
+                        root.recordChosen(recWrap.modelData.index)
+                        root.close()
+                    }
                 }
             }
         }

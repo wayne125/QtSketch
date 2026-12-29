@@ -53,6 +53,25 @@ QString ShortcutRegistry::normalizeSequenceString(const QString& raw) {
     return ks.toString(QKeySequence::PortableText);
 }
 
+// Empty means "unbound" and is valid. A non-empty string must parse to real keys: Qt turns
+// a misspelt key ("Ctr+S") into Qt::Key_unknown, which normalizes to an empty binding.
+bool ShortcutRegistry::isValidSequenceString(const QString& raw) {
+    const QString trimmed = raw.trimmed();
+    if (trimmed.isEmpty()) return true;
+    if (trimmed == QLatin1String("+") || trimmed == QLatin1String("-")) return true;
+    if (trimmed.compare(QLatin1String("Shift++"), Qt::CaseInsensitive) == 0 ||
+        trimmed.compare(QLatin1String("Shift+="), Qt::CaseInsensitive) == 0) {
+        return true;
+    }
+    const QKeySequence ks = QKeySequence::fromString(trimmed, QKeySequence::PortableText);
+    if (ks.isEmpty()) return false;
+    for (int i = 0; i < ks.count(); ++i) {
+        const Qt::Key key = ks[i].key();
+        if (key == Qt::Key_unknown || key == 0) return false;
+    }
+    return !ks.toString(QKeySequence::PortableText).isEmpty();
+}
+
 bool ShortcutRegistry::isWindowLevelAction(const ShortcutActionDef& def) {
     return QLatin1String(def.scope) == QLatin1String("app") &&
            (QLatin1String(def.actionKind) == QLatin1String("window_app") ||
@@ -203,6 +222,10 @@ QVariantMap ShortcutRegistry::checkConflict(const QString& actionId, const QStri
 bool ShortcutRegistry::assignBinding(const QString& actionId, const QString& sequence, bool reassignOnConflict) {
     const ShortcutActionDef* def = findAction(actionId);
     if (!def) return false;
+    if (!isValidSequenceString(sequence)) {
+        setLastError(QStringLiteral("'%1' is not a valid key sequence.").arg(sequence.trimmed()));
+        return false;
+    }
     const QString norm = normalizeSequenceString(sequence);
     if (isReservedCanvasSequence(norm)) {
         setLastError(QStringLiteral("'%1' is reserved for built-in canvas handling.").arg(norm));
@@ -359,6 +382,7 @@ void ShortcutRegistry::applyJsonObject(const QJsonObject& obj) {
         QHash<QString, QString> overrides;
         for (auto it = mapObj.constBegin(); it != mapObj.constEnd(); ++it) {
             if (!findAction(it.key())) continue;
+            if (!isValidSequenceString(it.value().toString())) continue;
             const QString norm = normalizeSequenceString(it.value().toString());
             if (isReservedCanvasSequence(norm)) continue;
             overrides.insert(it.key(), norm);

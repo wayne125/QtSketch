@@ -49,6 +49,10 @@ static SdfBatch::Thumbnail buildThumbnail(const QString& molfileText) {
     return thumb;
 }
 
+SdfBatch::Thumbnail SdfBatch::thumbnailFromMolfile(const QString& molfileText) {
+    return buildThumbnail(molfileText);
+}
+
 SdfBatch::BatchRecord SdfBatch::ingestFromHandle(int handle, int indexForLabel, int propsHandle, bool computeThumbnail) const {
     BatchRecord rec;
     const char* mf = indigoMolfile(handle);

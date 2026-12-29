@@ -49,7 +49,7 @@ T.AbstractButton {
         if (effectiveMode === "small") return root.hasDropdown ? 32 : 22
         if (effectiveMode === "middle") return inlineRow.implicitWidth + 10 + (showSplit ? 14 : 0)
         if (effectiveMode === "compact") return inlineRow.implicitWidth + 10 + (showSplit ? 14 : 0)
-        return Math.max(44, expandedCol.implicitWidth + 8)
+        return Math.max(48, Math.ceil(expandedCol.implicitWidth) + 14)
     }
     implicitHeight: {
         if (effectiveMode === "compact") return 26

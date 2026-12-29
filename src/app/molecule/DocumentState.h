@@ -63,6 +63,8 @@ public:
     void markDirty();
     void clearHistory();
     void setUndoLimits(int maxSteps, size_t maxBytes);
+    // How many undo/redo entries setUndoLimits(maxSteps, maxBytes) would drop; changes nothing.
+    int historyEntriesLostWithLimits(int maxSteps, size_t maxBytes) const;
     int maxUndoSteps() const { return m_maxHistorySteps; }
     size_t maxUndoBytes() const { return m_maxHistoryBytes; }
     size_t currentHistoryBytes() const { return m_historyBytes; }

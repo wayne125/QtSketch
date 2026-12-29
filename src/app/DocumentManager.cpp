@@ -320,6 +320,15 @@ void DocumentManager::applyUndoLimits(int maxSteps, int maxMemoryMiB) {
     }
 }
 
+int DocumentManager::undoEntriesLostWithLimits(int maxSteps, int maxMemoryMiB) const {
+    const size_t maxBytes = static_cast<size_t>(std::max(16, maxMemoryMiB)) * 1024ULL * 1024ULL;
+    int lost = 0;
+    for (V8Process* proc : m_documents) {
+        if (proc && proc->docState()) lost += proc->docState()->historyEntriesLostWithLimits(maxSteps, maxBytes);
+    }
+    return lost;
+}
+
 void DocumentManager::activateTab(int tabId) {
     if (!m_documents.contains(tabId)) return;
     setActiveDocId(tabId);

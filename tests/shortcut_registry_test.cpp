@@ -174,6 +174,35 @@ static void testConflictsPersistenceAndIO() {
         }
         CHECK(!reg.importKeymapJson(conflictJsonPath), "importKeymapJson rejects conflicting effective bindings");
 
+        // A misspelt key ("Ctr+S") parses to Qt::Key_unknown; import must refuse it instead of unbinding Save.
+        const QString badSeqJsonPath = dir.filePath(QStringLiteral("badseq.json"));
+        {
+            const QByteArray payload = "{\"schemaVersion\":1,\"activeProfile\":\"default\",\"profiles\":{\"default\":{\"app.save\":\"Ctr+S\"}}}";
+            QFile bsf(badSeqJsonPath);
+            CHECK(bsf.open(QIODevice::WriteOnly), "open badseq.json fixture");
+            CHECK(bsf.write(payload) == payload.size(), "write badseq.json fixture");
+            bsf.close();
+        }
+        CHECK(!reg.importKeymapJson(badSeqJsonPath) && !reg.lastError().isEmpty(),
+              "importKeymapJson rejects invalid key sequence 'Ctr+S'");
+        CHECK(reg.sequenceFor(QStringLiteral("app.save")) == QLatin1String("Ctrl+S"),
+              "rejected invalid-sequence import keeps Save bound to Ctrl+S");
+        CHECK(!reg.assignBinding(QStringLiteral("app.save"), QStringLiteral("Ctr+S"), true) &&
+                  reg.sequenceFor(QStringLiteral("app.save")) == QLatin1String("Ctrl+S"),
+              "assignBinding rejects invalid key sequence 'Ctr+S'");
+
+        // A window chord whose first stroke is Ctrl+U makes Ctrl+U unavailable for text underline.
+        CHECK(reg.isTextFormatKeyAvailable(Qt::Key_U, Qt::ControlModifier),
+              "Ctrl+U available for text underline when unbound");
+        CHECK(reg.assignBinding(QStringLiteral("app.clean_2d"), QStringLiteral("Ctrl+U, Ctrl+J"), true),
+              "bind app.clean_2d to chord Ctrl+U, Ctrl+J");
+        CHECK(!reg.isTextFormatKeyAvailable(Qt::Key_U, Qt::ControlModifier),
+              "Ctrl+U not available for underline when it starts a window chord");
+        CHECK(reg.assignBinding(QStringLiteral("app.biopolymer"), QStringLiteral("Ctrl+B, Ctrl+P"), true),
+              "bind app.biopolymer to chord Ctrl+B, Ctrl+P");
+        CHECK(!reg.isTextFormatKeyAvailable(Qt::Key_B, Qt::ControlModifier),
+              "Ctrl+B exemption covers only the exact single-stroke biopolymer binding, not a chord");
+
         CHECK(reg.resetProfile(), "resetProfile clears overrides");
         CHECK(reg.sequenceFor(QStringLiteral("tool.select")) == QLatin1String("S") &&
                   reg.sequenceFor(QStringLiteral("tool.lasso")).isEmpty(),

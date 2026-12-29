@@ -1137,6 +1137,166 @@ ChainExpansionResult IndigoMonomerAdapter::expandChain(EditableMolecule& molecul
     return result;
 }
 
+namespace {
+
+struct BondSeg2D {
+    AtomId u = -1;
+    AtomId v = -1;
+    QPointF p1;
+    QPointF p2;
+};
+
+double pointToSegmentDist2D(const QPointF& p, const QPointF& a, const QPointF& b) {
+    const double dx = b.x() - a.x();
+    const double dy = b.y() - a.y();
+    const double len2 = dx * dx + dy * dy;
+    if (len2 <= 1e-12) return std::hypot(p.x() - a.x(), p.y() - a.y());
+    const double t = std::clamp(((p.x() - a.x()) * dx + (p.y() - a.y()) * dy) / len2, 0.0, 1.0);
+    return std::hypot(p.x() - (a.x() + t * dx), p.y() - (a.y() + t * dy));
+}
+
+bool segmentsCross2D(const QPointF& a, const QPointF& b, const QPointF& c, const QPointF& d) {
+    auto cross = [](const QPointF& o, const QPointF& u, const QPointF& v) {
+        return (u.x() - o.x()) * (v.y() - o.y()) - (u.y() - o.y()) * (v.x() - o.x());
+    };
+    const double d1 = cross(a, b, c);
+    const double d2 = cross(a, b, d);
+    const double d3 = cross(c, d, a);
+    const double d4 = cross(c, d, b);
+    if (((d1 > 1e-7 && d2 < -1e-7) || (d1 < -1e-7 && d2 > 1e-7)) &&
+        ((d3 > 1e-7 && d4 < -1e-7) || (d3 < -1e-7 && d4 > 1e-7))) {
+        return true;
+    }
+    return pointToSegmentDist2D(c, a, b) < 1e-4 || pointToSegmentDist2D(d, a, b) < 1e-4 ||
+           pointToSegmentDist2D(a, c, d) < 1e-4 || pointToSegmentDist2D(b, c, d) < 1e-4;
+}
+
+struct InternalSpliceSpec {
+    AtomId prevAttach = -1;
+    AtomId r1Attach = -1;
+    AtomId r2Attach = -1;
+    AtomId nextAttach = -1;
+    double safeBondLen = 1.5;
+};
+
+// Pure 2D rotation + translation of `newOwned` (preserving pre-existing atom coordinates and
+// stereocenters) so r1->r2 aligns with prevAttach->nextAttach and picks the collision-free side.
+void orientAndPlaceInsertedResidue(EditableMolecule& molecule,
+                                   const QSet<AtomId>& preAtoms,
+                                   const QSet<AtomId>& newOwned,
+                                   const InternalSpliceSpec& spec) {
+    auto ptOf = [&](AtomId id) {
+        double x = 0.0, y = 0.0;
+        molecule.atomPos(id, x, y);
+        return QPointF(x, y);
+    };
+    const QPointF pPrev = ptOf(spec.prevAttach);
+    const QPointF pNext = ptOf(spec.nextAttach);
+    const QPointF q1 = ptOf(spec.r1Attach);
+    const QPointF q2 = ptOf(spec.r2Attach);
+    const QPointF qMid(0.5 * (q1.x() + q2.x()), 0.5 * (q1.y() + q2.y()));
+
+    const double targetAng = std::atan2(pNext.y() - pPrev.y(), pNext.x() - pPrev.x());
+    const double curAng = std::atan2(q2.y() - q1.y(), q2.x() - q1.x());
+    const double theta = (std::hypot(q2.x() - q1.x(), q2.y() - q1.y()) > 1e-6) ? (targetAng - curAng) : 0.0;
+    const double cs = std::cos(theta);
+    const double sn = std::sin(theta);
+
+    QHash<AtomId, QPointF> basePos;
+    for (AtomId aid : newOwned) {
+        const QPointF p = ptOf(aid);
+        const double rx = p.x() - qMid.x();
+        const double ry = p.y() - qMid.y();
+        basePos.insert(aid, QPointF(rx * cs - ry * sn, rx * sn + ry * cs));
+    }
+
+    QList<QPointF> existingAtomPts;
+    for (AtomId aid : preAtoms) {
+        double x = 0.0, y = 0.0;
+        if (molecule.atomPos(aid, x, y)) existingAtomPts.append(QPointF(x, y));
+    }
+    QList<BondSeg2D> existingBonds;
+    QList<QPair<AtomId, AtomId>> newInternalBonds;
+    for (BondId bid : molecule.bondIds()) {
+        AtomId u = -1, v = -1;
+        if (!molecule.bondEndpoints(bid, u, v)) continue;
+        if (preAtoms.contains(u) && preAtoms.contains(v)) {
+            existingBonds.append({u, v, ptOf(u), ptOf(v)});
+        } else if (newOwned.contains(u) && newOwned.contains(v)) {
+            newInternalBonds.append({u, v});
+        }
+    }
+
+    const QPointF mid(0.5 * (pPrev.x() + pNext.x()), 0.5 * (pPrev.y() + pNext.y()));
+    const double jdx = pNext.x() - pPrev.x();
+    const double jdy = pNext.y() - pPrev.y();
+    const double jlen = std::hypot(jdx, jdy);
+    const QPointF jdir = (jlen > 1e-6) ? QPointF(jdx / jlen, jdy / jlen) : QPointF(1.0, 0.0);
+    const QPointF perp(-jdir.y(), jdir.x());
+
+    const double factors[] = {1.9, 2.5, 3.2, 4.0, 4.9};
+    const double alongs[] = {0.0, 0.85, -0.85, 1.65, -1.65};
+    const double sides[] = {1.0, -1.0};
+    QPointF bestTarget = mid + perp * (2.5 * spec.safeBondLen);
+    int bestCrossings = 1000000;
+    double bestClearance = -1.0;
+
+    for (double f : factors) {
+        bool cleanFoundAtThisFactor = false;
+        for (double aOff : alongs) {
+            for (double s : sides) {
+                const QPointF candTarget = mid + jdir * (aOff * spec.safeBondLen) +
+                                           perp * (s * f * spec.safeBondLen);
+                int crossings = 0;
+                QList<BondSeg2D> candBonds;
+                candBonds.reserve(newInternalBonds.size() + 2);
+                for (const auto& nb : newInternalBonds) {
+                    candBonds.append({nb.first, nb.second, candTarget + basePos.value(nb.first), candTarget + basePos.value(nb.second)});
+                }
+                candBonds.append({spec.prevAttach, spec.r1Attach, pPrev, candTarget + basePos.value(spec.r1Attach)});
+                candBonds.append({spec.r2Attach, spec.nextAttach, candTarget + basePos.value(spec.r2Attach), pNext});
+
+                for (const BondSeg2D& cb : candBonds) {
+                    for (const BondSeg2D& eb : existingBonds) {
+                        if (cb.u == eb.u || cb.u == eb.v || cb.v == eb.u || cb.v == eb.v) continue;
+                        if (segmentsCross2D(cb.p1, cb.p2, eb.p1, eb.p2)) ++crossings;
+                    }
+                }
+
+                double minClr = 1e9;
+                for (auto it = basePos.constBegin(); it != basePos.constEnd(); ++it) {
+                    const QPointF np = candTarget + it.value();
+                    for (const QPointF& ep : existingAtomPts) {
+                        minClr = std::min(minClr, std::hypot(np.x() - ep.x(), np.y() - ep.y()));
+                    }
+                    for (const BondSeg2D& eb : existingBonds) {
+                        minClr = std::min(minClr, pointToSegmentDist2D(np, eb.p1, eb.p2));
+                    }
+                }
+
+                const bool isBetter = (crossings < bestCrossings) ||
+                                      (crossings == bestCrossings && minClr > bestClearance);
+                if (isBetter) {
+                    bestCrossings = crossings;
+                    bestClearance = minClr;
+                    bestTarget = candTarget;
+                }
+                if (crossings == 0 && minClr >= 0.90 * spec.safeBondLen) {
+                    cleanFoundAtThisFactor = true;
+                }
+            }
+        }
+        if (cleanFoundAtThisFactor) break;
+    }
+
+    for (auto it = basePos.constBegin(); it != basePos.constEnd(); ++it) {
+        const QPointF fp = bestTarget + it.value();
+        molecule.setAtomPos(it.key(), fp.x(), fp.y());
+    }
+}
+
+} // namespace
+
 ChainExpansionResult IndigoMonomerAdapter::insertResidueInChain(EditableMolecule& molecule,
                                                                 BiopolymerState& state,
                                                                 int chainId,
@@ -1305,16 +1465,7 @@ ChainExpansionResult IndigoMonomerAdapter::insertResidueInChain(EditableMolecule
             if (oldBond < 0 || prevLm.carbonylC < 0 || nextLm.amineN < 0) {
                 return rollback(QStringLiteral("Cannot locate peptide junction for internal insert"));
             }
-            const QPointF pPrev = getAtomPoint(prevLm.carbonylC);
-            const QPointF pNext = getAtomPoint(nextLm.amineN);
-            const QPointF mid(0.5 * (pPrev.x() + pNext.x()), 0.5 * (pPrev.y() + pNext.y()));
-            double dx = pNext.x() - pPrev.x();
-            double dy = pNext.y() - pPrev.y();
-            const double len = std::hypot(dx, dy);
-            const QPointF perp = (len > 1e-6) ? QPointF(-dy / len, dx / len) : QPointF(0.0, 1.0);
-            const QPointF place(mid.x() + perp.x() * 2.5 * safeBondLen, mid.y() + perp.y() * 2.5 * safeBondLen);
-
-            const ExpansionResult exp = expandMonomer(molecule, symbol, type, place.x(), place.y(), false, safeBondLen);
+            const ExpansionResult exp = expandMonomer(molecule, symbol, type, 0.0, 0.0, false, safeBondLen);
             if (!exp.success) return rollback(exp.errorMessage);
 
             molecule.removeBond(oldBond);
@@ -1325,6 +1476,8 @@ ChainExpansionResult IndigoMonomerAdapter::insertResidueInChain(EditableMolecule
                 molecule.removeAtom(lid);
                 newOwned.remove(lid);
             }
+            orientAndPlaceInsertedResidue(molecule, preInsertAtomIds, newOwned,
+                                          {prevLm.carbonylC, exp.r1AtomId, exp.r2AtomId, nextLm.amineN, safeBondLen});
             const BondId bLeft = molecule.addBond(prevLm.carbonylC, exp.r1AtomId, 1);
             const BondId bRight = molecule.addBond(exp.r2AtomId, nextLm.amineN, 1);
             if (bLeft < 0 || bRight < 0) {
@@ -1487,16 +1640,7 @@ ChainExpansionResult IndigoMonomerAdapter::insertResidueInChain(EditableMolecule
             if (oldBond < 0 || prevLm.o3Prime < 0 || nextLm.pAtom < 0) {
                 return rollback(QStringLiteral("Cannot locate phosphodiester junction for internal insert"));
             }
-            const QPointF pPrev = getAtomPoint(prevLm.o3Prime);
-            const QPointF pNext = getAtomPoint(nextLm.pAtom);
-            const QPointF mid(0.5 * (pPrev.x() + pNext.x()), 0.5 * (pPrev.y() + pNext.y()));
-            double dx = pNext.x() - pPrev.x();
-            double dy = pNext.y() - pPrev.y();
-            const double len = std::hypot(dx, dy);
-            const QPointF perp = (len > 1e-6) ? QPointF(-dy / len, dx / len) : QPointF(0.0, 1.0);
-            const QPointF place(mid.x() + perp.x() * 3.0 * safeBondLen, mid.y() + perp.y() * 3.0 * safeBondLen);
-
-            const ExpansionResult exp = expandMonomer(molecule, symbol, type, place.x(), place.y(), true, safeBondLen);
+            const ExpansionResult exp = expandMonomer(molecule, symbol, type, 0.0, 0.0, true, safeBondLen);
             if (!exp.success) return rollback(exp.errorMessage);
 
             molecule.removeBond(oldBond);
@@ -1508,6 +1652,8 @@ ChainExpansionResult IndigoMonomerAdapter::insertResidueInChain(EditableMolecule
                 molecule.removeAtom(leavingO);
                 newOwned.remove(leavingO);
             }
+            orientAndPlaceInsertedResidue(molecule, preInsertAtomIds, newOwned,
+                                          {prevLm.o3Prime, exp.r1AtomId, exp.r2AtomId, nextLm.pAtom, safeBondLen});
             const BondId bLeft = molecule.addBond(prevLm.o3Prime, exp.r1AtomId, 1);
             const BondId bRight = molecule.addBond(exp.r2AtomId, nextLm.pAtom, 1);
             if (bLeft < 0 || bRight < 0) {

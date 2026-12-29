@@ -1272,6 +1272,40 @@ int main(int argc, char** argv) {
             CHECK(brScene.modelBounds().left() <= -brPad - brHalfStroke + 1e-6 &&
                   brScene.modelBounds().right() >= 2.0 + brPad + brHalfStroke - 1e-6,
                   "bracket modelBounds include bracket padding and half stroke width");
+
+            // Curved-mechanism arrow without explicit curvature synthesizes default upward arc.
+            RenderPrimitives curvedDefPrims;
+            RxnArrowPrim ca;
+            ca.id = 1; ca.p1x = 0.0; ca.p1y = 0.0; ca.p2x = 4.0; ca.p2y = 0.0;
+            ca.mode = QStringLiteral("curved-mechanism");
+            ca.hasCurvature = false;
+            curvedDefPrims.rxnArrows.append(ca);
+            RenderScene curvedDefScene;
+            CHECK(curvedDefScene.build(curvedDefPrims, style, page) &&
+                  curvedDefScene.modelBounds().top() < -0.5,
+                  "curved-mechanism arrow without explicit curvature expands bounds upward for default arc");
+            const QImage curvedDefImg = painter300.exportToImage(curvedDefScene);
+            CHECK(!curvedDefImg.isNull() && inkInRect(curvedDefScene, curvedDefImg, 1.8, -0.9, 2.2, -0.4),
+                  "curved-mechanism arrow without explicit curvature paints curved arc above chord");
+
+            // Chemical H-subscript labels (NH2 / H3C) build and paint cleanly with custom card foreground.
+            RenderPrimitives subPrims;
+            AtomPrim subN; subN.id = 1; subN.x = 0.0; subN.y = 0.0;
+            subN.element = QStringLiteral("N"); subN.label = QStringLiteral("NH2");
+            subN.implicitHCount = 2; subN.degree = 1;
+            AtomPrim subC; subC.id = 2; subC.x = 1.5; subC.y = 0.0;
+            subC.element = QStringLiteral("C"); subC.label = QStringLiteral("C");
+            subC.implicitHCount = 3; subC.degree = 1; subC.hOnLeft = true;
+            subPrims.atoms = {subN, subC};
+            subPrims.bonds.append(BondPrim{1, 1, 2, 1, 0});
+            DrawingStyle subStyle = style;
+            subStyle.carbonDisplay = DrawingStyle::CarbonDisplay::TerminalMethyl;
+            RenderScene subScene;
+            subScene.setDefaultForegroundColor(QColor(QStringLiteral("#ECECEC")));
+            CHECK(subScene.build(subPrims, subStyle, page), "scene with subscripted NH2 and H3C builds");
+            const QImage subImg = painter300.exportToImage(subScene);
+            CHECK(!subImg.isNull() && subImg.width() > 30 && subImg.height() > 15,
+                  "subscripted NH2 and H3C scene exports non-empty PNG");
         }
     }
 

@@ -193,7 +193,9 @@ Rectangle {
             visible: hasError || hasWarnings
             Layout.fillWidth: true
             Layout.preferredHeight: bannerMsg.implicitHeight + 10
-            color: hasError ? "#FDE7E9" : "#FFF4CE"
+            color: hasError
+                   ? (Theme.isDark ? "#442226" : "#FDE7E9")
+                   : (Theme.isDark ? "#3F3518" : "#FFF4CE")
 
             Rectangle {
                 anchors.bottom: parent.bottom
@@ -233,6 +235,8 @@ Rectangle {
             ColumnLayout {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
+                Layout.minimumWidth: 320
+                Layout.preferredWidth: 760
                 spacing: 0
 
                 Rectangle {
@@ -249,7 +253,9 @@ Rectangle {
 
                         Rectangle {
                             radius: 3
-                            color: (root.ms && root.ms.activeScanSummary.isProfile) ? "#E6F2FF" : "#F3F3F3"
+                            color: (root.ms && root.ms.activeScanSummary.isProfile)
+                                   ? (Theme.isDark ? "#1E3A5F" : "#E6F2FF")
+                                   : Theme.paneBackground
                             border.color: Theme.outline
                             implicitWidth: repLabel.implicitWidth + 10
                             implicitHeight: 18
@@ -328,8 +334,10 @@ Rectangle {
 
             // Peak table column
             ColumnLayout {
+                Layout.fillWidth: false
                 Layout.preferredWidth: 320
                 Layout.minimumWidth: 260
+                Layout.maximumWidth: 350
                 Layout.fillHeight: true
                 spacing: 0
 
@@ -446,7 +454,7 @@ Rectangle {
                         width: peakListView.width
                         height: 22
                         readonly property bool isSelected: !!(root.ms && root.ms.selectedPeakId === pkRow.peakId)
-                        color: isSelected ? Theme.selected : (pkRow.index % 2 === 0 ? Theme.surface : "#FAFAFA")
+                        color: isSelected ? Theme.selected : (pkRow.index % 2 === 0 ? Theme.surface : Theme.paneBackground)
 
                         RowLayout {
                             anchors.fill: parent

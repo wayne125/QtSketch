@@ -243,7 +243,9 @@ Rectangle {
                         if (items.length > 0) items[0].forceActiveFocus()
                     }
                     onClosed: {
-                        fileTabBtn.forceActiveFocus()
+                        if (root.win && root.win.activeCanvas) {
+                            root.win.activeCanvas.forceActiveFocus()
+                        }
                     }
                     background: Rectangle {
                         color: Theme.surface
@@ -699,7 +701,7 @@ Rectangle {
                                     }
                                     ComboBox {
                                         id: ribbonFontSizeCombo
-                                        Layout.preferredWidth: root.collapsed ? 50 : 54
+                                        Layout.preferredWidth: root.collapsed ? 68 : 72
                                         implicitHeight: 21
                                         font { pixelSize: 11; family: Theme.fontFamily }
                                         focusPolicy: Qt.TabFocus
@@ -1053,7 +1055,7 @@ Rectangle {
                                 }
                                 ComboBox {
                                     id: drawingStyleCombo
-                                    Layout.preferredWidth: root.collapsed ? 142 : 136
+                                    Layout.preferredWidth: root.collapsed ? 168 : 172
                                     implicitHeight: root.collapsed ? 24 : 19
                                     font { pixelSize: 11; family: Theme.fontFamily }
                                     model: SettingsService.presetNames
@@ -1090,7 +1092,7 @@ Rectangle {
                                 }
                                 ComboBox {
                                     id: stereoFlagCombo
-                                    Layout.preferredWidth: root.collapsed ? 92 : 136
+                                    Layout.preferredWidth: root.collapsed ? 96 : 172
                                     implicitHeight: root.collapsed ? 24 : 19
                                     font { pixelSize: 11; family: Theme.fontFamily }
                                     model: ["Absolute", "Relative"]
@@ -1115,7 +1117,7 @@ Rectangle {
                                 }
                                 ComboBox {
                                     id: pageSizeCombo
-                                    Layout.preferredWidth: root.collapsed ? 84 : 136
+                                    Layout.preferredWidth: root.collapsed ? 90 : 172
                                     implicitHeight: root.collapsed ? 24 : 19
                                     font { pixelSize: 11; family: Theme.fontFamily }
                                     model: PageSizes.names()
@@ -1589,7 +1591,7 @@ Rectangle {
                                 onClicked: { root.win.settingsDialogsGroup.settingsDialog.open(); root._afterCommand() }
                             }
                             RibbonButton {
-                                iconSource: "icons/layout.svg"
+                                iconSource: "icons/settings.svg"
                                 label: "Options"
                                 tip: "Application Options (" + Theme.formatShortcut("Ctrl+,") + ")"
                                 compact: root.collapsed
@@ -1656,9 +1658,9 @@ Rectangle {
                                 onClicked: { root.win.uiSettings.panelState = (root.win.uiSettings.panelState === "docked" ? "collapsed" : "docked"); root._afterCommand() }
                             }
                             GridLayout {
-                                columns: root.collapsed ? 3 : 1
+                                columns: root.collapsed ? 4 : 2
                                 rowSpacing: 1
-                                columnSpacing: 2
+                                columnSpacing: 4
                                 Layout.alignment: Qt.AlignVCenter
                                 RibbonButton {
                                     iconSource: "icons/arom.svg"

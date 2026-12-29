@@ -5,7 +5,7 @@ import QtQuick.Layouts
 TaskDialog {
     id: root
     title: "Atom Properties"
-    width: Theme.dialogWidthSmall
+    width: Theme.dialogWidthMedium
     standardButtons: Dialog.Ok | Dialog.Cancel
 
     property int atomId: -1
@@ -85,7 +85,7 @@ TaskDialog {
                 id: isotopeBox
                 from: 0; to: 300; value: 0
                 editable: true
-                Layout.preferredWidth: 90
+                Layout.preferredWidth: 156
                 textFromValue: function(v) { return v === 0 ? "natural" : v.toString() }
                 valueFromText: function(t) { return t === "natural" ? 0 : (parseInt(t) || 0) }
             }

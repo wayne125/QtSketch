@@ -117,10 +117,15 @@ bool ShortcutRegistry::isTextFormatKeyAvailable(int key, int modifiers) const {
     if (seq.isEmpty()) return false;
     for (const ShortcutActionDef& def : actionCatalog()) {
         const QString id = QString::fromUtf8(def.id);
-        if (sequenceFor(id).compare(seq, Qt::CaseInsensitive) == 0) {
+        const QString bound = sequenceFor(id);
+        // A chord whose first stroke is this key also needs it (e.g. "Ctrl+U, Ctrl+J").
+        if (sequencesConflict(bound, seq)) {
             // Ctrl+B / Ctrl+I default to Biopolymer / Load SMILES; allow Bold/Italic when text is selected unless rebound elsewhere.
-            if ((id == QLatin1String("app.biopolymer") && seq.compare(QLatin1String("Ctrl+B"), Qt::CaseInsensitive) == 0) ||
-                (id == QLatin1String("app.load_smiles") && seq.compare(QLatin1String("Ctrl+I"), Qt::CaseInsensitive) == 0)) {
+            // Only the exact single-stroke binding is exempt, not a chord starting with it.
+            if ((id == QLatin1String("app.biopolymer") && bound.compare(QLatin1String("Ctrl+B"), Qt::CaseInsensitive) == 0 &&
+                 seq.compare(QLatin1String("Ctrl+B"), Qt::CaseInsensitive) == 0) ||
+                (id == QLatin1String("app.load_smiles") && bound.compare(QLatin1String("Ctrl+I"), Qt::CaseInsensitive) == 0 &&
+                 seq.compare(QLatin1String("Ctrl+I"), Qt::CaseInsensitive) == 0)) {
                 continue;
             }
             return false;
@@ -189,6 +194,11 @@ bool ShortcutRegistry::validateProfileMap(const QString& pName, const QJsonObjec
         const bool overridden = mapObj.contains(id);
         const QString norm = normalizeSequenceString(overridden ? mapObj.value(id).toString() : builtInSequence(def, pName));
         if (overridden) {
+            if (!isValidSequenceString(mapObj.value(id).toString())) {
+                if (outError) *outError = QStringLiteral("Binding '%1' for '%2' is not a valid key sequence.")
+                                              .arg(mapObj.value(id).toString(), id);
+                return false;
+            }
             if (isReservedCanvasSequence(norm)) {
                 if (outError) *outError = QStringLiteral("Binding '%1' for '%2' uses a reserved canvas key.").arg(norm, id);
                 return false;
