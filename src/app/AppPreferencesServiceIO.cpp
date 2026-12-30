@@ -4,9 +4,12 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QGuiApplication>
+#include <QHash>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QMutex>
+#include <QMutexLocker>
 #include <QSaveFile>
 #include <QStandardPaths>
 #include <QStyleHints>
@@ -14,6 +17,11 @@
 #include <cmath>
 
 namespace {
+QMutex& bootstrapErrorMutex() { static QMutex m; return m; }
+QHash<QString, QString>& pendingBootstrapErrors() {
+    static QHash<QString, QString> errors;
+    return errors;
+}
 QString normalizeThemeMode(const QString& raw) {
     const QString v = raw.trimmed().toLower();
     if (v == QLatin1String("dark")) return QStringLiteral("dark");
@@ -78,7 +86,9 @@ void applyThemeToStyleHints(const QString& mode) {
 } // namespace
 
 bool AppPreferencesService::isNetworkPath(const QString& path) {
-    const QString p = QDir::fromNativeSeparators(path.trimmed());
+    // Normalize backslashes explicitly: QDir::fromNativeSeparators is a no-op on POSIX.
+    QString p = path.trimmed();
+    p.replace(QLatin1Char('\\'), QLatin1Char('/'));
     if (!p.startsWith(QLatin1String("//"))) return false;
     // "//?/C:/..." and "//./C:/..." are local device paths; "//?/UNC/host/..." and "//host/..." are network.
     if (p.startsWith(QLatin1String("//?/")) || p.startsWith(QLatin1String("//./"))) {
@@ -91,19 +101,28 @@ bool AppPreferencesService::isNetworkPath(const QString& path) {
 bool AppPreferencesService::normalizeLibraryPath(const QString& raw, bool strictOffline, QString& out) {
     // Trailing whitespace is significant in filesystem paths, so the value is not trimmed.
     if (raw.trimmed().isEmpty()) { out.clear(); return true; }
-    // Windows drive-absolute form is accepted on every platform so stored prefs stay portable.
+    // Windows drive-absolute and UNC forms are accepted on every platform so stored prefs stay portable.
     const bool driveAbs = raw.size() >= 3 && raw.at(0).isLetter() && raw.at(1) == QLatin1Char(':')
         && (raw.at(2) == QLatin1Char('/') || raw.at(2) == QLatin1Char('\\'));
-    if (!driveAbs && !QFileInfo(raw).isAbsolute()) return false;
-    if (strictOffline && isNetworkPath(raw)) return false;
-    out = isNetworkPath(raw) ? raw : QDir::cleanPath(raw);
+    const bool net = isNetworkPath(raw);
+    if (!driveAbs && !net && !QFileInfo(raw).isAbsolute()) return false;
+    if (strictOffline && net) return false;
+    out = net ? raw : QDir::cleanPath(raw);
     return true;
 }
 
 void AppPreferencesService::applyStartupColorScheme(const QString& prefsPath) {
     const QString path = prefsPath.isEmpty() ? defaultPreferencesFilePath() : prefsPath;
+    const QString key = path.isEmpty() ? QString() : QDir::cleanPath(path);
+    if (!key.isEmpty()) {
+        QMutexLocker lock(&bootstrapErrorMutex());
+        pendingBootstrapErrors().remove(key);
+    }
     AppPreferencesService bootstrap(path, prefsPath.isEmpty());
-    Q_UNUSED(bootstrap);
+    if (!bootstrap.lastError().isEmpty() && !key.isEmpty()) {
+        QMutexLocker lock(&bootstrapErrorMutex());
+        pendingBootstrapErrors().insert(key, bootstrap.lastError());
+    }
 }
 
 void AppPreferencesService::applyColorSchemeHint() {
@@ -220,16 +239,15 @@ void AppPreferencesService::applyJsonObject(const QJsonObject& obj, bool include
 
     if (obj.contains(QLatin1String("crashRecoveryIntervalSec"))) m_crashRecoveryIntervalSec = normalizeAutosaveSec(obj.value(QLatin1String("crashRecoveryIntervalSec")).toInt(60));
     if (obj.contains(QLatin1String("autoSaveSavedFilesInPlace"))) m_autoSaveSavedFilesInPlace = obj.value(QLatin1String("autoSaveSavedFilesInPlace")).toBool();
-    // Strict Offline from the same object takes precedence when deciding whether network paths are allowed.
-    const bool strictForPaths = obj.contains(QLatin1String("strictOfflineMode"))
-        ? obj.value(QLatin1String("strictOfflineMode")).toBool() : m_strictOfflineMode;
+    // Preserve stored UNC paths across restarts/rollbacks even when Strict Offline is on;
+    // syncProcessSnapshots() hides network paths from all loaders whenever Strict Offline is active.
     QString cleanedPath;
     if (obj.contains(QLatin1String("customTemplatesDir"))
-        && normalizeLibraryPath(obj.value(QLatin1String("customTemplatesDir")).toString(), strictForPaths, cleanedPath)) {
+        && normalizeLibraryPath(obj.value(QLatin1String("customTemplatesDir")).toString(), /*strictOffline=*/false, cleanedPath)) {
         m_customTemplatesDir = cleanedPath;
     }
     if (obj.contains(QLatin1String("customMonomerKetPath"))
-        && normalizeLibraryPath(obj.value(QLatin1String("customMonomerKetPath")).toString(), strictForPaths, cleanedPath)) {
+        && normalizeLibraryPath(obj.value(QLatin1String("customMonomerKetPath")).toString(), /*strictOffline=*/false, cleanedPath)) {
         m_customMonomerKetPath = cleanedPath;
     }
     if (obj.contains(QLatin1String("exportPngDpi"))) m_exportPngDpi = normalizePngDpi(obj.value(QLatin1String("exportPngDpi")).toInt(600));
@@ -286,6 +304,17 @@ void AppPreferencesService::loadFromDisk(bool migrateLegacySettings) {
         migrateFromQSettings(legacy);
     } else if (needRewrite || !loadedOk) {
         if (!m_filePath.isEmpty()) saveToDisk(m_filePath, false);
+    }
+
+    if (!m_filePath.isEmpty()) {
+        QString carried;
+        {
+            QMutexLocker lock(&bootstrapErrorMutex());
+            carried = pendingBootstrapErrors().take(QDir::cleanPath(m_filePath));
+        }
+        if (m_lastError.isEmpty() && !carried.isEmpty()) {
+            setLastError(carried);
+        }
     }
 }
 

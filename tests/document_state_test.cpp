@@ -8106,6 +8106,95 @@ int main() {
     test_biopolymerM1InvalidationAndHighWaterIds();
     test_phase1aRescaleFlagAndChainAngle();
     test_pr32DocumentSettingsApplyRegressions();
+    {
+        // PR #34: FG_ / LIB_ / SS_ category prefixes disambiguate colliding template names
+        // while keeping unprefixed superatom labels.
+        const QString fgRec = QStringLiteral(
+            "DupX\n"
+            "Ketcher 11161713142D 1   1.00000     0.00000     0\n"
+            "\n"
+            "  2  1  0  0  0  0  0  0  0  0999 V2000\n"
+            "    0.0000    0.0000    0.0000 O   0  0  0  0  0  0  0  0  0  0  0  0\n"
+            "    1.0000    0.0000    0.0000 C   0  0  0  0  0  0  0  0  0  0  0  0\n"
+            "  1  2  1  0  0  0  0\n"
+            "M  STY  1   1 SUP\n"
+            "M  SLB  1   1   1\n"
+            "M  SAL   1  2   1   2\n"
+            "M  SAP   1  1   1   0\n"
+            "M  SMT   1 DupX\n"
+            "M  END\n"
+            "$$$$\n");
+        const QString libRec = QStringLiteral(
+            "DupX\n"
+            "Ketcher 11161713142D 1   1.00000     0.00000     0\n"
+            "\n"
+            "  6  6  0  0  0  0  0  0  0  0999 V2000\n"
+            "    0.0000    1.5000    0.0000 C   0  0  0  0  0  0  0  0  0  0  0  0\n"
+            "    1.2990    0.7500    0.0000 C   0  0  0  0  0  0  0  0  0  0  0  0\n"
+            "    1.2990   -0.7500    0.0000 C   0  0  0  0  0  0  0  0  0  0  0  0\n"
+            "    0.0000   -1.5000    0.0000 C   0  0  0  0  0  0  0  0  0  0  0  0\n"
+            "   -1.2990   -0.7500    0.0000 C   0  0  0  0  0  0  0  0  0  0  0  0\n"
+            "   -1.2990    0.7500    0.0000 C   0  0  0  0  0  0  0  0  0  0  0  0\n"
+            "  1  2  2  0  0  0  0\n"
+            "  2  3  1  0  0  0  0\n"
+            "  3  4  2  0  0  0  0\n"
+            "  4  5  1  0  0  0  0\n"
+            "  5  6  2  0  0  0  0\n"
+            "  6  1  1  0  0  0  0\n"
+            "M  END\n"
+            "$$$$\n");
+
+        const QString saltRec = QStringLiteral(
+            "DupX\n"
+            "Ketcher 11161713142D 1   1.00000     0.00000     0\n"
+            "\n"
+            "  3  2  0  0  0  0  0  0  0  0999 V2000\n"
+            "    0.0000    0.0000    0.0000 C   0  0  0  0  0  0  0  0  0  0  0  0\n"
+            "    1.2990    0.7500    0.0000 C   0  0  0  0  0  0  0  0  0  0  0  0\n"
+            "    2.5980    0.0000    0.0000 C   0  0  0  0  0  0  0  0  0  0  0  0\n"
+            "  1  2  1  0  0  0  0\n"
+            "  2  3  1  0  0  0  0\n"
+            "M  END\n"
+            "$$$$\n");
+
+        const QString fgPath = writeTempSdf(fgRec, QStringLiteral("pr34_dup_fg"));
+        const QString libPath = writeTempSdf(libRec, QStringLiteral("pr34_dup_lib"));
+        const QString saltPath = writeTempSdf(saltRec, QStringLiteral("pr34_dup_salt"));
+        TemplateLibrary dupLib(fgPath, libPath, saltPath);
+
+        DocumentState dFg;
+        dFg.insertFunctionalGroup(dupLib, QStringLiteral("FG_DupX"), 0.0, 0.0, -1, false);
+        const QList<SGroupId> fgSgs = dFg.molecule().sgroupIds();
+        CHECK(dFg.molecule().atomIds().size() == 2 &&
+              fgSgs.size() == 1 &&
+              dFg.molecule().sgroupLabel(fgSgs.first()) == QStringLiteral("DupX"),
+              "PR #34: FG_DupX resolves functionalGroup record (2 atoms) with unprefixed label 'DupX'");
+
+        DocumentState dSs;
+        dSs.insertFunctionalGroup(dupLib, QStringLiteral("SS_DupX"), 0.0, 0.0, -1, false);
+        CHECK(dSs.molecule().atomIds().size() == 3,
+              "PR #34: SS_DupX resolves saltOrSolvent record (3 atoms) instead of colliding FG record");
+
+        DocumentState dLib;
+        dLib.insertFunctionalGroup(dupLib, QStringLiteral("LIB_DupX"), 0.0, 0.0, -1, false);
+        CHECK(dLib.molecule().atomIds().size() == 6,
+              "PR #34: LIB_DupX resolves libraryTemplate record (6 atoms) instead of colliding FG record");
+
+        DocumentState dFusedFallback;
+        dFusedFallback.insertLibraryTemplateFused(dupLib, QStringLiteral("DupX"), 0.0, 0.0, -1);
+        CHECK(dFusedFallback.molecule().atomIds().size() == 6,
+              "PR #34: insertLibraryTemplateFused fallback resolves LIB_DupX (6 atoms) instead of colliding FG record");
+
+        DocumentState dMissing;
+        dMissing.insertFunctionalGroup(dupLib, QStringLiteral("FG_NoSuchGroup"), 0.0, 0.0, -1, false);
+        CHECK(dMissing.molecule().atomIds().size() == 1 &&
+              dMissing.molecule().atomSymbol(dMissing.molecule().atomIds().first()) == QStringLiteral("NoSuchGroup"),
+              "PR #34: missing prefixed template strips category prefix on fallback placeholder atom");
+
+        QFile::remove(fgPath);
+        QFile::remove(libPath);
+        QFile::remove(saltPath);
+    }
     std::printf("Summary: %d passed, %d failed.\n", g_pass, g_fail);
     return g_fail == 0 ? 0 : 1;
 }

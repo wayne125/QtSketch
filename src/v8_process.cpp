@@ -1528,12 +1528,10 @@ QVariantList V8Process::getRingPreviewCoords(int n, double cx, double cy, const 
 }
 
 PlacementResult V8Process::getFunctionalGroupPlacementResult(const QString& toolId, double cx, double cy, int targetAtomId) {
-    QString fgName;
-    if (toolId.startsWith("LIB_")) fgName = toolId.mid(4);
-    else if (toolId.startsWith("FG_") || toolId.startsWith("SS_")) fgName = toolId.mid(3);
-    else return PlacementResult{};
+    if (!toolId.startsWith("LIB_") && !toolId.startsWith("FG_") && !toolId.startsWith("SS_"))
+        return PlacementResult{};
     if (!m_templateLibrary) return PlacementResult{};
-    return m_docState->getFunctionalGroupPreview(*m_templateLibrary, fgName, cx, cy, targetAtomId);
+    return m_docState->getFunctionalGroupPreview(*m_templateLibrary, toolId, cx, cy, targetAtomId);
 }
 
 QVariantList V8Process::getFunctionalGroupPreview(const QString& toolId, double cx, double cy, const QVariant& hoverAtomId) {

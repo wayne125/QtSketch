@@ -491,7 +491,37 @@ int main(int argc, char** argv) {
         CHECK(AppPreferencesService::customTemplatesDirSnapshot() == QStringLiteral("//host/share/tpl"), "snapshot has UNC when online");
         prefs.setStrictOfflineMode(true);
         CHECK(AppPreferencesService::customTemplatesDirSnapshot().isEmpty(), "snapshot hides UNC once Strict Offline enabled");
+        {
+            // Reloading while Strict Offline is enabled preserves the stored UNC path on disk
+            // while keeping the active snapshot empty until Strict Offline is disabled.
+            AppPreferencesService reloadedOffline(path, false);
+            CHECK(reloadedOffline.strictOfflineMode() &&
+                  reloadedOffline.customTemplatesDir() == QStringLiteral("//host/share/tpl"),
+                  "reload under Strict Offline preserves stored UNC customTemplatesDir");
+            CHECK(AppPreferencesService::customTemplatesDirSnapshot().isEmpty(),
+                  "reloaded snapshot still hides UNC while Strict Offline is enabled");
+            reloadedOffline.setStrictOfflineMode(false);
+            CHECK(AppPreferencesService::customTemplatesDirSnapshot() == QStringLiteral("//host/share/tpl"),
+                  "disabling Strict Offline after reload restores UNC customTemplatesDir snapshot");
+        }
         prefs.setStrictOfflineMode(false);
+
+        // Startup bootstrap corrupt-JSON recovery carries lastError to live singleton
+        {
+            const QString bootCorrupt = dir.filePath("bootstrap_corrupt/preferences.json");
+            QDir().mkpath(QFileInfo(bootCorrupt).absolutePath());
+            QFile cf(bootCorrupt);
+            CHECK(cf.open(QIODevice::WriteOnly), "bootstrap corrupt: fixture created");
+            cf.write("{ not valid json");
+            cf.close();
+            AppPreferencesService::applyStartupColorScheme(bootCorrupt);
+            AppPreferencesService liveAfterBoot(bootCorrupt, false);
+            CHECK(liveAfterBoot.lastError().contains(QStringLiteral(".corrupt")),
+                  "startup bootstrap carries corrupt-JSON recovery error to live AppPreferencesService");
+            AppPreferencesService secondLoad(bootCorrupt, false);
+            CHECK(secondLoad.lastError().isEmpty(),
+                  "bootstrap recovery error is consumed once");
+        }
 
         // Import with relative path ignored
         const QString imp = dir.filePath("paths/import.json");

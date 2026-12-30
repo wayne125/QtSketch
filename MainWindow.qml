@@ -1257,6 +1257,10 @@ ApplicationWindow {
         window._pendingInPlaceAutoSave = deferred || writeFailed
         if (deferred || (writeFailed && window._inPlaceAutoSaveFailures <= 3)) {
             inPlaceAutoSaveTimer.restart()
+        } else if (writeFailed) {
+            window.showNote(
+                "Auto-save failed",
+                "Repeated in-place auto-save failures occurred. Your recent edits are unsaved — please use File > Save As to save a copy.")
         }
     }
 
@@ -1303,7 +1307,9 @@ ApplicationWindow {
         property bool allowPubChemNameLookup: false
     }
     Component.onCompleted: {
-        Qt.callLater(window._reportPrefsError) // surface a load-time preferences error (unreadable/corrupt file)
+        if (AppPreferencesService.lastError && AppPreferencesService.lastError.length > 0) {
+            Qt.callLater(window._reportPrefsError) // surface a load-time preferences error (unreadable/corrupt file)
+        }
         if (uiSettings.recentFilesJoined !== "") {
             uiSettings.recentFiles = RecentFiles.fromJoined(uiSettings.recentFilesJoined)
             uiSettings.recentFilesJoined = ""

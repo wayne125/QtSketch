@@ -4633,6 +4633,30 @@ void DocumentState::addChain(double x1, double y1, double x2, double y2) {
     executeCommand(std::move(cmd));
 }
 
+static int resolveTemplateHandle(const TemplateLibrary& lib, const QString& nameOrToolId) {
+    if (nameOrToolId.startsWith(QLatin1String("FG_"))) {
+        return lib.functionalGroup(nameOrToolId.mid(3));
+    }
+    if (nameOrToolId.startsWith(QLatin1String("SS_"))) {
+        return lib.saltOrSolvent(nameOrToolId.mid(3));
+    }
+    if (nameOrToolId.startsWith(QLatin1String("LIB_"))) {
+        return lib.libraryTemplate(nameOrToolId.mid(4));
+    }
+    int h = lib.functionalGroup(nameOrToolId);
+    if (h < 0) h = lib.saltOrSolvent(nameOrToolId);
+    if (h < 0) h = lib.libraryTemplate(nameOrToolId);
+    return h;
+}
+
+static QString stripTemplateCategoryPrefix(const QString& nameOrToolId) {
+    if (nameOrToolId.startsWith(QLatin1String("LIB_"))) return nameOrToolId.mid(4);
+    if (nameOrToolId.startsWith(QLatin1String("FG_")) || nameOrToolId.startsWith(QLatin1String("SS_"))) {
+        return nameOrToolId.mid(3);
+    }
+    return nameOrToolId;
+}
+
 DocumentState::FunctionalGroupPlacement DocumentState::computeFunctionalGroupPlacement(
     const TemplateLibrary& lib, const QString& fgName, double cx, double cy, AtomId targetAtomId) {
     cx = std::max(kPlaceMinX, std::min(kPlaceMaxX, cx));
@@ -4640,9 +4664,7 @@ DocumentState::FunctionalGroupPlacement DocumentState::computeFunctionalGroupPla
 
     FunctionalGroupPlacement result;
 
-    int fgHandle = lib.functionalGroup(fgName);
-    if (fgHandle < 0) fgHandle = lib.saltOrSolvent(fgName);
-    if (fgHandle < 0) fgHandle = lib.libraryTemplate(fgName);
+    int fgHandle = resolveTemplateHandle(lib, fgName);
 
     if (fgHandle < 0 || indigoCountAtoms(fgHandle) == 0) return result;   // valid stays false
 
@@ -4841,10 +4863,11 @@ DocumentState::FunctionalGroupPlacement DocumentState::computeFunctionalGroupPla
 void DocumentState::insertFunctionalGroup(const TemplateLibrary& lib, const QString& fgName,
                                            double cx, double cy, AtomId targetAtomId, bool fullStructure) {
     EditableMolecule& mol = m_molecule;
+    const QString bareName = stripTemplateCategoryPrefix(fgName);
     FunctionalGroupPlacement p = computeFunctionalGroupPlacement(lib, fgName, cx, cy, targetAtomId);
 
     if (!p.valid) {
-        // Fallback: a single placeholder atom labeled fgName. Matches
+        // Fallback: a single placeholder atom labeled bareName. Matches
         // computeFunctionalGroupPlacement's own condition for returning valid=false (template not
         // found or structurally empty). cx/cy re-clamped here since
         // computeFunctionalGroupPlacement clamps its own local copy but does not return it.
@@ -4852,7 +4875,7 @@ void DocumentState::insertFunctionalGroup(const TemplateLibrary& lib, const QStr
         double ccy = std::max(kPlaceMinY, std::min(kPlaceMaxY, cy));
         auto idBox = std::make_shared<AtomId>(-1);
         EditCommand cmd;
-        cmd.execute = [&mol, idBox, fgName, ccx, ccy]() { *idBox = mol.addAtom(fgName, ccx, ccy); };
+        cmd.execute = [&mol, idBox, bareName, ccx, ccy]() { *idBox = mol.addAtom(bareName, ccx, ccy); };
         cmd.invert = [&mol, idBox]() { mol.removeAtom(*idBox); };
         executeCommand(std::move(cmd));
         return;
@@ -4864,7 +4887,7 @@ void DocumentState::insertFunctionalGroup(const TemplateLibrary& lib, const QStr
 
     auto before = std::make_shared<MoleculeSnapshot>(mol.snapshot()); // see setBondStereo
     EditCommand cmd;
-    cmd.execute = [this, &mol, fgMolfile = p.fgMolfile, fgName, dx = p.dx, dy = p.dy, useRotation = p.useRotation,
+    cmd.execute = [this, &mol, fgMolfile = p.fgMolfile, bareName, dx = p.dx, dy = p.dy, useRotation = p.useRotation,
                    cosR = p.cosR, sinR = p.sinR, attachX = p.attachX, attachY = p.attachY,
                    attachTargetX = p.attachTargetX, attachTargetY = p.attachTargetY,
                    templateAttachIdx = p.templateAttachIdx,
@@ -4905,7 +4928,7 @@ void DocumentState::insertFunctionalGroup(const TemplateLibrary& lib, const QStr
 
         for (SGroupId sg : *createdSGroups) {
             mol.setSGroupExpanded(sg, fullStructure);
-            mol.setSGroupLabel(sg, fgName);
+            mol.setSGroupLabel(sg, bareName);
         }
 
         // Post-placement cleanup: normalize bond lengths for newly added atoms
@@ -5594,8 +5617,10 @@ double DocumentState::chooseEmptySide(double qax, double qay, double qbx, double
 
 void DocumentState::insertLibraryTemplateFused(const TemplateLibrary& lib, const QString& fgName,
                                                 double cx, double cy, BondId targetBondId) {
-    int fgHandle = lib.libraryTemplate(fgName);
-    int bondIdx = lib.libraryTemplateFusionBondIdx(fgName);
+    const QString bareName = fgName.startsWith(QLatin1String("LIB_")) ? fgName.mid(4) : fgName;
+    const QString libToolId = QStringLiteral("LIB_") + bareName;
+    int fgHandle = lib.libraryTemplate(bareName);
+    int bondIdx = lib.libraryTemplateFusionBondIdx(bareName);
     // Capture as Molfile text immediately -- nothing below ever touches
     // fgHandle (TemplateLibrary's own session) again. See Global Constraints,
     // "sequencing consequence for Tasks 4/5": every subsequent indigo* call
@@ -5616,7 +5641,7 @@ void DocumentState::insertLibraryTemplateFused(const TemplateLibrary& lib, const
 
     if (fgHandle < 0 || bondIdx < 0 || !haveTargetBond || ringCycle.isEmpty()) {
         if (localFg >= 0) indigoFree(localFg);
-        insertFunctionalGroup(lib, fgName, cx, cy);
+        insertFunctionalGroup(lib, (fgHandle >= 0) ? libToolId : fgName, cx, cy);
         return;
     }
 
@@ -5668,7 +5693,7 @@ void DocumentState::insertLibraryTemplateFused(const TemplateLibrary& lib, const
     else transform = makeSimilarityTransform(pax, pay, pbx, pby, qbx, qby, qax, qay);
     if (!transform) {
         indigoFree(localFg);
-        insertFunctionalGroup(lib, fgName, cx, cy);
+        insertFunctionalGroup(lib, libToolId, cx, cy);
         return;
     }
 
