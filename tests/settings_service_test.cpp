@@ -745,6 +745,22 @@ int main() {
         CHECK(service.getPresets().last().toMap().value("provenance").toString().startsWith(QLatin1String("Imported ChemDraw style")),
               "accepted ChemDraw overwrite keeps import provenance");
         CHECK(service.deletePreset(service.getPresets().size() - 1), "cleanup ProvLeak preset");
+
+        // setBondLengthFromUnit clamps only in model units [kMinBondLength, kMaxBondLength]
+        // so custom-scale documents accept the full Fixed Length validator range without
+        // silent physical 1.5-200 pt distortion.
+        DrawingStyle smallScale = DrawingStyle::defaults();
+        smallScale.modelToMmScale = 1.0;
+        smallScale.setBondLengthFromUnit(0.3, QStringLiteral("mm"));
+        CHECK(std::abs(smallScale.bondLength - 0.3) < 1e-6 &&
+                  std::abs(smallScale.bondLengthInUnit(QStringLiteral("mm")) - 0.3) < 1e-6,
+              "setBondLengthFromUnit preserves 0.3 mm at modelToMmScale=1.0");
+        DrawingStyle largeScale = DrawingStyle::defaults();
+        largeScale.modelToMmScale = 10.0;
+        largeScale.setBondLengthFromUnit(100.0, QStringLiteral("mm"));
+        CHECK(std::abs(largeScale.bondLength - 10.0) < 1e-6 &&
+                  std::abs(largeScale.bondLengthInUnit(QStringLiteral("mm")) - 100.0) < 1e-6,
+              "setBondLengthFromUnit preserves 100.0 mm at modelToMmScale=10.0");
     }
 
     std::printf("\nSummary: %d passed, %d failed.\n", g_pass, g_fail);
