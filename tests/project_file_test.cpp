@@ -1175,6 +1175,50 @@ static void test_loadRevalidatesSavedBiopolymerValidity() {
                   "inverted-stereo peptide beside cage loads");
             CHECK(badBio.chain(cid2) && !badBio.chain(cid2)->isValid && !badBio.isFullyValid(),
                   "genuine stereochemistry mismatch on peptide still invalidates chain beside cage");
+
+            // A peptide covalently sharing a connected component with a CIP-budget-exceeding
+            // cage cannot have its stereochemistry verified and must not load as valid.
+            DocumentState doc3;
+            BiopolymerWorkspace ws3(doc3);
+            const QVariantMap c3 = ws3.createChainWithSequence(QStringLiteral("P3"), QStringLiteral("Peptide"), QStringLiteral("AGS"));
+            const QList<int> cids3 = doc3.biopolymerState().chainIds();
+            CHECK(c3.value("ok").toBool() && cids3.size() == 1,
+                  "bonded-cage setup: AGS peptide created");
+            if (cids3.size() == 1) {
+                const int cid3 = cids3.first();
+                const auto ins3 = doc3.molecule().insertStructure(
+                    cageMf, [](double x, double y) { return QPointF(x + 30.0, y); });
+                AtomId serAtom = -1;
+                const int serRid = doc3.biopolymerState().residueIdsInChain(cid3).last();
+                if (const BiopolymerResidue* serRes = doc3.biopolymerState().residue(serRid)) {
+                    for (AtomId aid : serRes->ownedAtomIds) {
+                        if (doc3.molecule().atomSymbol(aid) == QLatin1String("O") &&
+                            doc3.molecule().neighborAtomIds(aid).size() == 1) {
+                            serAtom = aid;
+                            break;
+                        }
+                    }
+                }
+                AtomId cageCarbon = -1;
+                for (AtomId aid : ins3.createdAtoms) {
+                    if (doc3.molecule().atomSymbol(aid) == QLatin1String("C") &&
+                        doc3.molecule().neighborAtomIds(aid).size() == 3) {
+                        cageCarbon = aid;
+                        break;
+                    }
+                }
+                CHECK(serAtom >= 0 && cageCarbon >= 0 && doc3.molecule().addBond(serAtom, cageCarbon, 1) >= 0,
+                      "bonded-cage setup: peptide covalently bonded to budget-exceeding cage");
+                const QJsonObject bondedJson = ProjectFile::toJsonWithBiopolymer(
+                    doc3.molecule(), style, page, doc3.biopolymerState());
+                EditableMolecule bondedMol;
+                BiopolymerState bondedBio;
+                CHECK(ProjectFile::fromJsonWithBiopolymer(bondedJson, bondedMol, ls2, lp2, bondedBio),
+                      "peptide covalently bonded to cage still loads");
+                CHECK(bondedBio.chain(cid3) && !bondedBio.chain(cid3)->isValid && !bondedBio.isFullyValid() &&
+                          bondedBio.chain(cid3)->invalidityReason.contains(QLatin1String("CIP ranking budget exceeded")),
+                      "chain sharing connected component with CIP-budget-refused cage is invalidated on load");
+            }
         }
     }
 }
