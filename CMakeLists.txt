@@ -870,12 +870,12 @@ target_link_libraries(chemdraw_style_importer_test PRIVATE Qt6::Core molecule_mo
 add_test(NAME chemdraw_style_importer_test COMMAND chemdraw_style_importer_test)
 
 # RenderScene test
-qt_add_executable(render_scene_test tests/render_scene_test.cpp)
+qt_add_executable(render_scene_test tests/render_scene_test.cpp src/app/render/ChemImageProvider.h src/app/render/ChemImageProvider.cpp)
 target_include_directories(render_scene_test PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src
     ${CMAKE_CURRENT_SOURCE_DIR}/src/app
 )
-target_link_libraries(render_scene_test PRIVATE Qt6::Core Qt6::Gui molecule_model)
+target_link_libraries(render_scene_test PRIVATE Qt6::Core Qt6::Gui Qt6::Quick molecule_model)
 add_test(NAME render_scene_test COMMAND render_scene_test)
 
 # AppPreferencesService test

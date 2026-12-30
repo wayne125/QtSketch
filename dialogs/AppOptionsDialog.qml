@@ -208,7 +208,7 @@ TaskDialog {
     MessageDialog {
         id: resetConfirmDialog
         title: "Reset Application Options"
-        text: "Reset all application preferences (appearance, startup, autosave, export defaults, library paths, and privacy) back to factory defaults?"
+        text: "Reset all application preferences (appearance, startup, autosave, export defaults, library paths, privacy, and keyboard shortcuts) back to factory defaults? Open documents' undo histories may also be trimmed to the default limits (200 steps / 64 MiB)."
         buttons: MessageDialog.Yes | MessageDialog.Cancel
         onButtonClicked: (button) => {
             if (button === MessageDialog.Yes) {

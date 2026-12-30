@@ -112,6 +112,24 @@ bool ShortcutRegistry::isReservedCanvasSequence(const QString& normSeq) {
             base.compare(QLatin1String("F2"), Qt::CaseInsensitive) == 0);
 }
 
+bool ShortcutRegistry::hasKeypadStroke(const QString& normSeq) {
+    if (normSeq.isEmpty()) return false;
+    const QKeySequence ks = QKeySequence::fromString(normSeq, QKeySequence::PortableText);
+    for (int i = 0; i < ks.count(); ++i) {
+        if ((ks[i].keyboardModifiers() & Qt::KeypadModifier) != 0) return true;
+    }
+    const QStringList strokes = normSeq.split(QLatin1String(", "), Qt::SkipEmptyParts);
+    for (const QString& stroke : strokes) {
+        const QStringList parts = stroke.split(QLatin1Char('+'), Qt::SkipEmptyParts);
+        for (int j = 0; j + 1 < parts.size(); ++j) {
+            if (parts[j].trimmed().compare(QLatin1String("Num"), Qt::CaseInsensitive) == 0) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
 bool ShortcutRegistry::isTextFormatKeyAvailable(int key, int modifiers) const {
     const QString seq = formatKeyEvent(key, modifiers);
     if (seq.isEmpty()) return false;
@@ -206,6 +224,10 @@ bool ShortcutRegistry::validateProfileMap(const QString& pName, const QJsonObjec
             const bool isCanvasAction = QLatin1String(def.actionKind) != QLatin1String("window_app");
             if (isCanvasAction && norm.contains(QLatin1String(", "))) {
                 if (outError) *outError = QStringLiteral("Multi-stroke binding '%1' is not supported for canvas action '%2'.").arg(norm, id);
+                return false;
+            }
+            if (isCanvasAction && hasKeypadStroke(norm)) {
+                if (outError) *outError = QStringLiteral("Keypad binding '%1' is not supported for canvas action '%2'.").arg(norm, id);
                 return false;
             }
         }

@@ -14,7 +14,7 @@ TaskDialog {
     property var win: null
     property var sketch: null
     property string currentTool: ""
-    property string activeCategory: "Functional Groups"
+    property string activeCategoryId: "builtin:fg"
 
     signal templateSelected(string toolId)
 
@@ -31,9 +31,20 @@ TaskDialog {
         }
     }
 
+    function _categoryIdForNameOrId(raw) {
+        if (!raw || raw.length === 0) return ""
+        if (raw.startsWith("builtin:") || raw.startsWith("lib:")) return raw
+        if (raw === "All Templates") return "builtin:all"
+        if (raw === "Functional Groups") return "builtin:fg"
+        if (raw === "Salts & Solvents") return "builtin:ss"
+        if (raw === "Saved Templates") return "builtin:saved"
+        return "lib:" + raw
+    }
+
     function openCategory(categoryName) {
-        if (categoryName && categoryName.length > 0) {
-            root.activeCategory = categoryName
+        const mapped = _categoryIdForNameOrId(categoryName)
+        if (mapped.length > 0) {
+            root.activeCategoryId = mapped
         }
         searchField.text = ""
         refreshCatalog()
@@ -62,25 +73,25 @@ TaskDialog {
         root._totalBundledCount = totalAll
 
         const cats = []
-        cats.push({ name: "All Templates", count: totalAll })
-        cats.push({ name: "Functional Groups", count: fgs.length })
+        cats.push({ id: "builtin:all", name: "All Templates", count: totalAll })
+        cats.push({ id: "builtin:fg", name: "Functional Groups", count: fgs.length })
         for (let j = 0; j < libGroups.length; ++j) {
             const lg = libGroups[j]
-            cats.push({ name: lg, count: groupCounts[lg] || 0 })
+            cats.push({ id: "lib:" + lg, name: lg, count: groupCounts[lg] || 0 })
         }
-        cats.push({ name: "Salts & Solvents", count: salts.length })
-        cats.push({ name: "Saved Templates", count: saved.length })
+        cats.push({ id: "builtin:ss", name: "Salts & Solvents", count: salts.length })
+        cats.push({ id: "builtin:saved", name: "Saved Templates", count: saved.length })
         root._categories = cats
 
         let foundActive = false
         for (let k = 0; k < cats.length; ++k) {
-            if (cats[k].name === root.activeCategory) {
+            if (cats[k].id === root.activeCategoryId) {
                 foundActive = true
                 break
             }
         }
         if (!foundActive) {
-            root.activeCategory = "Functional Groups"
+            root.activeCategoryId = "builtin:fg"
         }
 
         rebuildFilteredItems()
@@ -99,6 +110,7 @@ TaskDialog {
                 label: nm,
                 displayName: nm,
                 category: "Saved Templates",
+                isSavedUserTemplate: true,
                 toolId: "USER_" + i,
                 imgKey: key,
                 userIndex: i
@@ -116,20 +128,21 @@ TaskDialog {
 
         const query = searchField.text.trim().toLowerCase()
         const searchAll = query.length > 0 && searchAllCheck.checked
-        const activeCat = root.activeCategory
+        const activeId = root.activeCategoryId
 
         let pool = []
-        if (searchAll || activeCat === "All Templates") {
+        if (searchAll || activeId === "builtin:all") {
             pool = fgs.concat(libs, salts, saved)
-        } else if (activeCat === "Functional Groups") {
+        } else if (activeId === "builtin:fg") {
             pool = fgs
-        } else if (activeCat === "Salts & Solvents") {
+        } else if (activeId === "builtin:ss") {
             pool = salts
-        } else if (activeCat === "Saved Templates") {
+        } else if (activeId === "builtin:saved") {
             pool = saved
-        } else {
+        } else if (activeId.startsWith("lib:")) {
+            const groupName = activeId.substring(4)
             for (let i = 0; i < libs.length; ++i) {
-                if (libs[i].category === activeCat) {
+                if ((libs[i].category || "Other") === groupName) {
                     pool.push(libs[i])
                 }
             }
@@ -221,7 +234,7 @@ TaskDialog {
             }
 
             RowLayout {
-                visible: root.activeCategory === "Functional Groups" && searchField.text.trim().length === 0
+                visible: root.activeCategoryId === "builtin:fg" && searchField.text.trim().length === 0
                 spacing: 6
                 Label {
                     text: "Insert as:"
@@ -287,7 +300,7 @@ TaskDialog {
                         height: 32
                         hoverEnabled: true
 
-                        readonly property bool isCurrent: root.activeCategory === modelData.name &&
+                        readonly property bool isCurrent: root.activeCategoryId === modelData.id &&
                                                           !(searchField.text.trim().length > 0 && searchAllCheck.checked)
 
                         background: Rectangle {
@@ -340,7 +353,7 @@ TaskDialog {
                         }
 
                         onClicked: {
-                            root.activeCategory = modelData.name
+                            root.activeCategoryId = modelData.id
                             if (searchField.text.trim().length > 0 && searchAllCheck.checked) {
                                 searchAllCheck.checked = false
                             }
@@ -364,10 +377,10 @@ TaskDialog {
                     anchors.centerIn: parent
                     visible: templateGrid.count === 0
                     mode: "empty"
-                    message: root.activeCategory === "Saved Templates" && searchField.text.trim().length === 0
+                    message: root.activeCategoryId === "builtin:saved" && searchField.text.trim().length === 0
                              ? "No saved user templates yet"
                              : "No matching templates"
-                    detail: root.activeCategory === "Saved Templates" && searchField.text.trim().length === 0
+                    detail: root.activeCategoryId === "builtin:saved" && searchField.text.trim().length === 0
                             ? "Select a structure on the canvas and click \"Save Selection as Template…\"."
                             : "No templates match \"" + searchField.text.trim() + "\"."
                 }
@@ -400,7 +413,7 @@ TaskDialog {
                                       : ""
                             imgKey: cellWrap.modelData.imgKey || ""
                             selected: root.currentTool === cellWrap.modelData.toolId
-                            deletable: cellWrap.modelData.category === "Saved Templates"
+                            deletable: !!cellWrap.modelData.isSavedUserTemplate
                             onClicked: {
                                 root.templateSelected(cellWrap.modelData.toolId)
                                 root.close()

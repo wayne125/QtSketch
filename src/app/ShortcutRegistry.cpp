@@ -236,6 +236,10 @@ bool ShortcutRegistry::assignBinding(const QString& actionId, const QString& seq
         setLastError(QStringLiteral("Multi-stroke binding '%1' is not supported for canvas action '%2'.").arg(norm, actionId));
         return false;
     }
+    if (isCanvasAction && hasKeypadStroke(norm)) {
+        setLastError(QStringLiteral("Keypad binding '%1' is not supported for canvas action '%2'.").arg(norm, actionId));
+        return false;
+    }
     const QStringList conflicts = conflictingIds(actionId, norm);
     if (!conflicts.isEmpty() && !reassignOnConflict) return false;
 
@@ -381,10 +385,13 @@ void ShortcutRegistry::applyJsonObject(const QJsonObject& obj) {
         const QJsonObject mapObj = pit.value().toObject();
         QHash<QString, QString> overrides;
         for (auto it = mapObj.constBegin(); it != mapObj.constEnd(); ++it) {
-            if (!findAction(it.key())) continue;
+            const ShortcutActionDef* def = findAction(it.key());
+            if (!def) continue;
             if (!isValidSequenceString(it.value().toString())) continue;
             const QString norm = normalizeSequenceString(it.value().toString());
             if (isReservedCanvasSequence(norm)) continue;
+            const bool isCanvasAction = QLatin1String(def->actionKind) != QLatin1String("window_app");
+            if (isCanvasAction && (norm.contains(QLatin1String(", ")) || hasKeypadStroke(norm))) continue;
             overrides.insert(it.key(), norm);
         }
         if (!overrides.isEmpty()) m_profileOverrides.insert(prof, overrides);

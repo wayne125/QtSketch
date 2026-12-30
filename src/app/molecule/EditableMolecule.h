@@ -223,6 +223,9 @@ public:
     bool loadFrom(const QString& molfileOrSmiles, bool preserveEzIntent = false,
                   bool preserveExtensionData = false, QHash<AtomId, AtomId>* outAtomRemap = nullptr);
 
+    // Runs indigoLayout() when atoms lack non-degenerate 2D coordinates (e.g. raw SMILES).
+    bool ensure2dCoordinates();
+
     QMap<int, int> ezIntentByBondOrder() const;
     void setEzIntentByBondOrder(const QMap<int, int>& ordToStereo);
     void setBondEzSpecified(BondId id, int stereo);

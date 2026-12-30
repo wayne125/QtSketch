@@ -9,6 +9,7 @@
 #include <QFontInfo>
 #include "app/render/RenderScene.h"
 #include "app/render/Exporter.h"
+#include "app/render/ChemImageProvider.h"
 #include "app/molecule/RenderPrimitives.h"
 #include "app/molecule/DrawingStyle.h"
 #include "app/molecule/PageSettings.h"
@@ -1306,6 +1307,86 @@ int main(int argc, char** argv) {
             const QImage subImg = painter300.exportToImage(subScene);
             CHECK(!subImg.isNull() && subImg.width() > 30 && subImg.height() > 15,
                   "subscripted NH2 and H3C scene exports non-empty PNG");
+
+            // PR #35 Fix 8: downward bond from 72 pt NH2 retracts past subscript '2' baseline.
+            {
+                RenderPrimitives withBond, noBond;
+                AtomPrim nh2; nh2.id = 1; nh2.x = 0.0; nh2.y = 0.0;
+                nh2.element = QStringLiteral("N"); nh2.label = QStringLiteral("NH2");
+                nh2.implicitHCount = 2; nh2.degree = 1;
+                AtomPrim cBot; cBot.id = 2; cBot.x = 0.0; cBot.y = 12.0;
+                cBot.element = QStringLiteral("C"); cBot.label = QStringLiteral("C");
+                cBot.degree = 1;
+                withBond.atoms = {nh2, cBot};
+                withBond.bonds.append(BondPrim{1, 1, 2, 1, 0});
+                noBond.atoms = {nh2, cBot};
+
+                DrawingStyle bigSt = style;
+                bigSt.setAtomFontSizePt(72.0);
+                bigSt.marginWidthPt = 1.6;
+                bigSt.carbonDisplay = DrawingStyle::CarbonDisplay::Skeletal;
+                RenderScene sBond, sNoBond;
+                CHECK(sBond.build(withBond, bigSt, page) && sNoBond.build(noBond, bigSt, page) &&
+                      sBond.modelBounds() == sNoBond.modelBounds(),
+                      "72 pt NH2 downward-bond and label-only scenes share identical bounds");
+                const QImage imgBond = painter300.exportToImage(sBond);
+                const QImage imgNoBond = painter300.exportToImage(sNoBond);
+                CHECK(!imgBond.isNull() && imgBond.size() == imgNoBond.size(),
+                      "72 pt NH2 downward-bond and label-only PNGs have identical dimensions");
+                int minBondY = imgBond.height();
+                for (int y = 0; y < imgBond.height(); ++y) {
+                    for (int x = 0; x < imgBond.width(); ++x) {
+                        if (imgBond.pixel(x, y) != imgNoBond.pixel(x, y)) {
+                            minBondY = std::min(minBondY, y);
+                        }
+                    }
+                }
+                QFont f72(bigSt.fontFamily);
+                f72.setPointSizeF(72.0);
+                f72.setBold(bigSt.atomFontBold);
+                const QFontMetricsF fm72(f72, &ptDev);
+                const double subBottomPt = (fm72.ascent() - fm72.descent()) * 0.5 + fm72.ascent() * 0.24;
+                const double k300 = sBond.modelToMmScale() * 300.0 / 25.4;
+                const double anchorY = (0.0 - sBond.modelBounds().top()) * k300;
+                const double subBottomPx = subBottomPt * (300.0 / 72.0);
+                CHECK(minBondY < imgBond.height() && minBondY > anchorY + subBottomPx,
+                      "72 pt NH2 downward bond starts strictly below subscript '2' baseline");
+            }
+
+            // PR #35 Fix 7: ChemImageProvider lays out raw coordinate-less SMILES before rendering.
+            {
+                const QImage smilesImg = ChemImageProvider::renderStructureImage(
+                    QStringLiteral("c1ccccc1C(=O)O"), false, QSize(288, 176), false);
+                CHECK(!smilesImg.isNull() && smilesImg.width() == 288 && smilesImg.height() == 176,
+                      "ChemImageProvider renders raw coordinate-less SMILES image");
+                int minInkX = smilesImg.width(), maxInkX = -1, minInkY = smilesImg.height(), maxInkY = -1;
+                for (int y = 0; y < smilesImg.height(); ++y) {
+                    for (int x = 0; x < smilesImg.width(); ++x) {
+                        if (qAlpha(smilesImg.pixel(x, y)) > 32) {
+                            minInkX = std::min(minInkX, x);
+                            maxInkX = std::max(maxInkX, x);
+                            minInkY = std::min(minInkY, y);
+                            maxInkY = std::max(maxInkY, y);
+                        }
+                    }
+                }
+                CHECK((maxInkX - minInkX) > 40 && (maxInkY - minInkY) > 25,
+                      "raw SMILES depiction spans 2D layout rather than collapsing at origin");
+            }
+
+            // PR #35 Fix 10: transient batch depictions evict on release while pinned templates stay.
+            {
+                const int baseCount = ChemImageProvider::storedStructureCount();
+                const QString kPinned = ChemImageProvider::internStructure(QStringLiteral("CCO"), false);
+                const QString kBatch1 = ChemImageProvider::retainBatchStructure(QStringLiteral("CCCC"));
+                const QString kBatchShared = ChemImageProvider::retainBatchStructure(QStringLiteral("CCO"));
+                CHECK(!kPinned.isEmpty() && !kBatch1.isEmpty() && kBatchShared == kPinned &&
+                      ChemImageProvider::storedStructureCount() == baseCount + 2,
+                      "ChemImageProvider retains pinned and batch structures distinctly");
+                ChemImageProvider::releaseBatchStructures({kBatch1, kBatchShared});
+                CHECK(ChemImageProvider::storedStructureCount() == baseCount + 1,
+                      "releaseBatchStructures evicts unpinned batch entry while keeping pinned template");
+            }
         }
     }
 

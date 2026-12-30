@@ -912,16 +912,22 @@ void RenderScene::paintBonds(QPainter* painter, double ptToModel) const {
         if (!startFound || !endFound) continue;
 
         const QPointF d = endPos - startPos;
-        auto hidden = [&](const AtomPrim& atomPrim, const QString& label) {
+        auto hidden = [&](const AtomPrim& atomPrim, const QString& label, double dirY) {
             if (label.isEmpty()) return 0.0;
             const double hw = (measureAtomLabel(atomPrim, label).width() / 2 + padPt) * ptToModel;
-            const double hh = (aMetrics.ascent() / 2 + padPt) * ptToModel;
+            double halfHPt = aMetrics.ascent() / 2;
+            if (dirY > 0.0 && hasChemicalHydrogenSubscript(atomPrim, label)) {
+                const double subBottomPt = (aMetrics.ascent() - aMetrics.descent()) * 0.5
+                                         + aMetrics.ascent() * kSubscriptDropFactor;
+                halfHPt = std::max(halfHPt, subBottomPt);
+            }
+            const double hh = (halfHPt + padPt) * ptToModel;
             const double tx = std::abs(d.x()) > 1e-9 ? hw / std::abs(d.x()) : 1e9;
             const double ty = std::abs(d.y()) > 1e-9 ? hh / std::abs(d.y()) : 1e9;
             return std::min(tx, ty);
         };
-        const double t0 = hidden(startAtomPrim, startLabel);
-        const double t1 = hidden(endAtomPrim, endLabel);
+        const double t0 = hidden(startAtomPrim, startLabel, d.y());
+        const double t1 = hidden(endAtomPrim, endLabel, -d.y());
         if (t0 + t1 >= 1.0) continue;
         endPos = startPos + d * (1.0 - t1);
         startPos = startPos + d * t0;

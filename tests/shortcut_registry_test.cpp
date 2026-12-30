@@ -282,6 +282,23 @@ static void testConflictsPersistenceAndIO() {
               "bare '-' conflicts only with atom.charge_minus, not via empty QKeySequence match");
         CHECK(!cf.checkConflict(QStringLiteral("atom.charge_plus"), QStringLiteral("+")).value(QStringLiteral("hasConflict")).toBool(),
               "bare '+' does not false-conflict with atom.charge_minus");
+
+        // PR #35 Fix 9: Keypad (Num+) bindings are rejected for canvas actions but allowed for window_app actions.
+        CHECK(!cf.assignBinding(QStringLiteral("bond.single"), QStringLiteral("Num+4"), true) &&
+                  !cf.lastError().isEmpty(),
+              "assignBinding rejects Num+4 keypad binding for canvas hover_bond action");
+        const QString numJsonPath = cfTmp.filePath(QStringLiteral("num_canvas.json"));
+        {
+            const QByteArray payload = "{\"schemaVersion\":1,\"activeProfile\":\"default\",\"profiles\":{\"default\":{\"bond.single\":\"Num+4\"}}}";
+            QFile nf(numJsonPath);
+            CHECK(nf.open(QIODevice::WriteOnly), "open num_canvas.json fixture");
+            CHECK(nf.write(payload) == payload.size(), "write num_canvas.json fixture");
+            nf.close();
+        }
+        CHECK(!cf.importKeymapJson(numJsonPath) && !cf.lastError().isEmpty(),
+              "importKeymapJson rejects Num+4 keypad binding for canvas action");
+        CHECK(cf.assignBinding(QStringLiteral("app.clean_2d"), QStringLiteral("Ctrl+Num+2"), true),
+              "window_app action still accepts Ctrl+Num+2 binding");
     }
 }
 

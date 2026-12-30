@@ -1,6 +1,7 @@
 // tests/sdf_batch_test.cpp
 // Standalone tests for SdfBatch (chem-core.js migration, sub-project 5c).
 #include <cstdio>
+#include <QElapsedTimer>
 #include "app/molecule/EditableMolecule.h"
 #include "app/molecule/SdfBatch.h"
 #include "indigo.h"
@@ -281,6 +282,28 @@ static void test_reactionRecords() {
           "a valid reaction record with reactants and products loads");
 }
 
+static void test_dodecahedraneThumbnailFast() {
+    std::printf("--- Test 12: C20H20 polycyclic cage thumbnail completes without SSSR hang ---\n");
+    const unsigned long long own = indigoAllocSessionId();
+    indigoSetSessionId(own);
+    const int m = indigoLoadMoleculeFromString("C12C3C4C5C1C6C7C2C8C3C9C4C%10C5C6C%11C7C8C9C%10%11");
+    CHECK(m >= 0, "dodecahedrane SMILES loads");
+    if (m < 0) { indigoReleaseSessionId(own); return; }
+    indigoLayout(m);
+    const QString mf = QString::fromUtf8(indigoMolfile(m));
+    indigoFree(m);
+    indigoReleaseSessionId(own);
+
+    QElapsedTimer timer;
+    timer.start();
+    const SdfBatch::Thumbnail thumb = SdfBatch::thumbnailFromMolfile(mf);
+    const qint64 elapsedMs = timer.elapsed();
+    CHECK(thumb.atoms.size() == 20 && thumb.bonds.size() == 30,
+          "dodecahedrane thumbnail has 20 atoms and 30 bonds");
+    CHECK(elapsedMs < 2000,
+          "dodecahedrane thumbnail builds in O(V+E) without SSSR hang (< 2000 ms)");
+}
+
 int main() {
     unsigned long long session = indigoAllocSessionId();
     indigoSetSessionId(session);
@@ -298,6 +321,7 @@ int main() {
     test_realign();
     test_realignEmptyVsEmpty();
     test_reactionRecords();
+    test_dodecahedraneThumbnailFast();
 
     indigoReleaseSessionId(session);
     std::printf("Summary: %d passed, %d failed.\n", g_pass, g_fail);

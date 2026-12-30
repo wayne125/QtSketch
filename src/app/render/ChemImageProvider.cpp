@@ -30,7 +30,20 @@ namespace {
 struct StoredStructure {
     QString data;
     bool isFunctionalGroup = false;
+    bool pinned = false;
+    int batchRefCount = 0;
 };
+
+QString computeStructureKey(const QString& data, bool isFunctionalGroup) {
+    const QString trimmed = data.trimmed();
+    if (trimmed.isEmpty()) return QString();
+    QByteArray payload;
+    payload.reserve(trimmed.size() + 8);
+    payload.append(isFunctionalGroup ? "FG:" : "MOL:");
+    payload.append(trimmed.toUtf8());
+    return QString::fromLatin1(
+        QCryptographicHash::hash(payload, QCryptographicHash::Sha1).toHex().left(20));
+}
 
 QMutex g_storeMutex;
 QHash<QString, StoredStructure> g_structureStore;
@@ -435,21 +448,64 @@ QQuickImageResponse* ChemImageProvider::requestImageResponse(const QString& id,
 }
 
 QString ChemImageProvider::internStructure(const QString& data, bool isFunctionalGroup) {
-    const QString trimmed = data.trimmed();
-    if (trimmed.isEmpty()) return QString();
-
-    QByteArray payload;
-    payload.reserve(trimmed.size() + 8);
-    payload.append(isFunctionalGroup ? "FG:" : "MOL:");
-    payload.append(trimmed.toUtf8());
-    const QString key = QString::fromLatin1(
-        QCryptographicHash::hash(payload, QCryptographicHash::Sha1).toHex().left(20));
+    const QString key = computeStructureKey(data, isFunctionalGroup);
+    if (key.isEmpty()) return QString();
 
     QMutexLocker lock(&g_storeMutex);
-    if (!g_structureStore.contains(key)) {
-        g_structureStore.insert(key, StoredStructure{data, isFunctionalGroup});
+    auto it = g_structureStore.find(key);
+    if (it == g_structureStore.end()) {
+        g_structureStore.insert(key, StoredStructure{data, isFunctionalGroup, /*pinned=*/true, /*batchRefCount=*/0});
+    } else {
+        it->pinned = true;
     }
     return key;
+}
+
+QString ChemImageProvider::retainBatchStructure(const QString& data) {
+    const QString key = computeStructureKey(data, false);
+    if (key.isEmpty()) return QString();
+
+    QMutexLocker lock(&g_storeMutex);
+    auto it = g_structureStore.find(key);
+    if (it == g_structureStore.end()) {
+        g_structureStore.insert(key, StoredStructure{data, /*isFunctionalGroup=*/false, /*pinned=*/false, /*batchRefCount=*/1});
+    } else {
+        ++(it->batchRefCount);
+    }
+    return key;
+}
+
+void ChemImageProvider::releaseBatchStructures(const QStringList& keys) {
+    if (keys.isEmpty()) return;
+    QStringList evictedKeys;
+    {
+        QMutexLocker lock(&g_storeMutex);
+        for (const QString& key : keys) {
+            auto it = g_structureStore.find(key);
+            if (it == g_structureStore.end()) continue;
+            if (it->batchRefCount > 0) --(it->batchRefCount);
+            if (it->batchRefCount <= 0 && !it->pinned) {
+                g_structureStore.erase(it);
+                evictedKeys.append(key);
+            }
+        }
+    }
+    if (evictedKeys.isEmpty()) return;
+    QMutexLocker cacheLock(&g_imageCacheMutex);
+    for (const QString& evicted : evictedKeys) {
+        const QString prefix = evicted + QLatin1Char('|');
+        for (int i = g_imageCacheOrder.size() - 1; i >= 0; --i) {
+            if (g_imageCacheOrder[i].startsWith(prefix)) {
+                g_imageCache.remove(g_imageCacheOrder[i]);
+                g_imageCacheOrder.removeAt(i);
+            }
+        }
+    }
+}
+
+int ChemImageProvider::storedStructureCount() {
+    QMutexLocker lock(&g_storeMutex);
+    return g_structureStore.size();
 }
 
 QImage ChemImageProvider::renderStructureImage(const QString& data,
@@ -465,6 +521,7 @@ QImage ChemImageProvider::renderStructureImage(const QString& data,
             }
         }
         EditableMolecule mol(data);
+        mol.ensure2dCoordinates();
         return renderMoleculeToCard(mol, isFunctionalGroup, targetSize, darkMode);
     } catch (...) {
         const int w = std::clamp(targetSize.width() > 0 ? targetSize.width() : 288, 32, 2048);

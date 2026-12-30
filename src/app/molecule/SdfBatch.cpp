@@ -2,9 +2,10 @@
 #include "SdfBatch.h"
 #include "../IndigoLoad.h"
 #include "EditableMolecule.h"
-#include "RenderPrimitives.h"
 #include "indigo.h"
 #include <algorithm>
+#include <cmath>
+#include <QPointF>
 #include <QRegularExpression>
 
 SdfBatch::SdfBatch() {
@@ -23,28 +24,66 @@ static SdfBatch::Thumbnail buildThumbnail(const QString& molfileText) {
     SdfBatch::Thumbnail thumb;
     EditableMolecule mol(molfileText);
     if (!mol.isValid()) return thumb;
-    RenderPrimitives rp = RenderPrimitiveBuilder::build(mol, /*showExplicitH=*/false);
-    if (!rp.bbox.valid) return thumb;
 
-    double w = rp.bbox.maxX - rp.bbox.minX; if (w == 0.0) w = 1.0;
-    double h = rp.bbox.maxY - rp.bbox.minY; if (h == 0.0) h = 1.0;
+    // Build thumbnails directly from atoms/bonds in O(V+E) without calling
+    // RenderPrimitiveBuilder::build(), avoiding unbounded Indigo SSSR ring perception
+    // on polycyclic cages (e.g. C20H20 dodecahedrane).
+    const QList<AtomId> atomIds = mol.atomIdsInIndigoOrder();
+    if (atomIds.isEmpty()) return thumb;
+
+    struct RawAtom {
+        AtomId id;
+        double x;
+        double y;
+        QString symbol;
+    };
+    QList<RawAtom> rawAtoms;
+    rawAtoms.reserve(atomIds.size());
+    double minX = 0.0, maxX = 0.0, minY = 0.0, maxY = 0.0;
+    bool haveBbox = false;
+    for (AtomId aid : atomIds) {
+        double x = 0.0, y = 0.0;
+        if (!mol.atomPos(aid, x, y) || !std::isfinite(x) || !std::isfinite(y)) continue;
+        if (!haveBbox) {
+            minX = maxX = x;
+            minY = maxY = y;
+            haveBbox = true;
+        } else {
+            minX = std::min(minX, x);
+            maxX = std::max(maxX, x);
+            minY = std::min(minY, y);
+            maxY = std::max(maxY, y);
+        }
+        rawAtoms.append(RawAtom{aid, x, y, mol.atomSymbol(aid)});
+    }
+    if (!haveBbox) return thumb;
+
+    double w = maxX - minX; if (w == 0.0) w = 1.0;
+    double h = maxY - minY; if (h == 0.0) h = 1.0;
     const double pad = 0.1;
-    double scale = (1.0 - 2.0 * pad) / std::max(w, h);
-    double offX = pad + (1.0 - 2.0 * pad - w * scale) / 2.0;
-    double offY = pad + (1.0 - 2.0 * pad - h * scale) / 2.0;
+    const double scale = (1.0 - 2.0 * pad) / std::max(w, h);
+    const double offX = pad + (1.0 - 2.0 * pad - w * scale) / 2.0;
+    const double offY = pad + (1.0 - 2.0 * pad - h * scale) / 2.0;
 
     QHash<AtomId, QPointF> normalizedPos;
-    for (const AtomPrim& a : rp.atoms) {
-        double nx = offX + (a.x - rp.bbox.minX) * scale;
-        double ny = offY + (a.y - rp.bbox.minY) * scale;
+    normalizedPos.reserve(rawAtoms.size());
+    thumb.atoms.reserve(rawAtoms.size());
+    for (const RawAtom& a : rawAtoms) {
+        const double nx = offX + (a.x - minX) * scale;
+        const double ny = offY + (a.y - minY) * scale;
         normalizedPos.insert(a.id, QPointF(nx, ny));
-        thumb.atoms.append(SdfBatch::ThumbnailAtom{nx, ny, a.element});
+        thumb.atoms.append(SdfBatch::ThumbnailAtom{nx, ny, a.symbol});
     }
-    for (const BondPrim& b : rp.bonds) {
-        if (!normalizedPos.contains(b.begin) || !normalizedPos.contains(b.end)) continue;
-        QPointF p1 = normalizedPos.value(b.begin);
-        QPointF p2 = normalizedPos.value(b.end);
-        thumb.bonds.append(SdfBatch::ThumbnailBond{p1.x(), p1.y(), p2.x(), p2.y(), b.type});
+
+    const QList<BondId> bondIds = mol.bondIdsInIndigoOrder();
+    thumb.bonds.reserve(bondIds.size());
+    for (BondId bid : bondIds) {
+        AtomId a1 = -1, a2 = -1;
+        if (!mol.bondEndpoints(bid, a1, a2)) continue;
+        if (!normalizedPos.contains(a1) || !normalizedPos.contains(a2)) continue;
+        const QPointF p1 = normalizedPos.value(a1);
+        const QPointF p2 = normalizedPos.value(a2);
+        thumb.bonds.append(SdfBatch::ThumbnailBond{p1.x(), p1.y(), p2.x(), p2.y(), mol.bondOrder(bid)});
     }
     return thumb;
 }

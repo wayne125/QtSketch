@@ -92,6 +92,7 @@ private:
     static bool scopesOverlap(const ShortcutActionDef& a, const ShortcutActionDef& b);
     static bool sequencesConflict(const QString& seqA, const QString& seqB);
     static bool isReservedCanvasSequence(const QString& normSeq);
+    static bool hasKeypadStroke(const QString& normSeq);
     static bool validateKeymapJson(const QJsonObject& obj, QString* outError);
     static bool validateKeymapHeader(const QJsonObject& obj, QString* outError);
     static bool validateProfileMap(const QString& profileName, const QJsonObject& mapObj,

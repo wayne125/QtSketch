@@ -89,6 +89,7 @@ ColumnLayout {
     }
 
     Component.onCompleted: refreshRows()
+    onVisibleChanged: { if (!visible) cancelRecording() }
     onTableGroupChanged: { cancelRecording(); refreshRows() }
     onFilterTextChanged: refreshRows()
 
@@ -129,12 +130,12 @@ ColumnLayout {
         Layout.preferredHeight: 0
         Layout.maximumWidth: 0
         Layout.maximumHeight: 0
-        focus: root.recordingId !== "" && root.pendingSeq === ""
+        focus: root.visible && root.recordingId !== "" && root.pendingSeq === ""
         Keys.onShortcutOverride: (event) => {
-            if (root.recordingId !== "" && root.pendingSeq === "") event.accepted = true
+            if (root.visible && root.recordingId !== "" && root.pendingSeq === "") event.accepted = true
         }
         Keys.onPressed: (event) => {
-            if (root.recordingId === "" || root.pendingSeq !== "") return
+            if (!root.visible || root.recordingId === "" || root.pendingSeq !== "") return
             event.accepted = true
             root.handleCapturedKey(event.key, event.modifiers)
         }

@@ -6,6 +6,7 @@
 #include <QImage>
 #include <QSize>
 #include <QString>
+#include <QStringList>
 
 // Asynchronous QML image provider ("image://chem/<key>?dark=0|1") backed by
 // EditableMolecule + RenderPrimitiveBuilder + RenderScene.
@@ -23,11 +24,18 @@ public:
     QQuickImageResponse* requestImageResponse(const QString& id,
                                               const QSize& requestedSize) override;
 
-    // Registers a structure (Molfile, RXNfile, SMILES, or KET JSON) in the
-    // thread-safe content-addressed store and returns its deterministic hex key.
+    // Registers a pinned structure (template / user template) in the thread-safe
+    // content-addressed store and returns its deterministic hex key.
     // Set isFunctionalGroup=true for substituent templates whose M SAP attachment
     // atom connects to a parent molecule.
     static QString internStructure(const QString& data, bool isFunctionalGroup = false);
+
+    // Registers a transient SDF/batch record depiction with reference counting.
+    // Matching keys are evicted from both structure store and rendered image cache
+    // once all owning batches call releaseBatchStructures() (unless also pinned).
+    static QString retainBatchStructure(const QString& data);
+    static void releaseBatchStructures(const QStringList& keys);
+    static int storedStructureCount();
 
     // Synchronous depiction helper (safe to call from worker threads or tests;
     // allocates and releases its own Indigo session for the call).

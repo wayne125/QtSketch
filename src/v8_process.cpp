@@ -44,7 +44,9 @@ V8Process::V8Process(QObject *parent, TemplateLibrary* templateLibrary)
     });
 }
 
-V8Process::~V8Process() = default;
+V8Process::~V8Process() {
+    ChemImageProvider::releaseBatchStructures(m_batchDepictionKeys);
+}
 
 double V8Process::bondLength() const {
     return m_docState->drawingStyle().bondLength;
@@ -107,9 +109,11 @@ void V8Process::applyLocalState(const QString &resultTag) {
     emit pageSettingsChanged();
 }
 
-QString V8Process::buildSdfBatchListJson() const {
+QString V8Process::buildSdfBatchListJson() {
     int count = m_sdfBatch.recordCount();
     int limit = std::min(count, 500);
+    QStringList newKeys;
+    newKeys.reserve(limit);
     QJsonArray records;
     for (int i = 0; i < limit; ++i) {
         SdfBatch::Thumbnail thumb = m_sdfBatch.thumbnailAt(i);
@@ -138,9 +142,14 @@ QString V8Process::buildSdfBatchListJson() const {
         rec["index"] = i;
         rec["label"] = m_sdfBatch.labelAt(i);
         rec["thumb"] = thumbObj;
-        rec["imgKey"] = ChemImageProvider::internStructure(m_sdfBatch.molfileAt(i), false);
+        const QString key = ChemImageProvider::retainBatchStructure(m_sdfBatch.molfileAt(i));
+        if (!key.isEmpty()) newKeys.append(key);
+        rec["imgKey"] = key;
         records.append(rec);
     }
+    // Release previous batch keys AFTER retaining the new set so unchanged records stay cached.
+    ChemImageProvider::releaseBatchStructures(m_batchDepictionKeys);
+    m_batchDepictionKeys = std::move(newKeys);
     QJsonObject root;
     root["count"] = count;
     root["records"] = records;

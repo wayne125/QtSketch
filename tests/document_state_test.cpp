@@ -8079,6 +8079,25 @@ static void test_phase3DualUndoBudget() {
         CHECK(ext.estimatedBytes() >= 1024ULL * 1024ULL,
               "ExtensionData::estimatedBytes counts variable-length SDF field UTF-16 payload");
     }
+    // PR #35: deserializeMol registers data & sdfFields in retainedPayloads so shared copies
+    // across consecutive loads count once instead of double-charging the undo budget.
+    {
+        DocumentState doc;
+        doc.setUndoLimits(200, 6ULL * 1024ULL * 1024ULL); // 6 MiB
+        EditableMolecule src;
+        src.addAtom(QStringLiteral("C"), 0.0, 0.0);
+        const StringResult mf = src.toMolfile();
+        CHECK(mf.success, "deserializeMol shared-budget setup: molfile built");
+        SdfFields sharedFields;
+        sharedFields.append({QStringLiteral("PAYLOAD"), QString(2 * 1024 * 1024, QLatin1Char('S'))}); // 4 MiB UTF-16
+        CHECK(doc.deserializeMol(mf.value, false, false, sharedFields),
+              "deserializeMol shared-budget: first load succeeds");
+        CHECK(doc.deserializeMol(mf.value, false, false, sharedFields),
+              "deserializeMol shared-budget: second load with shared 4 MiB payload succeeds");
+        CHECK(doc.historyCount() == 2 && doc.currentHistoryBytes() >= 4ULL * 1024ULL * 1024ULL &&
+                  doc.currentHistoryBytes() < 6ULL * 1024ULL * 1024ULL,
+              "deserializeMol counts shared 4 MiB SDF payload once across two loads under 6 MiB cap");
+    }
 }
 
 static void test_phase3SnapshotLeakAndCommitMoveBytes() {
@@ -8101,7 +8120,8 @@ static void test_phase3SnapshotLeakAndCommitMoveBytes() {
         CHECK(doc.molecule().takePendingSnapshotBytes() == 0,
               "snapshotLeak: failed spliceStructures leaves zero pending snapshot bytes");
     }
-    // Failed ProjectFile::fromJson must not leave pending snapshot bytes on the destination molecule.
+    // Failed ProjectFile::fromJson must not leave pending snapshot bytes or payloads on the
+    // destination molecule when rollback executes after the chemistry parse gate.
     {
         EditableMolecule dst;
         const QByteArray img512k(512 * 1024, 'P');
@@ -8109,9 +8129,17 @@ static void test_phase3SnapshotLeakAndCommitMoveBytes() {
         dst.addImage(0.0, 0.0, 1.0, 1.0, img512k);
         DrawingStyle style;
         PageSettings page;
-        const bool ok = ProjectFile::fromJson(QJsonObject{}, dst, style, page);
-        CHECK(!ok && dst.takePendingSnapshotBytes() == 0,
-              "snapshotLeak: failed ProjectFile::fromJson leaves zero pending snapshot bytes");
+        QJsonObject badJson = ProjectFile::toJson(dst, style, page);
+        QJsonObject chem = badJson.value(QStringLiteral("chemistry")).toObject();
+        chem.insert(QStringLiteral("molfile"), 42); // non-string molfile fails AFTER untrackedSnapshot()
+        badJson.insert(QStringLiteral("chemistry"), chem);
+        (void)dst.takePendingSnapshotBytes();
+        (void)dst.takePendingSnapshotPayloads();
+        const bool ok = ProjectFile::fromJson(badJson, dst, style, page);
+        CHECK(!ok && dst.atomCount() == 1 && dst.imageCount() == 1 &&
+                  dst.takePendingSnapshotBytes() == 0 &&
+                  dst.takePendingSnapshotPayloads().isEmpty(),
+              "snapshotLeak: failed ProjectFile::fromJson rollback leaves zero pending snapshot bytes/payloads");
     }
     // A refused label change must not leave its snapshot bytes pending for the next command.
     {

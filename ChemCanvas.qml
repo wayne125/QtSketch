@@ -603,7 +603,7 @@ Item {
                 const atomObj = sketch.primitives.atomsById ? sketch.primitives.atomsById[String(targetId)] : null
                 const ax = atomObj ? atomObj.x : 0
                 const ay = atomObj ? atomObj.y : 0
-                sketch.insertFunctionalGroup(resolved.payload, ax, ay, targetId, AppController.fgFullStructure)
+                sketch.insertFunctionalGroup("FG_" + resolved.payload, ax, ay, targetId, AppController.fgFullStructure)
                 refresh()
                 event.accepted = true
                 return

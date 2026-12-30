@@ -5976,13 +5976,15 @@ bool DocumentState::deserializeMol(const QString& data, bool centerOnPage, bool 
     auto before = std::make_shared<MoleculeSnapshot>(mol.snapshot());
     auto beforeBio = std::make_shared<BiopolymerState>(m_biopolymerState);
     const QList<AnnotationLink> beforeLinks = m_annotationLinks;
-    size_t sdfBytes = 0;
-    for (const auto& field : sdfFields) {
-        sdfBytes += sizeof(field) + static_cast<size_t>(field.first.size() + field.second.size()) * 2;
-    }
     EditCommand cmd;
     cmd.biopolymerAuthoritative = true;
-    cmd.estimatedBytes = beforeBio->estimatedBytes() + static_cast<size_t>(data.size()) * 2 + sdfBytes;
+    cmd.estimatedBytes = beforeBio->estimatedBytes()
+        + static_cast<size_t>(sdfFields.size()) * sizeof(QPair<QString, QString>);
+    cmd.retainedPayloads.addString(data);
+    for (const auto& field : sdfFields) {
+        cmd.retainedPayloads.addString(field.first);
+        cmd.retainedPayloads.addString(field.second);
+    }
     cmd.execute = [this, &mol, data, centerOnPage, preserveExtensions, sdfFields, beforeLinks]() {
         QHash<AtomId, AtomId> atomRemap;
         mol.loadFrom(data, preserveExtensions, preserveExtensions,

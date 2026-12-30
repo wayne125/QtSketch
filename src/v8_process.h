@@ -256,7 +256,7 @@ private:
     // realignSdfBatch. `count` is m_sdfBatch's true,
     // uncapped record count; the `records` array itself is capped at the first 500 entries,
     // matching the real code's own Math.min(count, 500) exactly.
-    QString buildSdfBatchListJson() const;
+    QString buildSdfBatchListJson();
 
     std::unique_ptr<DocumentState> m_docState;   // always non-null; every document is C++-engine now
     TemplateLibrary* m_templateLibrary = nullptr;   // non-owning; null unless passed in at construction
@@ -268,6 +268,7 @@ private:
     SdfBatch m_sdfBatch;          // C++-engine-only staged batch, mirrors the JS worker's module-level
                                   // _sdfBatchRecords (40-serialize.js). Chemistry/Indigo work is
                                   // already fully implemented and tested in SdfBatch itself.
+    QStringList m_batchDepictionKeys;
 
     enum class PendingMode {
         WholeDoc,

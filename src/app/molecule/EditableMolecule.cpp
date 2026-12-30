@@ -32,6 +32,13 @@ EditableMolecule::EditableMolecule(const QString& initialStructure) {
     captureEzIntent({});
 }
 
+bool EditableMolecule::ensure2dCoordinates() {
+    activateSession();
+    if (m_mol < 0) return false;
+    if (!needs2dLayout(m_mol)) return true;
+    return indigoLayout(m_mol) >= 0;
+}
+
 int EditableMolecule::allocVertexId() {
     const int id = std::max(m_nextAtomId, m_nextSGroupId);
     m_nextAtomId = id + 1;

@@ -93,11 +93,34 @@ Item {
         const arrows = canvas.sketch.primitives.rxnArrows || []
         const threshold = Math.max(8, Theme.atomRadius * scale)
         const t2 = threshold * threshold
+        const ds = (canvas && canvas.docStyle) || ({})
+        const defStyle = ds.arrowHeadStyle || "filled"
+        const defaultMode = defStyle === "filled" ? "filled-triangle" : (defStyle === "open" ? "hollow-triangle" : "open-angle")
         for (let i = 0; i < arrows.length; ++i) {
             const ar = arrows[i]
             const p1 = canvas.chemToCanvas(ar.p1.x, ar.p1.y)
             const p2 = canvas.chemToCanvas(ar.p2.x, ar.p2.y)
-            if (pointLineDistanceSq(cx, cy, p1.x, p1.y, p2.x, p2.y) < t2) {
+            const mode = ar.mode || defaultMode
+            if (mode === "curved-mechanism") {
+                const dxArc = p2.x - p1.x
+                const dyArc = p2.y - p1.y
+                const ctrl = ar.curvature
+                    ? canvas.chemToCanvas(ar.curvature.x, ar.curvature.y)
+                    : { x: (p1.x + p2.x) * 0.5 + dyArc * 0.38, y: (p1.y + p2.y) * 0.5 - dxArc * 0.38 }
+                const steps = 16
+                let prevX = p1.x, prevY = p1.y
+                for (let s = 1; s <= steps; ++s) {
+                    const t = s / steps
+                    const u = 1.0 - t
+                    const curX = u * u * p1.x + 2 * u * t * ctrl.x + t * t * p2.x
+                    const curY = u * u * p1.y + 2 * u * t * ctrl.y + t * t * p2.y
+                    if (pointLineDistanceSq(cx, cy, prevX, prevY, curX, curY) < t2) {
+                        return ar.id
+                    }
+                    prevX = curX
+                    prevY = curY
+                }
+            } else if (pointLineDistanceSq(cx, cy, p1.x, p1.y, p2.x, p2.y) < t2) {
                 return ar.id
             }
         }
