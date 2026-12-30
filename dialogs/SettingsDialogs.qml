@@ -27,21 +27,43 @@ Item {
         readonly property var targetDoc: currentDocId >= 0 ? DocumentManager.documentFor(currentDocId) : win.activeSketch
 
         function _stylePatch(obj) {
+            if (!_flushingFields) _flushPendingFields()
             SettingsService.patchDraftStyle(obj)
         }
         function _pagePatch(obj) {
+            if (!_flushingFields) _flushPendingFields()
             SettingsService.patchDraftPage(obj)
+        }
+        function _fmtFixed(val, dec) {
+            const num = Number(val)
+            const s = (Number.isFinite(num) ? num : 0).toFixed(dec)
+            const dp = Qt.locale().decimalPoint || "."
+            return dp !== "." ? s.replace(".", dp) : s
+        }
+        function _parseNum(txt) {
+            const s = String(txt === undefined || txt === null ? "" : txt).trim()
+            if (s.length === 0) return NaN
+            try {
+                const v = Number.fromLocaleString(Qt.locale(), s)
+                if (Number.isFinite(v)) return v
+            } catch (e) {
+            }
+            const dp = Qt.locale().decimalPoint || "."
+            const norm = (dp !== ".") ? s.split(dp).join(".") : s
+            const fallback = Number(norm)
+            return Number.isFinite(fallback) ? fallback : NaN
         }
         function _fmtLen(ptVal) {
             const v = SettingsService.convertLength(ptVal, "pt", activeUnit)
             const dec = activeUnit === "in" ? 4 : (activeUnit === "cm" ? 3 : 2)
-            return Number.isFinite(v) ? v.toFixed(dec) : "0.00"
+            return _fmtFixed(Number.isFinite(v) ? v : 0, dec)
         }
         function _fmtBondLen(draftBl, unit) {
             // Parameter `draftBl` creates a reactive dependency on SettingsService.draftBondLength.
-            if (!Number.isFinite(draftBl)) return "0.00"
+            const dec = unit === "in" ? 3 : 2
+            if (!Number.isFinite(draftBl)) return _fmtFixed(0, dec)
             const v = SettingsService.draftBondLengthInUnit(unit)
-            return Number.isFinite(v) ? v.toFixed(unit === "in" ? 3 : 2) : "0.00"
+            return _fmtFixed(Number.isFinite(v) ? v : 0, dec)
         }
         function _draftModelScaleMm() {
             const s = SettingsService.draftStyleMap && SettingsService.draftStyleMap.modelToMmScale
@@ -62,7 +84,7 @@ Item {
             return Math.ceil(SettingsService.convertLength(maxPt, "pt", activeUnit) * 100) / 100
         }
         function _parseToPt(txt) {
-            const n = parseFloat(txt)
+            const n = _parseNum(txt)
             return Number.isFinite(n) ? SettingsService.convertLength(n, activeUnit, "pt") : NaN
         }
         function _editableFields() {
@@ -148,6 +170,7 @@ Item {
                     model: ["pt", "mm", "cm", "in"]
                     currentIndex: Math.max(0, model.indexOf(settingsDialog.activeUnit))
                     onActivated: {
+                        if (!settingsDialog._flushingFields) settingsDialog._flushPendingFields()
                         settingsDialog.activeUnit = currentText
                         settingsDialog._stylePatch({ preferredLengthUnit: currentText })
                         settingsDialog._resetEditedFlags()
@@ -190,7 +213,10 @@ Item {
                                     if (!_userEdited) return
                                     _userEdited = false
                                     if (acceptableInput) {
-                                        SettingsService.setDraftBondLengthInUnit(parseFloat(text), settingsDialog.activeUnit)
+                                        const v = settingsDialog._parseNum(text)
+                                        if (Number.isFinite(v)) {
+                                            SettingsService.setDraftBondLengthInUnit(v, settingsDialog.activeUnit)
+                                        }
                                     }
                                 }
                                 onEditingFinished: commitEdit()
@@ -279,11 +305,14 @@ Item {
                                 function commitEdit() {
                                     if (!_userEdited) return
                                     _userEdited = false
-                                    if (acceptableInput) settingsDialog._stylePatch({ bondSpacingPct: parseFloat(text) })
+                                    if (acceptableInput) {
+                                        const v = settingsDialog._parseNum(text)
+                                        if (Number.isFinite(v)) settingsDialog._stylePatch({ bondSpacingPct: v })
+                                    }
                                 }
                                 onEditingFinished: commitEdit()
                                 Binding on text {
-                                    value: (SettingsService.draftStyleMap.bondSpacingPct || 18.0).toFixed(1)
+                                    value: settingsDialog._fmtFixed(SettingsService.draftStyleMap.bondSpacingPct || 18.0, 1)
                                     when: !tfBondSpacing.activeFocus
                                     restoreMode: Binding.RestoreNone
                                 }
@@ -301,11 +330,14 @@ Item {
                                 function commitEdit() {
                                     if (!_userEdited) return
                                     _userEdited = false
-                                    if (acceptableInput) settingsDialog._stylePatch({ hashSpacingPt: parseFloat(text) })
+                                    if (acceptableInput) {
+                                        const v = settingsDialog._parseNum(text)
+                                        if (Number.isFinite(v)) settingsDialog._stylePatch({ hashSpacingPt: v })
+                                    }
                                 }
                                 onEditingFinished: commitEdit()
                                 Binding on text {
-                                    value: (SettingsService.draftStyleMap.hashSpacingPt || 2.5).toFixed(2)
+                                    value: settingsDialog._fmtFixed(SettingsService.draftStyleMap.hashSpacingPt || 2.5, 2)
                                     when: !tfHashSpacing.activeFocus
                                     restoreMode: Binding.RestoreNone
                                 }
@@ -323,11 +355,14 @@ Item {
                                 function commitEdit() {
                                     if (!_userEdited) return
                                     _userEdited = false
-                                    if (acceptableInput) settingsDialog._stylePatch({ marginWidthPt: parseFloat(text) })
+                                    if (acceptableInput) {
+                                        const v = settingsDialog._parseNum(text)
+                                        if (Number.isFinite(v)) settingsDialog._stylePatch({ marginWidthPt: v })
+                                    }
                                 }
                                 onEditingFinished: commitEdit()
                                 Binding on text {
-                                    value: (SettingsService.draftStyleMap.marginWidthPt !== undefined ? SettingsService.draftStyleMap.marginWidthPt : 1.6).toFixed(2)
+                                    value: settingsDialog._fmtFixed(SettingsService.draftStyleMap.marginWidthPt !== undefined ? SettingsService.draftStyleMap.marginWidthPt : 1.6, 2)
                                     when: !tfMarginWidth.activeFocus
                                     restoreMode: Binding.RestoreNone
                                 }
@@ -345,11 +380,14 @@ Item {
                                 function commitEdit() {
                                     if (!_userEdited) return
                                     _userEdited = false
-                                    if (acceptableInput) settingsDialog._stylePatch({ chainAngleDeg: parseFloat(text) })
+                                    if (acceptableInput) {
+                                        const v = settingsDialog._parseNum(text)
+                                        if (Number.isFinite(v)) settingsDialog._stylePatch({ chainAngleDeg: v })
+                                    }
                                 }
                                 onEditingFinished: commitEdit()
                                 Binding on text {
-                                    value: (SettingsService.draftStyleMap.chainAngleDeg || 120.0).toFixed(1)
+                                    value: settingsDialog._fmtFixed(SettingsService.draftStyleMap.chainAngleDeg || 120.0, 1)
                                     when: !tfChainAngle.activeFocus
                                     restoreMode: Binding.RestoreNone
                                 }
@@ -412,11 +450,14 @@ Item {
                                 function commitEdit() {
                                     if (!_userEdited) return
                                     _userEdited = false
-                                    if (acceptableInput) settingsDialog._stylePatch({ atomFontSizePt: parseFloat(text) })
+                                    if (acceptableInput) {
+                                        const v = settingsDialog._parseNum(text)
+                                        if (Number.isFinite(v)) settingsDialog._stylePatch({ atomFontSizePt: v })
+                                    }
                                 }
                                 onEditingFinished: commitEdit()
                                 Binding on text {
-                                    value: (SettingsService.draftStyleMap.atomFontSizePt || 10.0).toFixed(1)
+                                    value: settingsDialog._fmtFixed(SettingsService.draftStyleMap.atomFontSizePt || 10.0, 1)
                                     when: !tfAtomSize.activeFocus
                                     restoreMode: Binding.RestoreNone
                                 }
@@ -454,11 +495,14 @@ Item {
                                 function commitEdit() {
                                     if (!_userEdited) return
                                     _userEdited = false
-                                    if (acceptableInput) settingsDialog._stylePatch({ captionFontSizePt: parseFloat(text) })
+                                    if (acceptableInput) {
+                                        const v = settingsDialog._parseNum(text)
+                                        if (Number.isFinite(v)) settingsDialog._stylePatch({ captionFontSizePt: v })
+                                    }
                                 }
                                 onEditingFinished: commitEdit()
                                 Binding on text {
-                                    value: (SettingsService.draftStyleMap.captionFontSizePt || 10.0).toFixed(1)
+                                    value: settingsDialog._fmtFixed(SettingsService.draftStyleMap.captionFontSizePt || 10.0, 1)
                                     when: !tfCapSize.activeFocus
                                     restoreMode: Binding.RestoreNone
                                 }
@@ -567,11 +611,14 @@ Item {
                                 function commitEdit() {
                                     if (!_userEdited) return
                                     _userEdited = false
-                                    if (acceptableInput) settingsDialog._stylePatch({ arrowHeadLengthPt: parseFloat(text) })
+                                    if (acceptableInput) {
+                                        const v = settingsDialog._parseNum(text)
+                                        if (Number.isFinite(v)) settingsDialog._stylePatch({ arrowHeadLengthPt: v })
+                                    }
                                 }
                                 onEditingFinished: commitEdit()
                                 Binding on text {
-                                    value: (SettingsService.draftStyleMap.arrowHeadLengthPt || 4.5).toFixed(2)
+                                    value: settingsDialog._fmtFixed(SettingsService.draftStyleMap.arrowHeadLengthPt || 4.5, 2)
                                     when: !tfArrowLen.activeFocus
                                     restoreMode: Binding.RestoreNone
                                 }
@@ -588,11 +635,14 @@ Item {
                                 function commitEdit() {
                                     if (!_userEdited) return
                                     _userEdited = false
-                                    if (acceptableInput) settingsDialog._stylePatch({ arrowHeadWidthPt: parseFloat(text) })
+                                    if (acceptableInput) {
+                                        const v = settingsDialog._parseNum(text)
+                                        if (Number.isFinite(v)) settingsDialog._stylePatch({ arrowHeadWidthPt: v })
+                                    }
                                 }
                                 onEditingFinished: commitEdit()
                                 Binding on text {
-                                    value: (SettingsService.draftStyleMap.arrowHeadWidthPt || 2.2).toFixed(2)
+                                    value: settingsDialog._fmtFixed(SettingsService.draftStyleMap.arrowHeadWidthPt || 2.2, 2)
                                     when: !tfArrowW.activeFocus
                                     restoreMode: Binding.RestoreNone
                                 }
@@ -619,11 +669,14 @@ Item {
                                 function commitEdit() {
                                     if (!_userEdited) return
                                     _userEdited = false
-                                    if (acceptableInput) settingsDialog._stylePatch({ rxnPlusSizePt: parseFloat(text) })
+                                    if (acceptableInput) {
+                                        const v = settingsDialog._parseNum(text)
+                                        if (Number.isFinite(v)) settingsDialog._stylePatch({ rxnPlusSizePt: v })
+                                    }
                                 }
                                 onEditingFinished: commitEdit()
                                 Binding on text {
-                                    value: (SettingsService.draftStyleMap.rxnPlusSizePt || 4.5).toFixed(2)
+                                    value: settingsDialog._fmtFixed(SettingsService.draftStyleMap.rxnPlusSizePt || 4.5, 2)
                                     when: !tfPlusSize.activeFocus
                                     restoreMode: Binding.RestoreNone
                                 }
@@ -651,11 +704,14 @@ Item {
                                 function commitEdit() {
                                     if (!_userEdited) return
                                     _userEdited = false
-                                    if (acceptableInput) settingsDialog._stylePatch({ bracketLipRatio: parseFloat(text) })
+                                    if (acceptableInput) {
+                                        const v = settingsDialog._parseNum(text)
+                                        if (Number.isFinite(v)) settingsDialog._stylePatch({ bracketLipRatio: v })
+                                    }
                                 }
                                 onEditingFinished: commitEdit()
                                 Binding on text {
-                                    value: (SettingsService.draftStyleMap.bracketLipRatio || 0.15).toFixed(2)
+                                    value: settingsDialog._fmtFixed(SettingsService.draftStyleMap.bracketLipRatio || 0.15, 2)
                                     when: !tfBrLip.activeFocus
                                     restoreMode: Binding.RestoreNone
                                 }
@@ -672,11 +728,14 @@ Item {
                                 function commitEdit() {
                                     if (!_userEdited) return
                                     _userEdited = false
-                                    if (acceptableInput) settingsDialog._stylePatch({ bracketPaddingPt: parseFloat(text) })
+                                    if (acceptableInput) {
+                                        const v = settingsDialog._parseNum(text)
+                                        if (Number.isFinite(v)) settingsDialog._stylePatch({ bracketPaddingPt: v })
+                                    }
                                 }
                                 onEditingFinished: commitEdit()
                                 Binding on text {
-                                    value: (SettingsService.draftStyleMap.bracketPaddingPt || 3.0).toFixed(2)
+                                    value: settingsDialog._fmtFixed(SettingsService.draftStyleMap.bracketPaddingPt || 3.0, 2)
                                     when: !tfBrPad.activeFocus
                                     restoreMode: Binding.RestoreNone
                                 }
@@ -739,11 +798,14 @@ Item {
                                 function commitEdit() {
                                     if (!_userEdited) return
                                     _userEdited = false
-                                    if (acceptableInput) SettingsService.draftPageWidth = parseFloat(text)
+                                    if (acceptableInput) {
+                                        const v = settingsDialog._parseNum(text)
+                                        if (Number.isFinite(v)) SettingsService.draftPageWidth = v
+                                    }
                                 }
                                 onEditingFinished: commitEdit()
                                 Binding on text {
-                                    value: SettingsService.draftPageWidth.toFixed(1)
+                                    value: settingsDialog._fmtFixed(SettingsService.draftPageWidth, 1)
                                     when: !tfPageWidth.activeFocus
                                     restoreMode: Binding.RestoreNone
                                 }
@@ -760,11 +822,14 @@ Item {
                                 function commitEdit() {
                                     if (!_userEdited) return
                                     _userEdited = false
-                                    if (acceptableInput) SettingsService.draftPageHeight = parseFloat(text)
+                                    if (acceptableInput) {
+                                        const v = settingsDialog._parseNum(text)
+                                        if (Number.isFinite(v)) SettingsService.draftPageHeight = v
+                                    }
                                 }
                                 onEditingFinished: commitEdit()
                                 Binding on text {
-                                    value: SettingsService.draftPageHeight.toFixed(1)
+                                    value: settingsDialog._fmtFixed(SettingsService.draftPageHeight, 1)
                                     when: !tfPageHeight.activeFocus
                                     restoreMode: Binding.RestoreNone
                                 }
@@ -791,11 +856,14 @@ Item {
                                 function commitEdit() {
                                     if (!_userEdited) return
                                     _userEdited = false
-                                    if (acceptableInput) SettingsService.draftMarginLeft = parseFloat(text)
+                                    if (acceptableInput) {
+                                        const v = settingsDialog._parseNum(text)
+                                        if (Number.isFinite(v)) SettingsService.draftMarginLeft = v
+                                    }
                                 }
                                 onEditingFinished: commitEdit()
                                 Binding on text {
-                                    value: SettingsService.draftMarginLeft.toFixed(1)
+                                    value: settingsDialog._fmtFixed(SettingsService.draftMarginLeft, 1)
                                     when: !tfMarginLeft.activeFocus
                                     restoreMode: Binding.RestoreNone
                                 }
@@ -811,11 +879,14 @@ Item {
                                 function commitEdit() {
                                     if (!_userEdited) return
                                     _userEdited = false
-                                    if (acceptableInput) SettingsService.draftMarginRight = parseFloat(text)
+                                    if (acceptableInput) {
+                                        const v = settingsDialog._parseNum(text)
+                                        if (Number.isFinite(v)) SettingsService.draftMarginRight = v
+                                    }
                                 }
                                 onEditingFinished: commitEdit()
                                 Binding on text {
-                                    value: SettingsService.draftMarginRight.toFixed(1)
+                                    value: settingsDialog._fmtFixed(SettingsService.draftMarginRight, 1)
                                     when: !tfMarginRight.activeFocus
                                     restoreMode: Binding.RestoreNone
                                 }
@@ -832,11 +903,14 @@ Item {
                                 function commitEdit() {
                                     if (!_userEdited) return
                                     _userEdited = false
-                                    if (acceptableInput) SettingsService.draftMarginTop = parseFloat(text)
+                                    if (acceptableInput) {
+                                        const v = settingsDialog._parseNum(text)
+                                        if (Number.isFinite(v)) SettingsService.draftMarginTop = v
+                                    }
                                 }
                                 onEditingFinished: commitEdit()
                                 Binding on text {
-                                    value: SettingsService.draftMarginTop.toFixed(1)
+                                    value: settingsDialog._fmtFixed(SettingsService.draftMarginTop, 1)
                                     when: !tfMarginTop.activeFocus
                                     restoreMode: Binding.RestoreNone
                                 }
@@ -852,11 +926,14 @@ Item {
                                 function commitEdit() {
                                     if (!_userEdited) return
                                     _userEdited = false
-                                    if (acceptableInput) SettingsService.draftMarginBottom = parseFloat(text)
+                                    if (acceptableInput) {
+                                        const v = settingsDialog._parseNum(text)
+                                        if (Number.isFinite(v)) SettingsService.draftMarginBottom = v
+                                    }
                                 }
                                 onEditingFinished: commitEdit()
                                 Binding on text {
-                                    value: SettingsService.draftMarginBottom.toFixed(1)
+                                    value: settingsDialog._fmtFixed(SettingsService.draftMarginBottom, 1)
                                     when: !tfMarginBottom.activeFocus
                                     restoreMode: Binding.RestoreNone
                                 }
@@ -891,11 +968,14 @@ Item {
                                 function commitEdit() {
                                     if (!_userEdited) return
                                     _userEdited = false
-                                    if (acceptableInput) settingsDialog._pagePatch({ gridSpacingMm: parseFloat(text) })
+                                    if (acceptableInput) {
+                                        const v = settingsDialog._parseNum(text)
+                                        if (Number.isFinite(v)) settingsDialog._pagePatch({ gridSpacingMm: v })
+                                    }
                                 }
                                 onEditingFinished: commitEdit()
                                 Binding on text {
-                                    value: (SettingsService.draftPageMap.gridSpacingMm || 5.0).toFixed(1)
+                                    value: settingsDialog._fmtFixed(SettingsService.draftPageMap.gridSpacingMm || 5.0, 1)
                                     when: !tfGridSpacing.activeFocus
                                     restoreMode: Binding.RestoreNone
                                 }
@@ -977,6 +1057,7 @@ Item {
                                     id: savePresetButton
                                     text: "Save Preset"
                                     onClicked: {
+                                        if (!settingsDialog._flushingFields) settingsDialog._flushPendingFields()
                                         const name = presetNameField.text.trim()
                                         if (name !== "" && SettingsService.savePreset(name)) {
                                             presetNameField.text = ""
@@ -995,7 +1076,10 @@ Item {
                         }
                         Button {
                             text: "Export .qtsstyle.json…"
-                            onClicked: exportStyleDialog.open()
+                            onClicked: {
+                                if (!settingsDialog._flushingFields) settingsDialog._flushPendingFields()
+                                exportStyleDialog.open()
+                            }
                         }
                         Item { Layout.fillWidth: true }
                         Button {

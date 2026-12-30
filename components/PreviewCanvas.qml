@@ -125,25 +125,108 @@ Canvas {
         const capBold = !!(ds && ds.captionFontBold)
         const carbonMode = (ds && ds.carbonDisplay) ? ds.carbonDisplay : "skeletal"
         const showExpH = !!(ds && ds.showExplicitH)
+        const showStereo = (!ds || ds.showStereoLabels !== false)
+        const marginPadPx = Math.max(0.0, (ds && ds.marginWidthPt !== undefined ? ds.marginWidthPt : 1.6) * ptPx)
 
         function toX(x) { return centerX + (x - midX) * modelToPx }
         function toY(y) { return centerY + (y - midY) * modelToPx }
 
-        // Draw bonds
+        // Pre-pass bonds so atom label visibility & bond-endpoint retraction know bonded
+        // vertices and outgoing wedge/hash stereocenters before painting bonds.
+        const bondedIds = {}
+        const chiralBesideBondAtoms = {}
+        for (let bi = 0; bi < bonds.length; bi++) {
+            const bb = bonds[bi]
+            bondedIds[bb.begin] = true
+            bondedIds[bb.end] = true
+            if (bb.stereo === 1 || bb.stereo === 6) {
+                chiralBesideBondAtoms[bb.begin] = true
+            }
+        }
+
+        function atomPreviewLabel(a) {
+            if (!a) return ""
+            if (a.isSgroup) return String(a.label || a.element || "")
+            const sym = a.element || a.label || ""
+            const isC = sym === "C"
+            const enhGroup = showStereo && (a.stereoType === 2 || a.stereoType === 3) ? (a.stereoLabel || "") : ""
+            const cipDisplay = showStereo ? ((a.cipLabel && enhGroup) ? (a.cipLabel + " " + enhGroup) : (a.cipLabel || enhGroup)) : ""
+            const hasChemMeta = ((a.charge || 0) !== 0) ||
+                ((a.isotope || 0) > 0) ||
+                ((a.radical || 0) > 0) ||
+                (a.explicitValence !== undefined && a.explicitValence >= 0) ||
+                ((a.attachmentPoints || 0) > 0)
+            const carbonForced = !bondedIds[a.id] || showExpH || carbonMode === "all" || (carbonMode === "terminal" && a.degree === 1)
+            if (isC && !carbonForced && !hasChemMeta && cipDisplay === "") return ""
+
+            if (isC && !carbonForced && !hasChemMeta && cipDisplay !== "") {
+                if ((a.implicitHCount || 0) === 0 && !showExpH && chiralBesideBondAtoms[a.id]) {
+                    return ""
+                }
+                return "(" + cipDisplay + ")"
+            }
+
+            let text = a.label || sym
+            if (isC && (a.implicitHCount || 0) > 0 && (carbonForced || hasChemMeta)) {
+                const hPart = (a.implicitHCount === 1) ? "H" : ("H" + a.implicitHCount)
+                text = a.hOnLeft ? (hPart + "C") : ("C" + hPart)
+            }
+            if ((a.isotope || 0) > 0 && text.indexOf(String(a.isotope)) !== 0) {
+                text = String(a.isotope) + text
+            }
+            if ((a.charge || 0) !== 0) {
+                const absQ = Math.abs(a.charge)
+                const signCh = a.charge > 0 ? "+" : "-"
+                text += (absQ === 1) ? signCh : (String(absQ) + signCh)
+            }
+            return text
+        }
+
+        const atomPx = Math.max(6, atomPt * ptPx)
+        ctx.font = (atomBold ? "bold " : "") + atomPx + "px " + safeAtomFam
+        const labelByAtomId = {}
+        const retractByAtomId = {}
+        for (let ai = 0; ai < atoms.length; ai++) {
+            const a = atoms[ai]
+            const lbl = atomPreviewLabel(a)
+            labelByAtomId[a.id] = lbl
+            if (lbl.length > 0) {
+                const halfW = ctx.measureText(lbl).width * 0.5
+                retractByAtomId[a.id] = a.isSgroup ? (halfW + 5 + marginPadPx) : (halfW + marginPadPx)
+            } else {
+                retractByAtomId[a.id] = 0
+            }
+        }
+
+        // Draw bonds (retracted around visible atom labels using marginWidthPt)
         ctx.lineCap = "round"
         ctx.lineJoin = "round"
         ctx.strokeStyle = fgColor
         ctx.fillStyle = fgColor
-        const bondedIds = {}
         for (let i = 0; i < bonds.length; i++) {
             const b = bonds[i]
-            bondedIds[b.begin] = true
-            bondedIds[b.end] = true
             const a1 = atomsById[b.begin.toString()] || atomsById[b.begin]
             const a2 = atomsById[b.end.toString()] || atomsById[b.end]
             if (!a1 || !a2) continue
-            const x1 = toX(a1.x), y1 = toY(a1.y)
-            const x2 = toX(a2.x), y2 = toY(a2.y)
+            const rawX1 = toX(a1.x), rawY1 = toY(a1.y)
+            const rawX2 = toX(a2.x), rawY2 = toY(a2.y)
+            const rawDx = rawX2 - rawX1, rawDy = rawY2 - rawY1
+            const rawLen = Math.sqrt(rawDx * rawDx + rawDy * rawDy)
+            let x1 = rawX1, y1 = rawY1, x2 = rawX2, y2 = rawY2
+            if (rawLen > 0) {
+                const ux = rawDx / rawLen, uy = rawDy / rawLen
+                let r1 = retractByAtomId[a1.id] || 0
+                let r2 = retractByAtomId[a2.id] || 0
+                const maxTotalRetract = rawLen * 0.6
+                const totalRetract = r1 + r2
+                if (totalRetract > maxTotalRetract && totalRetract > 0) {
+                    const factor = maxTotalRetract / totalRetract
+                    r1 *= factor
+                    r2 *= factor
+                }
+                if (r1 > 0) { x1 += ux * r1; y1 += uy * r1 }
+                if (r2 > 0) { x2 -= ux * r2; y2 -= uy * r2 }
+            }
             const dx = x2 - x1, dy = y2 - y1
             const len = Math.sqrt(dx * dx + dy * dy)
             if (b.stereo === 1 && len > 0) {
@@ -202,25 +285,19 @@ Canvas {
         }
 
         // Draw atoms
-        const atomPx = Math.max(6, atomPt * ptPx)
         ctx.font = (atomBold ? "bold " : "") + atomPx + "px " + safeAtomFam
         ctx.textAlign = "center"
         ctx.textBaseline = "middle"
         for (let i = 0; i < atoms.length; i++) {
             const a = atoms[i]
-            const sym = a.element || a.label || ""
-            const isC = sym === "C"
-            const showC = isC && (!bondedIds[a.id] || showExpH || carbonMode === "all" || (carbonMode === "terminal" && a.degree === 1))
-            if (isC && !showC) continue
-            let text = a.label || sym
-            if (isC && (a.implicitHCount || 0) > 0 && (showExpH || carbonMode !== "skeletal")) {
-                const hPart = (a.implicitHCount === 1) ? "H" : ("H" + a.implicitHCount)
-                text = a.hOnLeft ? (hPart + "C") : ("C" + hPart)
-            }
+            const text = labelByAtomId[a.id] || ""
+            if (text.length === 0) continue
             const x = toX(a.x), y = toY(a.y)
-            const tw = ctx.measureText(text).width
-            ctx.fillStyle = "#FFFFFF"
-            ctx.fillRect(x - tw * 0.5 - 2, y - atomPx * 0.5, tw + 4, atomPx)
+            if (a.isSgroup) {
+                const tw = ctx.measureText(text).width
+                ctx.fillStyle = "#FFFFFF"
+                ctx.fillRect(x - tw * 0.5 - 4, y - atomPx * 0.55, tw + 8, atomPx * 1.1)
+            }
             ctx.fillStyle = (colorMode === "cpk") ? (a.color || "#000000") : fgColor
             ctx.fillText(text, x, y)
         }
