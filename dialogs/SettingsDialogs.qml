@@ -22,6 +22,7 @@ Item {
 
         property int currentDocId: -1
         property bool rescaleExisting: true
+        property bool _flushingFields: false
         property string activeUnit: (SettingsService.draftStyleMap.preferredLengthUnit || "pt")
         readonly property var targetDoc: currentDocId >= 0 ? DocumentManager.documentFor(currentDocId) : win.activeSketch
 
@@ -42,6 +43,18 @@ Item {
             const v = SettingsService.draftBondLengthInUnit(unit)
             return Number.isFinite(v) ? v.toFixed(unit === "in" ? 3 : 2) : "0.00"
         }
+        function _draftModelScaleMm() {
+            const s = SettingsService.draftStyleMap && SettingsService.draftStyleMap.modelToMmScale
+            return (Number.isFinite(s) && s > 0) ? s : (5.08 / 1.5)
+        }
+        function _bondLenMin() {
+            const v = SettingsService.convertLength(0.2 * _draftModelScaleMm(), "mm", activeUnit)
+            return Math.max(0.0001, Math.floor(v * 10000) / 10000)
+        }
+        function _bondLenMax() {
+            const v = SettingsService.convertLength(10.0 * _draftModelScaleMm(), "mm", activeUnit)
+            return Math.ceil(v * 100) / 100
+        }
         function _unitMin(minPt) {
             return Math.max(0.0001, Math.floor(SettingsService.convertLength(minPt, "pt", activeUnit) * 10000) / 10000)
         }
@@ -52,6 +65,31 @@ Item {
             const n = parseFloat(txt)
             return Number.isFinite(n) ? SettingsService.convertLength(n, activeUnit, "pt") : NaN
         }
+        function _editableFields() {
+            return [
+                tfBondLength, tfLineWidth, tfBoldWidth, tfBondSpacing, tfHashSpacing, tfMarginWidth, tfChainAngle,
+                tfAtomSize, tfCapSize, tfCustomColor,
+                tfArrowLen, tfArrowW, tfPlusSize, tfBrLip, tfBrPad,
+                tfPageWidth, tfPageHeight, tfMarginLeft, tfMarginRight, tfMarginTop, tfMarginBottom, tfGridSpacing
+            ]
+        }
+        function _resetEditedFlags() {
+            const fields = _editableFields()
+            for (let i = 0; i < fields.length; ++i) {
+                if (fields[i]) fields[i]._userEdited = false
+            }
+        }
+        function _flushPendingFields() {
+            _flushingFields = true
+            try {
+                const fields = _editableFields()
+                for (let i = 0; i < fields.length; ++i) {
+                    if (fields[i]) fields[i].commitEdit()
+                }
+            } finally {
+                _flushingFields = false
+            }
+        }
 
         onOpened: {
             currentDocId = DocumentManager.activeDocId
@@ -60,27 +98,12 @@ Item {
                 SettingsService.initializeDraftFromJson(doc.getDrawingStyle(), doc.getPageSettings())
                 activeUnit = SettingsService.draftStyleMap.preferredLengthUnit || "pt"
             }
+            _resetEditedFlags()
             presetList.model = SettingsService.getPresets()
         }
 
         onApplied: {
-            if (tfBondLength.activeFocus && tfBondLength.acceptableInput) {
-                SettingsService.setDraftBondLengthInUnit(parseFloat(tfBondLength.text), activeUnit)
-            }
-            if (tfLineWidth.activeFocus && tfLineWidth.acceptableInput) {
-                const pt = _parseToPt(tfLineWidth.text)
-                if (pt > 0) _stylePatch({ lineWidthPt: pt })
-            }
-            if (tfBoldWidth.activeFocus && tfBoldWidth.acceptableInput) {
-                const pt = _parseToPt(tfBoldWidth.text)
-                if (pt > 0) _stylePatch({ boldWidthPt: pt })
-            }
-            if (tfPageWidth.activeFocus && tfPageWidth.acceptableInput) SettingsService.draftPageWidth = parseFloat(tfPageWidth.text)
-            if (tfPageHeight.activeFocus && tfPageHeight.acceptableInput) SettingsService.draftPageHeight = parseFloat(tfPageHeight.text)
-            if (tfMarginLeft.activeFocus && tfMarginLeft.acceptableInput) SettingsService.draftMarginLeft = parseFloat(tfMarginLeft.text)
-            if (tfMarginRight.activeFocus && tfMarginRight.acceptableInput) SettingsService.draftMarginRight = parseFloat(tfMarginRight.text)
-            if (tfMarginTop.activeFocus && tfMarginTop.acceptableInput) SettingsService.draftMarginTop = parseFloat(tfMarginTop.text)
-            if (tfMarginBottom.activeFocus && tfMarginBottom.acceptableInput) SettingsService.draftMarginBottom = parseFloat(tfMarginBottom.text)
+            _flushPendingFields()
 
             const doc = DocumentManager.documentFor(currentDocId)
             if (doc) {
@@ -112,11 +135,11 @@ Item {
                 TabBar {
                     id: settingsTabs
                     Layout.fillWidth: true
-                    TabButton { text: "Bonds & Geometry" }
-                    TabButton { text: "Atoms & Text" }
-                    TabButton { text: "Arrows & Brackets" }
-                    TabButton { text: "Page & Grid" }
-                    TabButton { text: "Presets" }
+                    TabButton { text: "Bonds && Geometry"; width: implicitWidth }
+                    TabButton { text: "Atoms && Text"; width: implicitWidth }
+                    TabButton { text: "Arrows && Brackets"; width: implicitWidth }
+                    TabButton { text: "Page && Grid"; width: implicitWidth }
+                    TabButton { text: "Presets"; width: implicitWidth }
                 }
                 Label { text: "Units:" }
                 ComboBox {
@@ -127,6 +150,7 @@ Item {
                     onActivated: {
                         settingsDialog.activeUnit = currentText
                         settingsDialog._stylePatch({ preferredLengthUnit: currentText })
+                        settingsDialog._resetEditedFlags()
                     }
                 }
             }
@@ -153,18 +177,23 @@ Item {
                             Label { text: "Fixed Length:" }
                             TextField {
                                 id: tfBondLength
+                                property bool _userEdited: false
                                 Layout.fillWidth: true
                                 validator: DoubleValidator {
-                                    bottom: settingsDialog._unitMin(1.5)
-                                    top: settingsDialog._unitMax(200.0)
+                                    bottom: settingsDialog._bondLenMin()
+                                    top: settingsDialog._bondLenMax()
                                     decimals: 4
                                     notation: DoubleValidator.StandardNotation
                                 }
-                                onEditingFinished: {
+                                onTextEdited: _userEdited = true
+                                function commitEdit() {
+                                    if (!_userEdited) return
+                                    _userEdited = false
                                     if (acceptableInput) {
                                         SettingsService.setDraftBondLengthInUnit(parseFloat(text), settingsDialog.activeUnit)
                                     }
                                 }
+                                onEditingFinished: commitEdit()
                                 Binding on text {
                                     value: settingsDialog._fmtBondLen(SettingsService.draftBondLength, settingsDialog.activeUnit)
                                     when: !tfBondLength.activeFocus
@@ -181,6 +210,7 @@ Item {
                             Label { text: "Line Width:" }
                             TextField {
                                 id: tfLineWidth
+                                property bool _userEdited: false
                                 Layout.fillWidth: true
                                 validator: DoubleValidator {
                                     bottom: settingsDialog._unitMin(0.1)
@@ -189,12 +219,16 @@ Item {
                                     decimals: 4
                                     notation: DoubleValidator.StandardNotation
                                 }
-                                onEditingFinished: {
+                                onTextEdited: _userEdited = true
+                                function commitEdit() {
+                                    if (!_userEdited) return
+                                    _userEdited = false
                                     if (acceptableInput) {
                                         const pt = settingsDialog._parseToPt(text)
                                         if (pt > 0) settingsDialog._stylePatch({ lineWidthPt: pt })
                                     }
                                 }
+                                onEditingFinished: commitEdit()
                                 Binding on text {
                                     value: settingsDialog._fmtLen(SettingsService.draftStyleMap.lineWidthPt || 0.6)
                                     when: !tfLineWidth.activeFocus
@@ -207,6 +241,7 @@ Item {
                             Label { text: "Bold / Wedge Width:" }
                             TextField {
                                 id: tfBoldWidth
+                                property bool _userEdited: false
                                 Layout.fillWidth: true
                                 validator: DoubleValidator {
                                     bottom: settingsDialog._unitMin(0.2)
@@ -215,12 +250,16 @@ Item {
                                     decimals: 4
                                     notation: DoubleValidator.StandardNotation
                                 }
-                                onEditingFinished: {
+                                onTextEdited: _userEdited = true
+                                function commitEdit() {
+                                    if (!_userEdited) return
+                                    _userEdited = false
                                     if (acceptableInput) {
                                         const pt = settingsDialog._parseToPt(text)
                                         if (pt > 0) settingsDialog._stylePatch({ boldWidthPt: pt })
                                     }
                                 }
+                                onEditingFinished: commitEdit()
                                 Binding on text {
                                     value: settingsDialog._fmtLen(SettingsService.draftStyleMap.boldWidthPt || 2.0)
                                     when: !tfBoldWidth.activeFocus
@@ -233,11 +272,16 @@ Item {
                             Label { text: "Bond Spacing:" }
                             TextField {
                                 id: tfBondSpacing
+                                property bool _userEdited: false
                                 Layout.fillWidth: true
                                 validator: DoubleValidator { bottom: 5; top: 40; decimals: 1 }
-                                onEditingFinished: {
+                                onTextEdited: _userEdited = true
+                                function commitEdit() {
+                                    if (!_userEdited) return
+                                    _userEdited = false
                                     if (acceptableInput) settingsDialog._stylePatch({ bondSpacingPct: parseFloat(text) })
                                 }
+                                onEditingFinished: commitEdit()
                                 Binding on text {
                                     value: (SettingsService.draftStyleMap.bondSpacingPct || 18.0).toFixed(1)
                                     when: !tfBondSpacing.activeFocus
@@ -250,11 +294,16 @@ Item {
                             Label { text: "Hash Spacing:" }
                             TextField {
                                 id: tfHashSpacing
+                                property bool _userEdited: false
                                 Layout.fillWidth: true
                                 validator: DoubleValidator { bottom: 0.5; top: 8; decimals: 2 }
-                                onEditingFinished: {
+                                onTextEdited: _userEdited = true
+                                function commitEdit() {
+                                    if (!_userEdited) return
+                                    _userEdited = false
                                     if (acceptableInput) settingsDialog._stylePatch({ hashSpacingPt: parseFloat(text) })
                                 }
+                                onEditingFinished: commitEdit()
                                 Binding on text {
                                     value: (SettingsService.draftStyleMap.hashSpacingPt || 2.5).toFixed(2)
                                     when: !tfHashSpacing.activeFocus
@@ -262,16 +311,21 @@ Item {
                                 }
                             }
                             Label { text: "pt" }
-                            Label { text: "Margin:" }
+                            Item {}
 
                             Label { text: "Label Clearance:" }
                             TextField {
                                 id: tfMarginWidth
+                                property bool _userEdited: false
                                 Layout.fillWidth: true
                                 validator: DoubleValidator { bottom: 0; top: 6; decimals: 2 }
-                                onEditingFinished: {
+                                onTextEdited: _userEdited = true
+                                function commitEdit() {
+                                    if (!_userEdited) return
+                                    _userEdited = false
                                     if (acceptableInput) settingsDialog._stylePatch({ marginWidthPt: parseFloat(text) })
                                 }
+                                onEditingFinished: commitEdit()
                                 Binding on text {
                                     value: (SettingsService.draftStyleMap.marginWidthPt !== undefined ? SettingsService.draftStyleMap.marginWidthPt : 1.6).toFixed(2)
                                     when: !tfMarginWidth.activeFocus
@@ -284,11 +338,16 @@ Item {
                             Label { text: "Chain Angle:" }
                             TextField {
                                 id: tfChainAngle
+                                property bool _userEdited: false
                                 Layout.fillWidth: true
                                 validator: DoubleValidator { bottom: 60; top: 150; decimals: 1 }
-                                onEditingFinished: {
+                                onTextEdited: _userEdited = true
+                                function commitEdit() {
+                                    if (!_userEdited) return
+                                    _userEdited = false
                                     if (acceptableInput) settingsDialog._stylePatch({ chainAngleDeg: parseFloat(text) })
                                 }
+                                onEditingFinished: commitEdit()
                                 Binding on text {
                                     value: (SettingsService.draftStyleMap.chainAngleDeg || 120.0).toFixed(1)
                                     when: !tfChainAngle.activeFocus
@@ -346,9 +405,16 @@ Item {
                             Label { text: "Size:" }
                             TextField {
                                 id: tfAtomSize
+                                property bool _userEdited: false
                                 Layout.preferredWidth: 64
                                 validator: DoubleValidator { bottom: 4; top: 72; decimals: 1 }
-                                onEditingFinished: if (acceptableInput) settingsDialog._stylePatch({ atomFontSizePt: parseFloat(text) })
+                                onTextEdited: _userEdited = true
+                                function commitEdit() {
+                                    if (!_userEdited) return
+                                    _userEdited = false
+                                    if (acceptableInput) settingsDialog._stylePatch({ atomFontSizePt: parseFloat(text) })
+                                }
+                                onEditingFinished: commitEdit()
                                 Binding on text {
                                     value: (SettingsService.draftStyleMap.atomFontSizePt || 10.0).toFixed(1)
                                     when: !tfAtomSize.activeFocus
@@ -381,9 +447,16 @@ Item {
                             Label { text: "Size:" }
                             TextField {
                                 id: tfCapSize
+                                property bool _userEdited: false
                                 Layout.preferredWidth: 64
                                 validator: DoubleValidator { bottom: 4; top: 72; decimals: 1 }
-                                onEditingFinished: if (acceptableInput) settingsDialog._stylePatch({ captionFontSizePt: parseFloat(text) })
+                                onTextEdited: _userEdited = true
+                                function commitEdit() {
+                                    if (!_userEdited) return
+                                    _userEdited = false
+                                    if (acceptableInput) settingsDialog._stylePatch({ captionFontSizePt: parseFloat(text) })
+                                }
+                                onEditingFinished: commitEdit()
                                 Binding on text {
                                     value: (SettingsService.draftStyleMap.captionFontSizePt || 10.0).toFixed(1)
                                     when: !tfCapSize.activeFocus
@@ -422,10 +495,17 @@ Item {
                                 }
                                 TextField {
                                     id: tfCustomColor
+                                    property bool _userEdited: false
                                     visible: SettingsService.draftStyleMap.colorMode === "custom"
                                     Layout.preferredWidth: 96
                                     placeholderText: "#1B1B1B"
-                                    onEditingFinished: settingsDialog._stylePatch({ customForegroundHex: text })
+                                    onTextEdited: _userEdited = true
+                                    function commitEdit() {
+                                        if (!_userEdited) return
+                                        _userEdited = false
+                                        settingsDialog._stylePatch({ customForegroundHex: text })
+                                    }
+                                    onEditingFinished: commitEdit()
                                     Binding on text {
                                         value: SettingsService.draftStyleMap.customForegroundHex || "#1B1B1B"
                                         when: !tfCustomColor.activeFocus
@@ -480,9 +560,16 @@ Item {
                             Label { text: "Arrowhead Length:" }
                             TextField {
                                 id: tfArrowLen
+                                property bool _userEdited: false
                                 Layout.preferredWidth: 100
                                 validator: DoubleValidator { bottom: 1.5; top: 18; decimals: 2 }
-                                onEditingFinished: if (acceptableInput) settingsDialog._stylePatch({ arrowHeadLengthPt: parseFloat(text) })
+                                onTextEdited: _userEdited = true
+                                function commitEdit() {
+                                    if (!_userEdited) return
+                                    _userEdited = false
+                                    if (acceptableInput) settingsDialog._stylePatch({ arrowHeadLengthPt: parseFloat(text) })
+                                }
+                                onEditingFinished: commitEdit()
                                 Binding on text {
                                     value: (SettingsService.draftStyleMap.arrowHeadLengthPt || 4.5).toFixed(2)
                                     when: !tfArrowLen.activeFocus
@@ -494,9 +581,16 @@ Item {
                             Label { text: "Arrowhead Half-Width:" }
                             TextField {
                                 id: tfArrowW
+                                property bool _userEdited: false
                                 Layout.preferredWidth: 100
                                 validator: DoubleValidator { bottom: 0.8; top: 10; decimals: 2 }
-                                onEditingFinished: if (acceptableInput) settingsDialog._stylePatch({ arrowHeadWidthPt: parseFloat(text) })
+                                onTextEdited: _userEdited = true
+                                function commitEdit() {
+                                    if (!_userEdited) return
+                                    _userEdited = false
+                                    if (acceptableInput) settingsDialog._stylePatch({ arrowHeadWidthPt: parseFloat(text) })
+                                }
+                                onEditingFinished: commitEdit()
                                 Binding on text {
                                     value: (SettingsService.draftStyleMap.arrowHeadWidthPt || 2.2).toFixed(2)
                                     when: !tfArrowW.activeFocus
@@ -518,9 +612,16 @@ Item {
                             Label { text: "Reaction '+' Half-Size:" }
                             TextField {
                                 id: tfPlusSize
+                                property bool _userEdited: false
                                 Layout.preferredWidth: 100
                                 validator: DoubleValidator { bottom: 2; top: 18; decimals: 2 }
-                                onEditingFinished: if (acceptableInput) settingsDialog._stylePatch({ rxnPlusSizePt: parseFloat(text) })
+                                onTextEdited: _userEdited = true
+                                function commitEdit() {
+                                    if (!_userEdited) return
+                                    _userEdited = false
+                                    if (acceptableInput) settingsDialog._stylePatch({ rxnPlusSizePt: parseFloat(text) })
+                                }
+                                onEditingFinished: commitEdit()
                                 Binding on text {
                                     value: (SettingsService.draftStyleMap.rxnPlusSizePt || 4.5).toFixed(2)
                                     when: !tfPlusSize.activeFocus
@@ -543,9 +644,16 @@ Item {
                             Label { text: "Lip Ratio (width/height):" }
                             TextField {
                                 id: tfBrLip
+                                property bool _userEdited: false
                                 Layout.preferredWidth: 100
                                 validator: DoubleValidator { bottom: 0.05; top: 0.40; decimals: 2 }
-                                onEditingFinished: if (acceptableInput) settingsDialog._stylePatch({ bracketLipRatio: parseFloat(text) })
+                                onTextEdited: _userEdited = true
+                                function commitEdit() {
+                                    if (!_userEdited) return
+                                    _userEdited = false
+                                    if (acceptableInput) settingsDialog._stylePatch({ bracketLipRatio: parseFloat(text) })
+                                }
+                                onEditingFinished: commitEdit()
                                 Binding on text {
                                     value: (SettingsService.draftStyleMap.bracketLipRatio || 0.15).toFixed(2)
                                     when: !tfBrLip.activeFocus
@@ -557,9 +665,16 @@ Item {
                             Label { text: "Padding:" }
                             TextField {
                                 id: tfBrPad
+                                property bool _userEdited: false
                                 Layout.preferredWidth: 100
                                 validator: DoubleValidator { bottom: 0.5; top: 12; decimals: 2 }
-                                onEditingFinished: if (acceptableInput) settingsDialog._stylePatch({ bracketPaddingPt: parseFloat(text) })
+                                onTextEdited: _userEdited = true
+                                function commitEdit() {
+                                    if (!_userEdited) return
+                                    _userEdited = false
+                                    if (acceptableInput) settingsDialog._stylePatch({ bracketPaddingPt: parseFloat(text) })
+                                }
+                                onEditingFinished: commitEdit()
                                 Binding on text {
                                     value: (SettingsService.draftStyleMap.bracketPaddingPt || 3.0).toFixed(2)
                                     when: !tfBrPad.activeFocus
@@ -617,9 +732,16 @@ Item {
                             Label { text: "Width:" }
                             TextField {
                                 id: tfPageWidth
+                                property bool _userEdited: false
                                 Layout.fillWidth: true
                                 validator: DoubleValidator { bottom: 10; top: 2000; decimals: 1 }
-                                onEditingFinished: if (acceptableInput) SettingsService.draftPageWidth = parseFloat(text)
+                                onTextEdited: _userEdited = true
+                                function commitEdit() {
+                                    if (!_userEdited) return
+                                    _userEdited = false
+                                    if (acceptableInput) SettingsService.draftPageWidth = parseFloat(text)
+                                }
+                                onEditingFinished: commitEdit()
                                 Binding on text {
                                     value: SettingsService.draftPageWidth.toFixed(1)
                                     when: !tfPageWidth.activeFocus
@@ -631,9 +753,16 @@ Item {
                             Label { text: "Height:" }
                             TextField {
                                 id: tfPageHeight
+                                property bool _userEdited: false
                                 Layout.fillWidth: true
                                 validator: DoubleValidator { bottom: 10; top: 2000; decimals: 1 }
-                                onEditingFinished: if (acceptableInput) SettingsService.draftPageHeight = parseFloat(text)
+                                onTextEdited: _userEdited = true
+                                function commitEdit() {
+                                    if (!_userEdited) return
+                                    _userEdited = false
+                                    if (acceptableInput) SettingsService.draftPageHeight = parseFloat(text)
+                                }
+                                onEditingFinished: commitEdit()
                                 Binding on text {
                                     value: SettingsService.draftPageHeight.toFixed(1)
                                     when: !tfPageHeight.activeFocus
@@ -655,9 +784,16 @@ Item {
                             Label { text: "Left:" }
                             TextField {
                                 id: tfMarginLeft
+                                property bool _userEdited: false
                                 Layout.preferredWidth: 80
                                 validator: DoubleValidator { bottom: 0; top: 150; decimals: 1 }
-                                onEditingFinished: if (acceptableInput) SettingsService.draftMarginLeft = parseFloat(text)
+                                onTextEdited: _userEdited = true
+                                function commitEdit() {
+                                    if (!_userEdited) return
+                                    _userEdited = false
+                                    if (acceptableInput) SettingsService.draftMarginLeft = parseFloat(text)
+                                }
+                                onEditingFinished: commitEdit()
                                 Binding on text {
                                     value: SettingsService.draftMarginLeft.toFixed(1)
                                     when: !tfMarginLeft.activeFocus
@@ -668,9 +804,16 @@ Item {
                             Label { text: "Right:" }
                             TextField {
                                 id: tfMarginRight
+                                property bool _userEdited: false
                                 Layout.preferredWidth: 80
                                 validator: DoubleValidator { bottom: 0; top: 150; decimals: 1 }
-                                onEditingFinished: if (acceptableInput) SettingsService.draftMarginRight = parseFloat(text)
+                                onTextEdited: _userEdited = true
+                                function commitEdit() {
+                                    if (!_userEdited) return
+                                    _userEdited = false
+                                    if (acceptableInput) SettingsService.draftMarginRight = parseFloat(text)
+                                }
+                                onEditingFinished: commitEdit()
                                 Binding on text {
                                     value: SettingsService.draftMarginRight.toFixed(1)
                                     when: !tfMarginRight.activeFocus
@@ -682,9 +825,16 @@ Item {
                             Label { text: "Top:" }
                             TextField {
                                 id: tfMarginTop
+                                property bool _userEdited: false
                                 Layout.preferredWidth: 80
                                 validator: DoubleValidator { bottom: 0; top: 150; decimals: 1 }
-                                onEditingFinished: if (acceptableInput) SettingsService.draftMarginTop = parseFloat(text)
+                                onTextEdited: _userEdited = true
+                                function commitEdit() {
+                                    if (!_userEdited) return
+                                    _userEdited = false
+                                    if (acceptableInput) SettingsService.draftMarginTop = parseFloat(text)
+                                }
+                                onEditingFinished: commitEdit()
                                 Binding on text {
                                     value: SettingsService.draftMarginTop.toFixed(1)
                                     when: !tfMarginTop.activeFocus
@@ -695,9 +845,16 @@ Item {
                             Label { text: "Bottom:" }
                             TextField {
                                 id: tfMarginBottom
+                                property bool _userEdited: false
                                 Layout.preferredWidth: 80
                                 validator: DoubleValidator { bottom: 0; top: 150; decimals: 1 }
-                                onEditingFinished: if (acceptableInput) SettingsService.draftMarginBottom = parseFloat(text)
+                                onTextEdited: _userEdited = true
+                                function commitEdit() {
+                                    if (!_userEdited) return
+                                    _userEdited = false
+                                    if (acceptableInput) SettingsService.draftMarginBottom = parseFloat(text)
+                                }
+                                onEditingFinished: commitEdit()
                                 Binding on text {
                                     value: SettingsService.draftMarginBottom.toFixed(1)
                                     when: !tfMarginBottom.activeFocus
@@ -727,9 +884,16 @@ Item {
                             Label { text: "Spacing:" }
                             TextField {
                                 id: tfGridSpacing
+                                property bool _userEdited: false
                                 Layout.preferredWidth: 72
                                 validator: DoubleValidator { bottom: 0.5; top: 50; decimals: 1 }
-                                onEditingFinished: if (acceptableInput) settingsDialog._pagePatch({ gridSpacingMm: parseFloat(text) })
+                                onTextEdited: _userEdited = true
+                                function commitEdit() {
+                                    if (!_userEdited) return
+                                    _userEdited = false
+                                    if (acceptableInput) settingsDialog._pagePatch({ gridSpacingMm: parseFloat(text) })
+                                }
+                                onEditingFinished: commitEdit()
                                 Binding on text {
                                     value: (SettingsService.draftPageMap.gridSpacingMm || 5.0).toFixed(1)
                                     when: !tfGridSpacing.activeFocus
@@ -886,6 +1050,11 @@ Item {
 
     Connections {
         target: SettingsService
+        function onDraftChanged() {
+            if (!settingsDialog._flushingFields) {
+                settingsDialog._resetEditedFlags()
+            }
+        }
         function onPresetsChanged() {
             presetList.model = SettingsService.getPresets()
         }

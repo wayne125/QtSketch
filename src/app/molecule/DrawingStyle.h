@@ -114,7 +114,8 @@ public:
     // Serialization (backward compatible with v1 .qtsketch style objects)
     QJsonObject toJson() const;
     static DrawingStyle fromJson(const QJsonObject& obj, const DrawingStyle& base = DrawingStyle::defaults(),
-                                 bool allowLegacyCaptionFallback = true);
+                                 bool allowLegacyCaptionFallback = true,
+                                 bool clampFontSizes = false);
 
     bool operator==(const DrawingStyle& other) const;
     bool operator!=(const DrawingStyle& other) const { return !(*this == other); }

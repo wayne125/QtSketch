@@ -73,7 +73,6 @@ Item {
             const marginPadPx = Math.max(0.0, (ds.marginWidthPt !== undefined ? ds.marginWidthPt : 1.6) * ptPx)
             const arrowHeadLenPx = Math.max(4.0, (ds.arrowHeadLengthPt > 0 ? ds.arrowHeadLengthPt : 4.5) * ptPx)
             const arrowHeadHalfWPx = Math.max(2.0, (ds.arrowHeadWidthPt > 0 ? ds.arrowHeadWidthPt : 2.2) * ptPx)
-            const arrowHeadHalfAngle = Math.atan2(arrowHeadHalfWPx, arrowHeadLenPx)
             const defaultArrowStyle = ds.arrowHeadStyle || "filled"
             const plusFontPx = Math.max(10, Math.round((ds.rxnPlusSizePt > 0 ? ds.rxnPlusSizePt : 4.5) * 2.0 * ptPx * 1.4))
 
@@ -363,20 +362,28 @@ Item {
             // 2. Draw Reaction Arrows (mode-dispatched)
             if (canvas.sketch.primitives.rxnArrows) {
                 // Helper: filled triangular arrowhead at (tipX,tipY) pointing along `angle`
-                function drawFilledHead(tipX, tipY, angle, headLen, headHalfAngle) {
+                // with independent axial length `len` and perpendicular half-width `halfW`
+                // (matches RenderScene.cpp's arrowheadPolygon).
+                function drawFilledHead(tipX, tipY, angle, len, halfW) {
+                    const ux = Math.cos(angle), uy = Math.sin(angle)
+                    const bx = tipX - ux * len, by = tipY - uy * len
+                    const px = -uy * halfW, py = ux * halfW
                     ctx.beginPath()
                     ctx.moveTo(tipX, tipY)
-                    ctx.lineTo(tipX - headLen * Math.cos(angle - headHalfAngle), tipY - headLen * Math.sin(angle - headHalfAngle))
-                    ctx.lineTo(tipX - headLen * Math.cos(angle + headHalfAngle), tipY - headLen * Math.sin(angle + headHalfAngle))
+                    ctx.lineTo(bx + px, by + py)
+                    ctx.lineTo(bx - px, by - py)
                     ctx.closePath()
                     ctx.fill()
                 }
                 // Helper: open V arrowhead at (tipX,tipY) pointing along `angle`
-                function drawOpenHead(tipX, tipY, angle, headLen, headHalfAngle) {
+                function drawOpenHead(tipX, tipY, angle, len, halfW) {
+                    const ux = Math.cos(angle), uy = Math.sin(angle)
+                    const bx = tipX - ux * len, by = tipY - uy * len
+                    const px = -uy * halfW, py = ux * halfW
                     ctx.beginPath()
-                    ctx.moveTo(tipX - headLen * Math.cos(angle - headHalfAngle), tipY - headLen * Math.sin(angle - headHalfAngle))
+                    ctx.moveTo(bx + px, by + py)
                     ctx.lineTo(tipX, tipY)
-                    ctx.lineTo(tipX - headLen * Math.cos(angle + headHalfAngle), tipY - headLen * Math.sin(angle + headHalfAngle))
+                    ctx.lineTo(bx - px, by - py)
                     ctx.stroke()
                 }
                 // Helper: draw centered horizontal text at (x,y) with given font size
@@ -397,7 +404,6 @@ Item {
                     const headLen = arrowHeadLenPx
                     const headW = arrowHeadHalfWPx
                     const shaftW = bondLineW
-                    const headHalfAngle = arrowHeadHalfAngle
                     const mode = ar.mode || (defaultArrowStyle === "filled" ? "filled-triangle" : (defaultArrowStyle === "open" ? "hollow-triangle" : "open-angle"))
 
                     ctx.strokeStyle = fgColor
@@ -415,30 +421,30 @@ Item {
                         // Tangent angle at end ≈ direction from control to end
                         const endAngle = Math.atan2(a2.y - ctrl.y, a2.x - ctrl.x)
                         ctx.lineWidth = shaftW
-                        drawOpenHead(a2.x, a2.y, endAngle, headLen, headHalfAngle)
+                        drawOpenHead(a2.x, a2.y, endAngle, headLen, headW)
                     } else if (mode === "equilibrium-FF") {
                         // Two filled half-heads at both ends, shortened shaft
                         ctx.beginPath()
                         ctx.moveTo(a1.x + headLen * 0.6 * Math.cos(angle), a1.y + headLen * 0.6 * Math.sin(angle))
                         ctx.lineTo(a2.x - headLen * 0.6 * Math.cos(angle), a2.y - headLen * 0.6 * Math.sin(angle))
                         ctx.stroke()
-                        drawFilledHead(a1.x, a1.y, angle + Math.PI, headLen * 0.8, headHalfAngle)
-                        drawFilledHead(a2.x, a2.y, angle, headLen * 0.8, headHalfAngle)
+                        drawFilledHead(a1.x, a1.y, angle + Math.PI, headLen * 0.8, headW * 0.8)
+                        drawFilledHead(a2.x, a2.y, angle, headLen * 0.8, headW * 0.8)
                     } else if (mode === "equilibrium-FH") {
                         // Filled head at end, open half-head at start
                         ctx.beginPath()
                         ctx.moveTo(a1.x + headLen * 0.6 * Math.cos(angle), a1.y + headLen * 0.6 * Math.sin(angle))
                         ctx.lineTo(a2.x - headLen * 0.6 * Math.cos(angle), a2.y - headLen * 0.6 * Math.sin(angle))
                         ctx.stroke()
-                        drawOpenHead(a1.x, a1.y, angle + Math.PI, headLen * 0.8, headHalfAngle)
-                        drawFilledHead(a2.x, a2.y, angle, headLen, headHalfAngle)
+                        drawOpenHead(a1.x, a1.y, angle + Math.PI, headLen * 0.8, headW * 0.8)
+                        drawFilledHead(a2.x, a2.y, angle, headLen, headW)
                     } else if (mode === "retrosynthetic") {
                         // Filled triangle at end + crossbar near tail
                         ctx.beginPath()
                         ctx.moveTo(a1.x, a1.y)
                         ctx.lineTo(a2.x - headLen * Math.cos(angle), a2.y - headLen * Math.sin(angle))
                         ctx.stroke()
-                        drawFilledHead(a2.x, a2.y, angle, headLen, headHalfAngle)
+                        drawFilledHead(a2.x, a2.y, angle, headLen, headW)
                         // Crossbar perpendicular to shaft, ~25% from tail
                         const barT = 0.25
                         const bx = a1.x + (a2.x - a1.x) * barT
@@ -454,17 +460,20 @@ Item {
                         ctx.moveTo(a1.x, a1.y)
                         ctx.lineTo(a2.x - headLen * 0.6 * Math.cos(angle), a2.y - headLen * 0.6 * Math.sin(angle))
                         ctx.stroke()
-                        drawOpenHead(a2.x, a2.y, angle, headLen, headHalfAngle)
+                        drawOpenHead(a2.x, a2.y, angle, headLen, headW)
                     } else if (mode === "hollow-triangle") {
                         // Hollow closed triangle arrowhead at end; shaft stops at triangle base
+                        const ux = Math.cos(angle), uy = Math.sin(angle)
+                        const bx = a2.x - ux * headLen, by = a2.y - uy * headLen
+                        const px = -uy * headW, py = ux * headW
                         ctx.beginPath()
                         ctx.moveTo(a1.x, a1.y)
-                        ctx.lineTo(a2.x - headLen * Math.cos(angle), a2.y - headLen * Math.sin(angle))
+                        ctx.lineTo(bx, by)
                         ctx.stroke()
                         ctx.beginPath()
                         ctx.moveTo(a2.x, a2.y)
-                        ctx.lineTo(a2.x - headLen * Math.cos(angle - headHalfAngle), a2.y - headLen * Math.sin(angle - headHalfAngle))
-                        ctx.lineTo(a2.x - headLen * Math.cos(angle + headHalfAngle), a2.y - headLen * Math.sin(angle + headHalfAngle))
+                        ctx.lineTo(bx + px, by + py)
+                        ctx.lineTo(bx - px, by - py)
                         ctx.closePath()
                         ctx.stroke()
                     } else {
@@ -473,7 +482,7 @@ Item {
                         ctx.moveTo(a1.x, a1.y)
                         ctx.lineTo(a2.x - headLen * Math.cos(angle), a2.y - headLen * Math.sin(angle))
                         ctx.stroke()
-                        drawFilledHead(a2.x, a2.y, angle, headLen, headHalfAngle)
+                        drawFilledHead(a2.x, a2.y, angle, headLen, headW)
                     }
 
                     // Conditions text above/below the shaft midpoint
@@ -547,19 +556,21 @@ Item {
                         const headTip = canvas.chemToCanvas(mta.spineTopX + mta.headOffsetX, mta.spineTopY + mta.headOffsetY)
                         const angle = Math.atan2(headTip.y - spineTop.y, headTip.x - spineTop.x)
                         const headLen = arrowHeadLenPx
-                        const headHalfAngle = arrowHeadHalfAngle
+                        const ux = Math.cos(angle), uy = Math.sin(angle)
+                        const bx = headTip.x - ux * headLen, by = headTip.y - uy * headLen
+                        const px = -uy * arrowHeadHalfWPx, py = ux * arrowHeadHalfWPx
 
                         // Shaft from spine top to just before head tip
                         ctx.beginPath()
                         ctx.moveTo(spineTop.x, spineTop.y)
-                        ctx.lineTo(headTip.x - headLen * Math.cos(angle), headTip.y - headLen * Math.sin(angle))
+                        ctx.lineTo(bx, by)
                         ctx.stroke()
 
                         // Filled triangle arrowhead
                         ctx.beginPath()
                         ctx.moveTo(headTip.x, headTip.y)
-                        ctx.lineTo(headTip.x - headLen * Math.cos(angle - headHalfAngle), headTip.y - headLen * Math.sin(angle - headHalfAngle))
-                        ctx.lineTo(headTip.x - headLen * Math.cos(angle + headHalfAngle), headTip.y - headLen * Math.sin(angle + headHalfAngle))
+                        ctx.lineTo(bx + px, by + py)
+                        ctx.lineTo(bx - px, by - py)
                         ctx.closePath()
                         ctx.fill()
                     }

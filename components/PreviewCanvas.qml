@@ -61,6 +61,8 @@ Canvas {
     onPaint: {
         const ctx = getContext("2d")
         ctx.clearRect(0, 0, width, height)
+        ctx.fillStyle = "#FFFFFF"
+        ctx.fillRect(0, 0, width, height)
 
         const ds = root.draftStyle
         const hasReal = !!(primitives && (
@@ -174,9 +176,19 @@ Canvas {
                 ctx.lineTo(x2, y2)
                 ctx.stroke()
                 if ((b.type === 2 || b.type === 3) && len > 0) {
-                    const off = len * (spacingPct / 100.0)
-                    const nx = (-dy / len) * off, ny = (dx / len) * off
-                    const sh = 0.15
+                    const off = Math.max(0.5, bl * basePx * (spacingPct / 100.0))
+                    const perpX = -dy / len, perpY = dx / len
+                    let sign = 1
+                    if (b.type === 2 && b.ringCenterX !== undefined && b.ringCenterY !== undefined) {
+                        const ringCx = toX(b.ringCenterX)
+                        const ringCy = toY(b.ringCenterY)
+                        const midBx = (x1 + x2) / 2
+                        const midBy = (y1 + y2) / 2
+                        const dot = (ringCx - midBx) * perpX + (ringCy - midBy) * perpY
+                        sign = dot >= 0 ? 1 : -1
+                    }
+                    const nx = perpX * off * sign, ny = perpY * off * sign
+                    const sh = (b.type === 2) ? 0.15 : 0.0
                     ctx.beginPath()
                     ctx.moveTo(x1 + nx + dx * sh, y1 + ny + dy * sh)
                     ctx.lineTo(x2 + nx - dx * sh, y2 + ny - dy * sh)

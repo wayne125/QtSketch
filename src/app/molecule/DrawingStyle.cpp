@@ -222,7 +222,8 @@ QJsonObject DrawingStyle::toJson() const {
 }
 
 DrawingStyle DrawingStyle::fromJson(const QJsonObject& obj, const DrawingStyle& base,
-                                   bool allowLegacyCaptionFallback) {
+                                   bool allowLegacyCaptionFallback,
+                                   bool clampFontSizes) {
     DrawingStyle ds = base;
     const auto readClamped = [&](const char* key, double lo, double hi, double& dst) {
         const QLatin1StringView k(key);
@@ -261,12 +262,18 @@ DrawingStyle DrawingStyle::fromJson(const QJsonObject& obj, const DrawingStyle& 
 
     const bool hasAtomSize = obj.contains(QLatin1String("atomFontSizePt")) && obj[QLatin1String("atomFontSizePt")].isDouble();
     const bool hasLegacySize = obj.contains(QLatin1String("fontSize")) && obj[QLatin1String("fontSize")].isDouble();
-    if (hasAtomSize) {
-        const double v = obj[QLatin1String("atomFontSizePt")].toDouble();
-        if (std::isfinite(v) && v > 0.0) ds.setAtomFontSizePt(v);
-    } else if (hasLegacySize) {
-        const double v = obj[QLatin1String("fontSize")].toDouble();
-        if (std::isfinite(v) && v > 0.0) ds.setAtomFontSizePt(v);
+    if (hasAtomSize || hasLegacySize) {
+        const double v = hasAtomSize
+            ? obj[QLatin1String("atomFontSizePt")].toDouble()
+            : obj[QLatin1String("fontSize")].toDouble();
+        if (std::isfinite(v) && v > 0.0) {
+            if (clampFontSizes) {
+                ds.setAtomFontSizePt(v);
+            } else {
+                ds.atomFontSizePt = v;
+                ds.fontSize = std::max(1, qRound(v));
+            }
+        }
     }
 
     if (obj.contains(QLatin1String("atomFontBold"))) ds.atomFontBold = obj[QLatin1String("atomFontBold")].toBool();
@@ -281,7 +288,12 @@ DrawingStyle DrawingStyle::fromJson(const QJsonObject& obj, const DrawingStyle& 
 
     const bool hasCapSize = obj.contains(QLatin1String("captionFontSizePt")) && obj[QLatin1String("captionFontSizePt")].isDouble();
     if (hasCapSize) {
-        readClamped("captionFontSizePt", 4.0, 72.0, ds.captionFontSizePt);
+        if (clampFontSizes) {
+            readClamped("captionFontSizePt", 4.0, 72.0, ds.captionFontSizePt);
+        } else {
+            const double v = obj[QLatin1String("captionFontSizePt")].toDouble();
+            if (std::isfinite(v) && v > 0.0) ds.captionFontSizePt = v;
+        }
     } else if (!hasAtomSize && hasLegacySize && allowLegacyCaptionFallback) {
         ds.captionFontSizePt = ds.effectiveAtomFontSizePt();
     }

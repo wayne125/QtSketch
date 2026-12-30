@@ -1318,6 +1318,26 @@ static void test_phase1aDrawingStyleAndPageSettingsRoundTripAndLegacyCompat() {
     CHECK(ProjectFile::fromJson(nestedOkJson, loadedMol, nestedOkStyle, v1Page) &&
           std::abs(nestedOkStyle.modelToMmScale - 2.75) < 1e-6,
           "valid nested drawingStyle.modelToMmScale is respected when top-level scale is absent");
+
+    // Legacy v1 fontSize outside [4, 72] survives load -> save -> reload verbatim
+    QJsonObject bigFontJson = json;
+    bigFontJson["drawingStyle"] = QJsonObject{
+        {"bondLength", 1.5}, {"lineWidth", 0.6}, {"fontFamily", "Arial"},
+        {"fontSize", 100}, {"monochrome", true}
+    };
+    DrawingStyle bigFontLoaded;
+    CHECK(ProjectFile::fromJson(bigFontJson, loadedMol, bigFontLoaded, v1Page) &&
+          std::abs(bigFontLoaded.atomFontSizePt - 100.0) < 1e-6 &&
+          bigFontLoaded.fontSize == 100 &&
+          std::abs(bigFontLoaded.captionFontSizePt - 100.0) < 1e-6,
+          "legacy v1 fontSize=100 is preserved without clamping to 72 pt on load");
+    const QJsonObject bigFontResaved = ProjectFile::toJson(loadedMol, bigFontLoaded, v1Page);
+    DrawingStyle bigFontReloaded;
+    CHECK(ProjectFile::fromJson(bigFontResaved, loadedMol, bigFontReloaded, v1Page) &&
+          std::abs(bigFontReloaded.atomFontSizePt - 100.0) < 1e-6 &&
+          bigFontReloaded.fontSize == 100 &&
+          std::abs(bigFontReloaded.captionFontSizePt - 100.0) < 1e-6,
+          "legacy v1 fontSize=100 survives toJson -> fromJson round-trip verbatim");
 }
 
 int main() {

@@ -156,7 +156,10 @@ void SettingsService::setDefaultNewDocumentPreset(const QString& name) {
 
 void SettingsService::patchDraftStyle(const QVariantMap& patch) {
     const QJsonObject patchObj = QJsonObject::fromVariantMap(patch);
-    const DrawingStyle next = DrawingStyle::fromJson(patchObj, m_draftDrawingStyle, /*allowLegacyCaptionFallback=*/false);
+    const DrawingStyle next = DrawingStyle::fromJson(
+        patchObj, m_draftDrawingStyle,
+        /*allowLegacyCaptionFallback=*/false,
+        /*clampFontSizes=*/true);
     if (next != m_draftDrawingStyle) {
         m_draftDrawingStyle = next;
         emit draftChanged();
