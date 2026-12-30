@@ -469,8 +469,10 @@ public:
     // CIP descriptors for the given atoms only. Every other atom is dropped before the CIP run,
     // so pass whole connected components (CIP of an atom depends only on its own component).
     // The snapshot overload reads a snapshot of this molecule without restoring it.
-    QHash<AtomId, int> atomCipDescriptorsFor(const QSet<AtomId>& atoms) const;
-    QHash<AtomId, int> atomCipDescriptorsFor(const MoleculeSnapshot& snap, const QSet<AtomId>& atoms) const;
+    // When outRefused is non-null, it is set to true if the CIP ranking budget refused computation.
+    QHash<AtomId, int> atomCipDescriptorsFor(const QSet<AtomId>& atoms, bool* outRefused = nullptr) const;
+    QHash<AtomId, int> atomCipDescriptorsFor(const MoleculeSnapshot& snap, const QSet<AtomId>& atoms,
+                                             bool* outRefused = nullptr) const;
     QMap<BondId, QString> allBondCipLabels() const;
 
     int addDataSGroup(const QList<AtomId>& atoms, const QString& description, const QString& data);

@@ -2656,7 +2656,9 @@ namespace {
 // those atoms. Like allAtomCipDescriptors, the submolecule is read back from its own molfile so
 // that the parity matches the drawing. `atomIdx` maps ids to indices of `mol` itself (indices
 // can have gaps after deletions, so they are never applied to a clone).
-QHash<AtomId, int> cipDescriptorsForSubset(int mol, const QHash<int, int>& atomIdx, const QSet<AtomId>& keep) {
+QHash<AtomId, int> cipDescriptorsForSubset(int mol, const QHash<int, int>& atomIdx, const QSet<AtomId>& keep,
+                                           bool* outRefused = nullptr) {
+    if (outRefused) *outRefused = false;
     QHash<AtomId, int> result;
     if (mol < 0 || keep.isEmpty()) return result;
     QHash<int, AtomId> idxToAtom;
@@ -2689,23 +2691,28 @@ QHash<AtomId, int> cipDescriptorsForSubset(int mol, const QHash<int, int>& atomI
             indigoFree(c);
         }
         if (iter >= 0) indigoFree(iter);
+    } else if (outRefused) {
+        *outRefused = true;
     }
     indigoFree(clone);
     return result;
 }
 } // namespace
 
-QHash<AtomId, int> EditableMolecule::atomCipDescriptorsFor(const QSet<AtomId>& atoms) const {
+QHash<AtomId, int> EditableMolecule::atomCipDescriptorsFor(const QSet<AtomId>& atoms, bool* outRefused) const {
+    if (outRefused) *outRefused = false;
     if (m_mol < 0) return {};
     activateSession();
-    return cipDescriptorsForSubset(m_mol, m_atomIdx, atoms);
+    return cipDescriptorsForSubset(m_mol, m_atomIdx, atoms, outRefused);
 }
 
 QHash<AtomId, int> EditableMolecule::atomCipDescriptorsFor(const MoleculeSnapshot& snap,
-                                                           const QSet<AtomId>& atoms) const {
+                                                           const QSet<AtomId>& atoms,
+                                                           bool* outRefused) const {
+    if (outRefused) *outRefused = false;
     if (!snap.isValid() || snap.m_session != m_session) return {};
     activateSession();
-    return cipDescriptorsForSubset(snap.m_clone, snap.m_atomIdx, atoms);
+    return cipDescriptorsForSubset(snap.m_clone, snap.m_atomIdx, atoms, outRefused);
 }
 
 QMap<BondId, QString> EditableMolecule::allBondCipLabels() const {

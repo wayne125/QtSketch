@@ -1096,6 +1096,87 @@ static void test_loadRevalidatesSavedBiopolymerValidity() {
     std::printf("  tampered chain reason: %s\n", bio.chain(cid) ? qPrintable(bio.chain(cid)->invalidityReason) : "-");
     CHECK(bio.chain(cid) && !bio.chain(cid)->isValid && !bio.chain(cid)->invalidityReason.isEmpty() && !bio.isFullyValid(),
           "chain whose saved mapping no longer matches the loaded chemistry is marked invalid");
+
+    // Disconnected component exceeding the CIP ranking budget must not invalidate a valid peptide on load,
+    // while a genuine stereochemistry mismatch on that peptide must still be caught.
+    {
+        DocumentState doc2;
+        BiopolymerWorkspace ws2(doc2);
+        const QVariantMap c2 = ws2.createChainWithSequence(QStringLiteral("P2"), QStringLiteral("Peptide"), QStringLiteral("AGS"));
+        CHECK(c2.value("ok").toBool(), "budget-refusal setup: AGS peptide created");
+        const QList<int> cids2 = doc2.biopolymerState().chainIds();
+        CHECK(cids2.size() == 1, "budget-refusal setup: one chain");
+        if (cids2.size() == 1) {
+            const int cid2 = cids2.first();
+            // Build a disconnected dodecahedrane cage with a stereocenter whose CIP ranking exceeds the budget.
+            QString cageMf;
+            {
+                unsigned long long sid = indigoAllocSessionId();
+                indigoSetSessionId(sid);
+                const int cageH = indigoLoadMoleculeFromString(
+                    "C12C3C4C5C1C6C7C2C8C3C9C4C%10C5C6C%11C7C8C9[C@]%10%11F");
+                if (cageH >= 0) {
+                    indigoLayout(cageH);
+                    indigoMarkStereobonds(cageH);
+                    if (const char* raw = indigoMolfile(cageH)) cageMf = QString::fromUtf8(raw);
+                    indigoFree(cageH);
+                }
+                indigoReleaseSessionId(sid);
+            }
+            CHECK(!cageMf.isEmpty(), "budget-refusal setup: cage molfile built");
+            const auto ins = doc2.molecule().insertStructure(
+                cageMf, [](double x, double y) { return QPointF(x + 30.0, y); });
+            CHECK(!ins.createdAtoms.isEmpty(), "budget-refusal setup: disconnected cage inserted");
+            // Ensure whole-molecule CIP really is refused by the ranking budget.
+            CHECK(doc2.molecule().allAtomCipDescriptors().isEmpty(),
+                  "budget-refusal setup: whole-molecule CIP refused by ranking budget");
+
+            const QJsonObject okJson = ProjectFile::toJsonWithBiopolymer(
+                doc2.molecule(), style, page, doc2.biopolymerState());
+            EditableMolecule loadedMol;
+            BiopolymerState loadedBio;
+            DrawingStyle ls2; PageSettings lp2;
+            CHECK(ProjectFile::fromJsonWithBiopolymer(okJson, loadedMol, ls2, lp2, loadedBio),
+                  "peptide beside budget-exceeding cage loads");
+            CHECK(loadedBio.chain(cid2) && loadedBio.chain(cid2)->isValid && loadedBio.isFullyValid(),
+                  "valid peptide stays valid when unrelated disconnected component exceeds CIP budget");
+
+            // Flip residue 1 (Ala) C-alpha stereo wedge -> genuine mismatch must still invalidate chain.
+            const int alaRid = doc2.biopolymerState().residueIdsInChain(cid2).first();
+            const BiopolymerResidue* alaRes = doc2.biopolymerState().residue(alaRid);
+            BondId stereoBond = -1;
+            EditableMolecule::Direction flippedDir = EditableMolecule::Direction::None;
+            if (alaRes) {
+                const QSet<AtomId> alaSet(alaRes->ownedAtomIds.begin(), alaRes->ownedAtomIds.end());
+                for (BondId bid : doc2.molecule().bondIds()) {
+                    AtomId a = -1, b = -1;
+                    if (!doc2.molecule().bondEndpoints(bid, a, b)) continue;
+                    if (!alaSet.contains(a) && !alaSet.contains(b)) continue;
+                    const auto dir = doc2.molecule().bondStereoDirectionEnum(bid);
+                    if (dir == EditableMolecule::Direction::Up) {
+                        stereoBond = bid;
+                        flippedDir = EditableMolecule::Direction::Down;
+                        break;
+                    }
+                    if (dir == EditableMolecule::Direction::Down) {
+                        stereoBond = bid;
+                        flippedDir = EditableMolecule::Direction::Up;
+                        break;
+                    }
+                }
+            }
+            CHECK(stereoBond >= 0 && doc2.molecule().setBondStereo(stereoBond, flippedDir),
+                  "budget-refusal setup: inverted Ala stereocenter wedge");
+            const QJsonObject badStereoJson = ProjectFile::toJsonWithBiopolymer(
+                doc2.molecule(), style, page, doc2.biopolymerState());
+            EditableMolecule badMol;
+            BiopolymerState badBio;
+            CHECK(ProjectFile::fromJsonWithBiopolymer(badStereoJson, badMol, ls2, lp2, badBio),
+                  "inverted-stereo peptide beside cage loads");
+            CHECK(badBio.chain(cid2) && !badBio.chain(cid2)->isValid && !badBio.isFullyValid(),
+                  "genuine stereochemistry mismatch on peptide still invalidates chain beside cage");
+        }
+    }
 }
 
 int main() {

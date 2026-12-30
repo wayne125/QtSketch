@@ -2397,35 +2397,49 @@ bool IndigoMonomerAdapter::validateResidueAtomsForTemplate(const EditableMolecul
     }
 
     if (!tpl->expectedCipByIndex.isEmpty()) {
-        const QHash<AtomId, int> cips = molecule.allAtomCipDescriptors();
+        QSet<AtomId> compAtoms(atomIds.begin(), atomIds.end());
+        QSet<int> frags;
+        for (AtomId aid : atomIds) {
+            const int f = molecule.atomFragmentIndex(aid);
+            if (f >= 0 && !frags.contains(f)) {
+                frags.insert(f);
+                for (AtomId member : molecule.atomIdsInFragment(f)) compAtoms.insert(member);
+            }
+        }
+        bool cipRefused = false;
+        const QHash<AtomId, int> cips = molecule.atomCipDescriptorsFor(compAtoms, &cipRefused);
         BiopolymerResidue dummy;
         dummy.identity.symbol = tpl->symbol;
         dummy.ownedAtomIds = atomIds;
         if (type == PolymerType::Peptide) {
             const PeptideLandmarks lm = findPeptideLandmarks(molecule, dummy, -1, -1);
             if (lm.cAlpha < 0) return false;
-            const int alphaIdx = (tpl->symbol == QLatin1String("P")) ? 4 : 1;
-            if (cips.value(lm.cAlpha, kIndigoCipNone) != tpl->expectedCipByIndex.value(alphaIdx, kIndigoCipNone)) {
-                return false;
-            }
-            if (tpl->expectedCipByIndex.contains(2)) {
-                if (lm.cBeta < 0 || cips.value(lm.cBeta, kIndigoCipNone) != tpl->expectedCipByIndex.value(2)) {
+            if (!cipRefused) {
+                const int alphaIdx = (tpl->symbol == QLatin1String("P")) ? 4 : 1;
+                if (cips.value(lm.cAlpha, kIndigoCipNone) != tpl->expectedCipByIndex.value(alphaIdx, kIndigoCipNone)) {
                     return false;
                 }
-            } else if (lm.cBeta >= 0 && cips.value(lm.cBeta, kIndigoCipNone) != kIndigoCipNone) {
-                return false;
+                if (tpl->expectedCipByIndex.contains(2)) {
+                    if (lm.cBeta < 0 || cips.value(lm.cBeta, kIndigoCipNone) != tpl->expectedCipByIndex.value(2)) {
+                        return false;
+                    }
+                } else if (lm.cBeta >= 0 && cips.value(lm.cBeta, kIndigoCipNone) != kIndigoCipNone) {
+                    return false;
+                }
             }
         } else {
             const NucleotideLandmarks lm = findNucleotideLandmarks(molecule, dummy);
             if (lm.c4Prime < 0 || lm.c1Prime < 0 || lm.c3Prime < 0) return false;
-            if (cips.value(lm.c4Prime, kIndigoCipNone) != kIndigoCipR ||
-                cips.value(lm.c1Prime, kIndigoCipNone) != kIndigoCipR ||
-                cips.value(lm.c3Prime, kIndigoCipNone) != kIndigoCipS) {
-                return false;
-            }
-            if (type == PolymerType::RNA &&
-                (lm.c2Prime < 0 || cips.value(lm.c2Prime, kIndigoCipNone) != kIndigoCipR)) {
-                return false;
+            if (type == PolymerType::RNA && lm.c2Prime < 0) return false;
+            if (!cipRefused) {
+                if (cips.value(lm.c4Prime, kIndigoCipNone) != kIndigoCipR ||
+                    cips.value(lm.c1Prime, kIndigoCipNone) != kIndigoCipR ||
+                    cips.value(lm.c3Prime, kIndigoCipNone) != kIndigoCipS) {
+                    return false;
+                }
+                if (type == PolymerType::RNA && cips.value(lm.c2Prime, kIndigoCipNone) != kIndigoCipR) {
+                    return false;
+                }
             }
         }
     }
@@ -2476,7 +2490,25 @@ bool IndigoMonomerAdapter::validateChainExpansion(const EditableMolecule& molecu
     const bool has5P = (p5Name == QLatin1String("5'-PO4") || p5Name == QLatin1String("5'-P"));
     const QString p3Name = chain->phosphate3Prime.name.trimmed();
     const bool has3P = (p3Name == QLatin1String("3'-PO4") || p3Name == QLatin1String("3'-P"));
-    const QHash<AtomId, int> cips = molecule.allAtomCipDescriptors();
+
+    // Compute CIP only on the connected component(s) containing this chain so unrelated
+    // components cannot exhaust the ranking budget and invalidate this chain.
+    QSet<AtomId> cipScope;
+    QSet<int> cipFrags;
+    for (int rid : chain->residueIds) {
+        const BiopolymerResidue* r = state.residue(rid);
+        if (!r) continue;
+        for (AtomId aid : r->ownedAtomIds) {
+            cipScope.insert(aid);
+            const int f = molecule.atomFragmentIndex(aid);
+            if (f >= 0 && !cipFrags.contains(f)) {
+                cipFrags.insert(f);
+                for (AtomId member : molecule.atomIdsInFragment(f)) cipScope.insert(member);
+            }
+        }
+    }
+    bool cipRefused = false;
+    const QHash<AtomId, int> cips = molecule.atomCipDescriptorsFor(cipScope, &cipRefused);
 
     for (int i = 0; i < L; ++i) {
         const int rid = chain->residueIds[i];
@@ -2565,17 +2597,19 @@ bool IndigoMonomerAdapter::validateChainExpansion(const EditableMolecule& molecu
                 if (lm.cAlpha < 0) {
                     return fail(QStringLiteral("Cannot locate C-alpha on residue %1 (%2)").arg(rid).arg(tpl->symbol));
                 }
-                const int alphaIdx = (tpl->symbol == QLatin1String("P")) ? 4 : 1;
-                const int expectCa = tpl->expectedCipByIndex.value(alphaIdx, kIndigoCipNone);
-                if (cips.value(lm.cAlpha, kIndigoCipNone) != expectCa) {
-                    return fail(QStringLiteral("CIP mismatch at C-alpha on residue %1 (%2): got %3 expected %4")
-                                    .arg(rid).arg(tpl->symbol).arg(cips.value(lm.cAlpha, 0)).arg(expectCa));
-                }
-                if (tpl->expectedCipByIndex.contains(2)) {
-                    const int expectCb = tpl->expectedCipByIndex.value(2);
-                    if (lm.cBeta < 0 || cips.value(lm.cBeta, kIndigoCipNone) != expectCb) {
-                        return fail(QStringLiteral("CIP mismatch at C-beta on residue %1 (%2): got %3 expected %4")
-                                        .arg(rid).arg(tpl->symbol).arg(cips.value(lm.cBeta, 0)).arg(expectCb));
+                if (!cipRefused) {
+                    const int alphaIdx = (tpl->symbol == QLatin1String("P")) ? 4 : 1;
+                    const int expectCa = tpl->expectedCipByIndex.value(alphaIdx, kIndigoCipNone);
+                    if (cips.value(lm.cAlpha, kIndigoCipNone) != expectCa) {
+                        return fail(QStringLiteral("CIP mismatch at C-alpha on residue %1 (%2): got %3 expected %4")
+                                        .arg(rid).arg(tpl->symbol).arg(cips.value(lm.cAlpha, 0)).arg(expectCa));
+                    }
+                    if (tpl->expectedCipByIndex.contains(2)) {
+                        const int expectCb = tpl->expectedCipByIndex.value(2);
+                        if (lm.cBeta < 0 || cips.value(lm.cBeta, kIndigoCipNone) != expectCb) {
+                            return fail(QStringLiteral("CIP mismatch at C-beta on residue %1 (%2): got %3 expected %4")
+                                            .arg(rid).arg(tpl->symbol).arg(cips.value(lm.cBeta, 0)).arg(expectCb));
+                        }
                     }
                 }
             } else {
@@ -2584,14 +2618,20 @@ bool IndigoMonomerAdapter::validateChainExpansion(const EditableMolecule& molecu
                     return fail(QStringLiteral("Cannot locate sugar ring stereocenters on residue %1 (%2)")
                                     .arg(rid).arg(tpl->symbol));
                 }
-                if (cips.value(lm.c4Prime, kIndigoCipNone) != kIndigoCipR ||
-                    cips.value(lm.c1Prime, kIndigoCipNone) != kIndigoCipR ||
-                    cips.value(lm.c3Prime, kIndigoCipNone) != kIndigoCipS) {
-                    return fail(QStringLiteral("Sugar CIP mismatch on nucleotide %1 (%2)").arg(rid).arg(tpl->symbol));
+                if (chain->polymerType == PolymerType::RNA && lm.c2Prime < 0) {
+                    return fail(QStringLiteral("Cannot locate ribose C2' stereocenter on RNA nucleotide %1 (%2)")
+                                    .arg(rid).arg(tpl->symbol));
                 }
-                if (chain->polymerType == PolymerType::RNA &&
-                    (lm.c2Prime < 0 || cips.value(lm.c2Prime, kIndigoCipNone) != kIndigoCipR)) {
-                    return fail(QStringLiteral("Ribose C2' CIP mismatch on RNA nucleotide %1 (%2)").arg(rid).arg(tpl->symbol));
+                if (!cipRefused) {
+                    if (cips.value(lm.c4Prime, kIndigoCipNone) != kIndigoCipR ||
+                        cips.value(lm.c1Prime, kIndigoCipNone) != kIndigoCipR ||
+                        cips.value(lm.c3Prime, kIndigoCipNone) != kIndigoCipS) {
+                        return fail(QStringLiteral("Sugar CIP mismatch on nucleotide %1 (%2)").arg(rid).arg(tpl->symbol));
+                    }
+                    if (chain->polymerType == PolymerType::RNA &&
+                        cips.value(lm.c2Prime, kIndigoCipNone) != kIndigoCipR) {
+                        return fail(QStringLiteral("Ribose C2' CIP mismatch on RNA nucleotide %1 (%2)").arg(rid).arg(tpl->symbol));
+                    }
                 }
             }
         }
