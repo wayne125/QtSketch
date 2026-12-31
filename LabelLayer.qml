@@ -620,7 +620,7 @@ Item {
                     const oy = (canvas.selectedTextId === t.id) ? canvas.textPreviewDy : 0
                     const effFamily = TextFormatting.effectiveFontFamily(t, docFamily, Theme.fontFamily)
                     const effPt = TextFormatting.effectiveFontSizePt(t, docSize)
-                    const txFont = TextFormatting.effectivePixelSize(effPt, Theme.baseFontSize, root.scale, Theme.fontSizeMin, Theme.fontSizeMax)
+                    const txFont = Math.max(1, effPt * ptPx)
                     ctx.font = TextFormatting.cssFontString(!!t.bold, !!t.italic, txFont, effFamily)
                     const fillCol = (t.color && t.color.length > 0) ? t.color : Theme.textPrimary
                     ctx.fillStyle = fillCol

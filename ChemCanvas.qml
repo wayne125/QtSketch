@@ -154,7 +154,7 @@ Item {
             : 10
         const effFamily = TextFormatting.effectiveFontFamily(t, docFamily, Theme.fontFamily)
         const effPt = TextFormatting.effectiveFontSizePt(t, docSize)
-        const txFont = TextFormatting.effectivePixelSize(effPt, Theme.baseFontSize, root.scale, Theme.fontSizeMin, Theme.fontSizeMax)
+        const txFont = Math.max(1, effPt * root.ptToCanvasPx)
         canvasTextMetrics.font.family = effFamily
         canvasTextMetrics.font.pixelSize = Math.max(1, Math.round(txFont))
         canvasTextMetrics.font.bold = !!t.bold

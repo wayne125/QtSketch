@@ -495,16 +495,18 @@ ApplicationWindow {
             : ((activeSketch && activeSketch.docFontSize && activeSketch.docFontSize > 0)
                ? activeSketch.docFontSize
                : 10)
-        const canonFontPx = TextFormatting.effectivePixelSize(docSize, Theme.baseFontSize, 1.0, Theme.fontSizeMin, Theme.fontSizeMax)
+        const modelToMm = (ds.modelToMmScale > 0) ? ds.modelToMmScale : (5.08 / 1.5)
+        const bl = (bondLength && bondLength > 0) ? bondLength : Theme.baseBondLength
+        const canonFontPx = Math.max(1, docSize * ((25.4 / 72.0) / modelToMm) * bl)
         annotationMetrics.font.family = docFamily
         annotationMetrics.font.pixelSize = Math.max(1, Math.round(canonFontPx))
+        annotationMetrics.font.bold = !!ds.captionFontBold
         const lines = String(text).split("\n")
         let maxAdv = 0
         for (let i = 0; i < lines.length; i++) {
             annotationMetrics.text = lines[i]
             if (annotationMetrics.advanceWidth > maxAdv) maxAdv = annotationMetrics.advanceWidth
         }
-        const bl = (bondLength && bondLength > 0) ? bondLength : Theme.baseBondLength
         return { width: maxAdv / bl, lineHeight: (1.25 * canonFontPx) / bl }
     }
 

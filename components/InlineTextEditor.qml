@@ -37,13 +37,9 @@ Item {
     signal commitRequested()
     signal cancelRequested()
 
-    readonly property real pixelFontSize: TextFormatting.effectivePixelSize(
-        fontSizePt,
-        Theme.baseFontSize,
-        canvas ? canvas.scale : 1.0,
-        Theme.fontSizeMin,
-        Theme.fontSizeMax
-    )
+    readonly property real pixelFontSize: canvas
+        ? Math.max(1, fontSizePt * canvas.ptToCanvasPx)
+        : TextFormatting.effectivePixelSize(fontSizePt, Theme.baseFontSize, 1.0, Theme.fontSizeMin, Theme.fontSizeMax)
 
     readonly property point anchorCanvas: canvas ? canvas.chemToCanvas(chemX, chemY) : Qt.point(0, 0)
 
