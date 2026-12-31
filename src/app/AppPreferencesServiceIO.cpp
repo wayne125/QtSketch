@@ -416,14 +416,26 @@ bool AppPreferencesService::importPreferencesJson(const QString& filePath) {
         setLastError(QStringLiteral("Invalid preferences JSON file: %1").arg(pe.errorString()));
         return false;
     }
+    const QJsonObject root = doc.object();
     const QJsonObject prevJson = toJsonObject();
     const bool prevMigrated = m_migratedFromQtSettings;
     const bool prevBlocked = m_persistenceBlocked;
+    const int prevSchemaVersion = m_loadedSchemaVersion;
+    const QJsonObject prevUnknownKeys = m_unknownKeys;
     m_persistenceBlocked = false; // explicit import is a deliberate replacement of the unreadable file
-    applyJsonObject(doc.object(), false);
+    m_loadedSchemaVersion = 0;
+    m_unknownKeys = QJsonObject();
+    applyJsonObject(root, false);
     m_migratedFromQtSettings = true;
+    const QJsonObject known = toJsonObject();
+    m_loadedSchemaVersion = root.value(QLatin1String("schemaVersion")).toInt(0);
+    for (auto it = root.constBegin(); it != root.constEnd(); ++it) {
+        if (!known.contains(it.key())) m_unknownKeys.insert(it.key(), it.value());
+    }
     if (!m_filePath.isEmpty() && !saveToDisk(m_filePath, false)) {
         m_persistenceBlocked = prevBlocked;
+        m_loadedSchemaVersion = prevSchemaVersion;
+        m_unknownKeys = prevUnknownKeys;
         applyDefaults();
         applyJsonObject(prevJson, false);
         m_migratedFromQtSettings = prevMigrated;

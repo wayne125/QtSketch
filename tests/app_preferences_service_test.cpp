@@ -532,6 +532,67 @@ int main(int argc, char** argv) {
         prefs.setCustomTemplatesDir(QString());
         CHECK(prefs.importPreferencesJson(imp) && prefs.customTemplatesDir().isEmpty() && prefs.customMonomerKetPath().isEmpty(),
               "import ignores relative library paths");
+
+        // Importing an exported future-schema preferences file preserves schemaVersion & unknownKeys
+        // and restores prior metadata if persistence fails during import.
+        {
+            const QString srcPath = dir.filePath("import_meta_src/preferences.json");
+            const QString exportPath = dir.filePath("import_meta_export.json");
+            const QString dstPath = dir.filePath("import_meta_dst/preferences.json");
+            QDir().mkpath(QFileInfo(srcPath).absolutePath());
+            {
+                QFile sf(srcPath);
+                CHECK(sf.open(QIODevice::WriteOnly), "import-meta: created future-schema source");
+                sf.write(R"({"schemaVersion": 7, "migratedFromQtSettings": true, "themeMode": "dark", "futureKey": {"keep": 99}})");
+                sf.close();
+            }
+            AppPreferencesService srcPrefs(srcPath, false);
+            CHECK(srcPrefs.exportPreferencesJson(exportPath), "import-meta: exported future-schema prefs");
+
+            AppPreferencesService dstPrefs(dstPath, false);
+            CHECK(dstPrefs.importPreferencesJson(exportPath), "import-meta: imported future-schema prefs");
+            dstPrefs.setCompactDensity(true);
+            {
+                QFile df(dstPath);
+                CHECK(df.open(QIODevice::ReadOnly), "import-meta: read saved destination prefs");
+                const QJsonObject saved = QJsonDocument::fromJson(df.readAll()).object();
+                CHECK(saved.value("schemaVersion").toInt() == 7 &&
+                          saved.value("futureKey").toObject().value("keep").toInt() == 99 &&
+                          saved.value("compactDensity").toBool(),
+                      "import-meta: imported schemaVersion=7 and futureKey preserved across subsequent saves");
+            }
+
+            // Failed save during import restores prior schemaVersion and unknownKeys
+            const QString rollbackPath = dir.filePath("import_meta_rb/preferences.json");
+            const QString otherImport = dir.filePath("import_meta_other.json");
+            QDir().mkpath(QFileInfo(rollbackPath).absolutePath());
+            {
+                QFile rf(rollbackPath);
+                CHECK(rf.open(QIODevice::WriteOnly), "import-meta rollback: seeded v5 file");
+                rf.write(R"({"schemaVersion": 5, "migratedFromQtSettings": true, "themeMode": "light", "priorKey": "stay"})");
+                rf.close();
+                QFile of(otherImport);
+                CHECK(of.open(QIODevice::WriteOnly), "import-meta rollback: seeded v9 import");
+                of.write(R"({"schemaVersion": 9, "themeMode": "dark", "otherKey": 123})");
+                of.close();
+            }
+            AppPreferencesService rbPrefs(rollbackPath, false);
+            QFile::remove(rollbackPath);
+            QDir().mkpath(rollbackPath); // block QSaveFile::commit() by turning target path into a directory
+            CHECK(!rbPrefs.importPreferencesJson(otherImport), "import-meta rollback: import fails when target path is a directory");
+            QDir().rmdir(rollbackPath);
+            const QString rbExport = dir.filePath("import_meta_rb_check.json");
+            CHECK(rbPrefs.exportPreferencesJson(rbExport), "import-meta rollback: export after rollback");
+            {
+                QFile ef(rbExport);
+                CHECK(ef.open(QIODevice::ReadOnly), "import-meta rollback: read exported rollback state");
+                const QJsonObject rbObj = QJsonDocument::fromJson(ef.readAll()).object();
+                CHECK(rbObj.value("schemaVersion").toInt() == 5 &&
+                          rbObj.value("priorKey").toString() == QLatin1String("stay") &&
+                          !rbObj.contains(QLatin1String("otherKey")),
+                      "import-meta rollback: prior schemaVersion=5 and priorKey restored on failed import save");
+            }
+        }
     }
 
     std::printf("\nSummary: %d passed, %d failed.\n", g_pass, g_fail);

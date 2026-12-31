@@ -9,6 +9,7 @@
 #include "indigo.h"
 #include <cmath>
 #include <QFile>
+#include <QFileInfo>
 #include <QSaveFile>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -17,6 +18,32 @@
 #include <QRegularExpression>
 
 namespace {
+    bool readBoundedFileBytes(const QString& filePath, QByteArray& outData, QString& outError) {
+        outData.clear();
+        const QFileInfo info(filePath);
+        if (!info.exists() || !info.isFile()) {
+            outError = QStringLiteral("Failed to open file: ") + filePath;
+            return false;
+        }
+        if (info.size() > ProjectFile::MaxProjectFileBytes) {
+            outError = QStringLiteral("File exceeds the 50 MB limit: ") + filePath;
+            return false;
+        }
+        QFile file(filePath);
+        if (!file.open(QIODevice::ReadOnly)) {
+            outError = QStringLiteral("Failed to open file: ") + filePath;
+            return false;
+        }
+        outData = file.read(ProjectFile::MaxProjectFileBytes + 1);
+        file.close();
+        if (outData.size() > ProjectFile::MaxProjectFileBytes) {
+            outData.clear();
+            outError = QStringLiteral("File exceeds the 50 MB limit: ") + filePath;
+            return false;
+        }
+        return true;
+    }
+
     // Keys for JSON serialization
     const QString kFormatVersion = QStringLiteral("formatVersion");
     const QString kChemistry = QStringLiteral("chemistry");
@@ -422,13 +449,11 @@ QString ProjectFile::loadProject(const QString& filePath,
                                   EditableMolecule& molecule,
                                   DrawingStyle& drawingStyle,
                                   PageSettings& pageSettings) {
-    QFile file(filePath);
-    if (!file.open(QIODevice::ReadOnly | QIODevice::Text)) {
-        return QStringLiteral("Failed to open file: ") + filePath;
+    QByteArray data;
+    QString readErr;
+    if (!readBoundedFileBytes(filePath, data, readErr)) {
+        return readErr;
     }
-    
-    QByteArray data = file.readAll();
-    file.close();
     
     QJsonParseError parseError;
     QJsonDocument doc = QJsonDocument::fromJson(data, &parseError);
@@ -463,13 +488,11 @@ QString ProjectFile::loadProjectWithBiopolymer(const QString& filePath,
                                            DrawingStyle& drawingStyle,
                                            PageSettings& pageSettings,
                                            BiopolymerState& biopolymerState) {
-    QFile file(filePath);
-    if (!file.open(QIODevice::ReadOnly | QIODevice::Text)) {
-        return QStringLiteral("Failed to open file: ") + filePath;
+    QByteArray data;
+    QString readErr;
+    if (!readBoundedFileBytes(filePath, data, readErr)) {
+        return readErr;
     }
-    
-    QByteArray data = file.readAll();
-    file.close();
     
     QJsonParseError parseError;
     QJsonDocument doc = QJsonDocument::fromJson(data, &parseError);
@@ -1596,13 +1619,11 @@ bool ProjectFile::fromJsonWithBiopolymer(const QJsonObject& json,
 }
 
 bool ProjectFile::isValidProjectFile(const QString& filePath) {
-    QFile file(filePath);
-    if (!file.open(QIODevice::ReadOnly | QIODevice::Text)) {
+    QByteArray data;
+    QString readErr;
+    if (!readBoundedFileBytes(filePath, data, readErr)) {
         return false;
     }
-    
-    QByteArray data = file.readAll();
-    file.close();
     
     QJsonParseError parseError;
     QJsonDocument doc = QJsonDocument::fromJson(data, &parseError);
@@ -1623,13 +1644,11 @@ bool ProjectFile::isValidProjectFile(const QString& filePath) {
 bool ProjectFile::isLegacyRecoveryFile(const QString& filePath) {
     // Check if it's a .ket file
     if (filePath.endsWith(".ket", Qt::CaseInsensitive)) {
-        QFile file(filePath);
-        if (!file.open(QIODevice::ReadOnly | QIODevice::Text)) {
+        QByteArray data;
+        QString readErr;
+        if (!readBoundedFileBytes(filePath, data, readErr)) {
             return false;
         }
-        
-        QByteArray data = file.readAll();
-        file.close();
         
         QJsonParseError parseError;
         QJsonDocument doc = QJsonDocument::fromJson(data, &parseError);
@@ -1643,13 +1662,11 @@ bool ProjectFile::isLegacyRecoveryFile(const QString& filePath) {
 }
 
 int ProjectFile::getFormatVersion(const QString& filePath) {
-    QFile file(filePath);
-    if (!file.open(QIODevice::ReadOnly | QIODevice::Text)) {
+    QByteArray data;
+    QString readErr;
+    if (!readBoundedFileBytes(filePath, data, readErr)) {
         return -1;
     }
-    
-    QByteArray data = file.readAll();
-    file.close();
     
     QJsonParseError parseError;
     QJsonDocument doc = QJsonDocument::fromJson(data, &parseError);
@@ -1701,13 +1718,10 @@ ProjectFile::LoadDiagnostics ProjectFile::loadProjectWithDiagnostics(
     PageSettings& pageSettings,
     BiopolymerState& biopolymerState) {
     LoadDiagnostics diag;
-    QFile file(filePath);
-    if (!file.open(QIODevice::ReadOnly | QIODevice::Text)) {
-        diag.errorMessage = QStringLiteral("Failed to open file: ") + filePath;
+    QByteArray data;
+    if (!readBoundedFileBytes(filePath, data, diag.errorMessage)) {
         return diag;
     }
-    const QByteArray data = file.readAll();
-    file.close();
 
     QJsonParseError parseError;
     const QJsonDocument doc = QJsonDocument::fromJson(data, &parseError);
@@ -1795,12 +1809,11 @@ QString ProjectFile::recoverChemistryOnly(
     DrawingStyle& drawingStyle,
     PageSettings& pageSettings,
     BiopolymerState& biopolymerState) {
-    QFile file(filePath);
-    if (!file.open(QIODevice::ReadOnly | QIODevice::Text)) {
-        return QStringLiteral("Failed to open file: ") + filePath;
+    QByteArray data;
+    QString readErr;
+    if (!readBoundedFileBytes(filePath, data, readErr)) {
+        return readErr;
     }
-    const QByteArray data = file.readAll();
-    file.close();
 
     QJsonParseError parseError;
     const QJsonDocument doc = QJsonDocument::fromJson(data, &parseError);

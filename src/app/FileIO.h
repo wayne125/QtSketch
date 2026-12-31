@@ -19,6 +19,8 @@ class FileIO : public QObject {
     Q_OBJECT
     QML_ELEMENT
 public:
+    static constexpr qint64 kMaxFileSize = 50 * 1024 * 1024; // 50 MB bound (CWE-120)
+
     static QString resolvePath(const QString& fileUrl) {
         const QUrl url(fileUrl);
         return url.isLocalFile() ? url.toLocalFile() : fileUrl;
@@ -50,7 +52,6 @@ public:
         const QString path = resolvePath(fileUrl);
         const QFileInfo info(path);
         if (!info.exists() || !info.isFile()) return QString();
-        constexpr qint64 kMaxFileSize = 50 * 1024 * 1024; // 50 MB bound (CWE-120)
         if (info.size() > kMaxFileSize) {
             qWarning() << "FileIO read failed: file exceeds maximum allowed size:" << info.size();
             return QString();
@@ -90,14 +91,32 @@ public:
         return resolved;
     }
 
+    Q_INVOKABLE bool isReadableWithinLimit(const QUrl& fileUrl) const {
+        const QString path = resolveUrl(fileUrl);
+        if (path.isEmpty()) return false;
+        const QFileInfo fi(path);
+        if (!fi.exists() || !fi.isFile() || fi.size() > kMaxFileSize) return false;
+        QFile f(path);
+        return f.open(QIODevice::ReadOnly);
+    }
+
     Q_INVOKABLE QString fileFingerprint(const QUrl& fileUrl) const {
         const QString path = resolveUrl(fileUrl);
         const QFileInfo fi(path);
-        if (!fi.exists() || !fi.isFile()) return QString();
+        if (!fi.exists() || !fi.isFile() || fi.size() > kMaxFileSize) return QString();
         QFile f(path);
         if (!f.open(QIODevice::ReadOnly)) return QString();
         QCryptographicHash hash(QCryptographicHash::Sha256);
-        if (!hash.addData(&f)) return QString();
+        qint64 totalRead = 0;
+        char buf[65536];
+        while (!f.atEnd()) {
+            const qint64 n = f.read(buf, sizeof(buf));
+            if (n < 0) return QString();
+            if (n == 0) break;
+            totalRead += n;
+            if (totalRead > kMaxFileSize) return QString();
+            hash.addData(QByteArrayView(buf, static_cast<qsizetype>(n)));
+        }
         return QString::fromLatin1(hash.result().toHex());
     }
 

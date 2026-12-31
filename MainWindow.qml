@@ -1158,6 +1158,12 @@ ApplicationWindow {
             if (!p || !fileIO.exists(p)) continue
             const url = AppPreferencesService.localPathToUrl(p)
             if (!url || url.toString().length === 0) continue
+            const existingId = window.findOpenDocByUrl(url)
+            if (existingId >= 0) {
+                DocumentManager.activeDocId = existingId
+                window._sessionRestoreOpenedAny = true
+                continue
+            }
             const needNewTab = window._sessionRestoreOpenedAny || !window.isReusableBlankTab(DocumentManager.activeDocId)
             window._sessionRestoreAddedTabId = needNewTab ? DocumentManager.addDocument() : -1
             const ok = window.loadFromFile(url, true)
@@ -4203,7 +4209,7 @@ ApplicationWindow {
             }
             return ok
         } else if (fileStrEarly.endsWith(".qtsketch") && activeSketch) {
-            if (!fileIO.exists(fileUrl)) {
+            if (!fileIO.isReadableWithinLimit(fileUrl)) {
                 if (!silentReadError) showOpenReadError(fileUrl)
                 return false
             }
@@ -4239,6 +4245,10 @@ ApplicationWindow {
                 }
             }
             return loaded
+        }
+        if (!fileIO.isReadableWithinLimit(fileUrl)) {
+            if (!silentReadError) showOpenReadError(fileUrl)
+            return false
         }
         const preReadFp = fileIO.fileFingerprint(fileUrl)
         const data = fileIO.read(fileUrl)

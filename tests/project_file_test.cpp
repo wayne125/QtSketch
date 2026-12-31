@@ -1338,6 +1338,35 @@ static void test_phase1aDrawingStyleAndPageSettingsRoundTripAndLegacyCompat() {
           bigFontReloaded.fontSize == 100 &&
           std::abs(bigFontReloaded.captionFontSizePt - 100.0) < 1e-6,
           "legacy v1 fontSize=100 survives toJson -> fromJson round-trip verbatim");
+
+    // 50 MiB regular-file input limit enforced in FileIO::isReadableWithinLimit,
+    // FileIO::fileFingerprint, and ProjectFile::loadProjectWithDiagnostics.
+    {
+        QTemporaryDir limitDir;
+        CHECK(limitDir.isValid(), "size-limit temp dir created");
+        const QString bigPath = limitDir.filePath(QStringLiteral("oversized.qtsketch"));
+        QFile bf(bigPath);
+        const bool openedBig = bf.open(QIODevice::WriteOnly);
+        const bool resizedBig = openedBig && bf.resize(ProjectFile::MaxProjectFileBytes + 1024);
+        bf.close();
+        CHECK(resizedBig, "created >50 MiB sparse test file");
+        FileIO fio;
+        const QUrl bigUrl = QUrl::fromLocalFile(bigPath);
+        CHECK(!fio.isReadableWithinLimit(bigUrl), "FileIO::isReadableWithinLimit rejects >50 MiB file");
+        CHECK(fio.fileFingerprint(bigUrl).isEmpty(), "FileIO::fileFingerprint rejects >50 MiB file without scanning");
+        CHECK(!fio.isReadableWithinLimit(QUrl::fromLocalFile(limitDir.path())),
+              "FileIO::isReadableWithinLimit rejects directory path");
+
+        EditableMolecule dstMol;
+        DrawingStyle dstStyle;
+        PageSettings dstPage;
+        BiopolymerState dstBio;
+        const ProjectFile::LoadDiagnostics diag = ProjectFile::loadProjectWithDiagnostics(
+            bigPath, dstMol, dstStyle, dstPage, dstBio);
+        CHECK(!diag.ok && !diag.chemistryRecoverable &&
+                  diag.errorMessage.contains(QLatin1String("50 MB")),
+              "ProjectFile::loadProjectWithDiagnostics rejects >50 MiB project file");
+    }
 }
 
 int main() {
