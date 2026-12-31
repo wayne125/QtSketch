@@ -281,7 +281,7 @@ TaskDialog {
                     radius: 4
                     color: (index === root.selectedIndex)
                            ? Theme.accentLight
-                           : (candMouse.containsMouse ? Theme.surfaceHover : Theme.surface)
+                           : (candMouse.containsMouse ? Theme.hover : Theme.surface)
                     border.color: (index === root.selectedIndex) ? Theme.accent : Theme.outline
                     border.width: (index === root.selectedIndex) ? 2 : 1
 
@@ -293,7 +293,7 @@ TaskDialog {
                             Layout.preferredWidth: 72
                             Layout.preferredHeight: 46
                             radius: 3
-                            color: Theme.canvasPaper
+                            color: Theme.canvasPaperColor
                             border.color: Theme.outline
                             border.width: 1
                             clip: true

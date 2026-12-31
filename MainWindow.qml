@@ -3799,7 +3799,7 @@ ApplicationWindow {
 
                     background: Rectangle {
                         radius: 10
-                        color: offlineBadgeBtn.hovered ? Theme.surfaceHover : Theme.accentLight
+                        color: offlineBadgeBtn.hovered ? Theme.hover : Theme.accentLight
                         border.color: Theme.accent
                         border.width: offlineBadgeBtn.activeFocus ? 2 : 1
                     }

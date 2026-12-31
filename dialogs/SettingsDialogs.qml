@@ -19,6 +19,9 @@ Item {
         width: Math.max(Theme.dialogWidthLarge, 820)
         height: Math.max(Theme.dialogHeightLarge, 710)
         standardButtons: Dialog.Apply | Dialog.Cancel
+        // Escape is owned by the ApplicationShortcut inside settingsDialog below (same path
+        // as Cancel), so it works while modal regardless of which child control holds focus.
+        closePolicy: Popup.NoAutoClose
 
         property int currentDocId: -1
         property bool rescaleExisting: true
@@ -146,10 +149,61 @@ Item {
 
         onRejected: SettingsService.cancel()
 
+        // Closes the first open drop-down (ComboBox popup) inside the dialog, so Escape
+        // dismisses that list rather than the whole dialog. Returns whether one was open.
+        function _closeOpenDropDown(item) {
+            if (!item) return false
+            const seen = new Set()
+            const queue = [item]
+            seen.add(item)
+            while (queue.length > 0) {
+                const cur = queue.shift()
+                if (cur.popup && cur.popup.visible && cur.delegate !== undefined) {
+                    cur.popup.close()
+                    return true
+                }
+                const lists = [cur.children, cur.contentChildren]
+                for (let li = 0; li < lists.length; ++li) {
+                    const arr = lists[li]
+                    if (!arr) continue
+                    for (let i = 0; i < arr.length; ++i) {
+                        const ch = arr[i]
+                        if (ch && !seen.has(ch)) {
+                            seen.add(ch)
+                            queue.push(ch)
+                        }
+                    }
+                }
+                if (cur.contentItem && !seen.has(cur.contentItem)) {
+                    seen.add(cur.contentItem)
+                    queue.push(cur.contentItem)
+                }
+            }
+            return false
+        }
+
+        // Escape behaves exactly like the Cancel button: reject() -> onRejected -> cancel().
+        function handleEscape() {
+            if (!opened) return
+            if (presetOverwriteDialog.visible || presetErrorDialog.visible ||
+                importStyleDialog.visible || importChemDrawStyleDialog.visible || exportStyleDialog.visible) return
+            if (_closeOpenDropDown(contentItem)) return
+            reject()
+        }
+
         ColumnLayout {
             anchors.fill: parent
             anchors.margins: Theme.dialogPadding
             spacing: Theme.dialogSpacing
+
+            Shortcut {
+                sequence: "Escape"
+                context: Qt.ApplicationShortcut
+                enabled: settingsDialog.opened && !presetOverwriteDialog.visible && !presetErrorDialog.visible &&
+                         !importStyleDialog.visible && !importChemDrawStyleDialog.visible && !exportStyleDialog.visible
+                onActivated: settingsDialog.handleEscape()
+                onActivatedAmbiguously: settingsDialog.handleEscape()
+            }
 
             RowLayout {
                 Layout.fillWidth: true

@@ -59,6 +59,42 @@ Canvas {
         }
     }
 
+    // Bounding box of atoms, captions and the supplied bbox (model units), or null.
+    function structureExtents(data) {
+        if (!data) return null
+        let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity
+        function add(x, y) {
+            if (x === undefined || y === undefined || isNaN(x) || isNaN(y)) return
+            if (x < minX) minX = x
+            if (x > maxX) maxX = x
+            if (y < minY) minY = y
+            if (y > maxY) maxY = y
+        }
+        if (data.bbox && data.bbox.minX !== undefined) {
+            add(data.bbox.minX, data.bbox.minY)
+            add(data.bbox.maxX, data.bbox.maxY)
+        }
+        const atoms = data.atoms || []
+        for (let i = 0; i < atoms.length; i++) add(atoms[i].x, atoms[i].y)
+        const texts = data.texts || []
+        for (let i = 0; i < texts.length; i++) add(texts[i].x, texts[i].y)
+        if (minX === Infinity) return null
+        return { minX: minX, minY: minY, maxX: maxX, maxY: maxY }
+    }
+
+    // Zoom factor (<= 1) so a structure spanning spanX x spanY model units, drawn at
+    // modelToPx with labels labelPx tall, fits availW x availH with marginPx on every side.
+    function previewFitScale(spanX, spanY, modelToPx, labelPx, availW, availH, marginPx) {
+        const needW = Math.max(0, spanX) * modelToPx + 2 * labelPx
+        const needH = Math.max(0, spanY) * modelToPx + 2 * labelPx
+        const roomW = Math.max(1, availW - 2 * marginPx)
+        const roomH = Math.max(1, availH - 2 * marginPx)
+        let fit = 1.0
+        if (needW > roomW) fit = Math.min(fit, roomW / needW)
+        if (needH > roomH) fit = Math.min(fit, roomH / needH)
+        return fit > 0 ? fit : 1.0
+    }
+
     onPaint: {
         const ctx = getContext("2d")
         ctx.clearRect(0, 0, width, height)
@@ -87,32 +123,25 @@ Canvas {
         const baseBondLen = (hasReal && currentBondLength > 0) ? currentBondLength : 1.5
         const modelToMm = (ds && ds.modelToMmScale > 0) ? ds.modelToMmScale : (5.08 / 1.5)
         const ptToModel = (25.4 / 72.0) / modelToMm
-        const basePx = previewScale * 22.0
         // Geometry follows the bond-length change exactly as Apply will (coordinates scaled
         // by new/old only when rescaling). Point sizes are physical and never scale with the
         // bond ratio: Apply leaves pt-based widths/fonts untouched.
         const geomScale = (hasReal && !rescaleExisting) ? 1.0 : (bl / baseBondLen)
+
+        // Structure extents (atoms, captions and any supplied bbox) in model units.
+        const ext = structureExtents(data)
+        const midX = ext ? (ext.minX + ext.maxX) / 2 : 0
+        const midY = ext ? (ext.minY + ext.maxY) / 2 : 0
+        // Shrink-to-fit: a structure larger than the preview at its nominal scale is zoomed
+        // out uniformly (geometry, strokes and fonts together, so proportions stay WYSIWYG)
+        // until its bounding box plus a label allowance fits with a margin on both axes.
+        const nominalBasePx = previewScale * 22.0
+        const nominalAtomPx = Math.max(6, ((ds && ds.atomFontSizePt > 0) ? ds.atomFontSizePt : draftFontSize) * ptToModel * nominalBasePx)
+        const fit = ext ? previewFitScale(ext.maxX - ext.minX, ext.maxY - ext.minY,
+                                          nominalBasePx * geomScale, nominalAtomPx, width, height, 12) : 1.0
+        const basePx = nominalBasePx * fit
         const modelToPx = basePx * geomScale
         const ptPx = ptToModel * basePx
-
-        let midX = 0
-        let midY = 0
-        if (data.bbox && data.bbox.minX !== undefined) {
-            midX = (data.bbox.minX + data.bbox.maxX) / 2
-            midY = (data.bbox.minY + data.bbox.maxY) / 2
-        } else if (data.texts && data.texts.length > 0) {
-            let minX = data.texts[0].x, maxX = data.texts[0].x
-            let minY = data.texts[0].y, maxY = data.texts[0].y
-            for (let i = 1; i < data.texts.length; i++) {
-                const tx = data.texts[i].x, ty = data.texts[i].y
-                if (tx < minX) minX = tx
-                if (tx > maxX) maxX = tx
-                if (ty < minY) minY = ty
-                if (ty > maxY) maxY = ty
-            }
-            midX = (minX + maxX) / 2
-            midY = (minY + maxY) / 2
-        }
 
         const colorMode = ds && ds.colorMode ? ds.colorMode : (draftMonochrome ? "monochrome" : "cpk")
         const defaultStroke = Theme.canvasStrokeColor.toString()

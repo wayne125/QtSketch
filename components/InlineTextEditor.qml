@@ -51,6 +51,20 @@ Item {
     width: Math.min(maxEditorWidth, Math.max(140, Math.ceil(sizeProbe.implicitWidth) + 28))
     height: Math.min(maxEditorHeight, Math.max(Math.ceil(pixelFontSize * 1.5 + 12), Math.ceil(sizeProbe.implicitHeight) + 18))
 
+    // Plain (non-binding) snapshot of this editor's canvas-space geometry, refreshed
+    // from change handlers. TextFormatBar positions itself from this instead of
+    // binding to width/height directly: reading the lazily evaluated size bindings
+    // from inside its own binding re-entered it on every keystroke (binding loop).
+    property rect geometryRect: Qt.rect(0, 0, 0, 0)
+    function _syncGeometryRect() {
+        geometryRect = Qt.rect(x, y, width, height)
+    }
+    onXChanged: _syncGeometryRect()
+    onYChanged: _syncGeometryRect()
+    onWidthChanged: _syncGeometryRect()
+    onHeightChanged: _syncGeometryRect()
+    Component.onCompleted: _syncGeometryRect()
+
     Text {
         id: sizeProbe
         visible: false

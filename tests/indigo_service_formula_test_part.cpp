@@ -40,6 +40,19 @@ void runFormulaIndigoServiceTests() {
 
         const auto c2h6o = NameToStructure::lookupOfflineFormulaCandidates(QStringLiteral("C2H6O"));
         CHECK(c2h6o.size() >= 2, "offline formula lookup identifies >= 2 isomers for C2H6O (ethanol + dimethyl ether)");
+        bool ethanolTitled = false, badCasing = false;
+        for (const auto& c : c2h6o) {
+            if (c.title == QLatin1String("Ethanol")) ethanolTitled = true;
+            if (c.title == QLatin1String("Etoh")) badCasing = true;
+        }
+        CHECK(ethanolTitled && !badCasing, "C2H6O shows ethanol as \"Ethanol\", not the abbreviation \"Etoh\"");
+        const auto c4h8o = NameToStructure::lookupOfflineFormulaCandidates(QStringLiteral("C4H8O"));
+        bool thfTitled = false;
+        for (const auto& c : c4h8o) {
+            if (c.title == QLatin1String("Tetrahydrofuran")) thfTitled = true;
+            if (c.title == QLatin1String("Thf")) badCasing = true;
+        }
+        CHECK(thfTitled && !badCasing, "C4H8O shows THF by its full name, never as \"Thf\"");
 
         const auto c3h6o = NameToStructure::lookupOfflineFormulaCandidates(QStringLiteral("C3H6O"));
         CHECK(c3h6o.size() >= 2, "offline formula lookup identifies >= 2 isomers for C3H6O (acetone + propanal)");

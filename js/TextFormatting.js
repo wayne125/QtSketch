@@ -253,3 +253,39 @@ function setCopiedTextAnnotation(t) {
 function getCopiedTextAnnotation() {
     return _sharedCopiedTextAnnotation
 }
+
+// Direction (radians, canvas y-down) from an atom to the middle of the widest gap
+// between its bonds. Mirrors widestGapDirection() in RenderScene.cpp: with no bonds
+// the mark goes up-right.
+function widestGapAngle(bondAngles) {
+    if (!bondAngles || bondAngles.length === 0) return -Math.PI / 4
+    var a = bondAngles.slice().sort(function(x, y) { return x - y })
+    var best = -1, angle = 0
+    for (var i = 0; i < a.length; i++) {
+        var next = (i + 1 < a.length) ? a[i + 1] : a[0] + 2 * Math.PI
+        if (next - a[i] > best + 1e-6) {
+            best = next - a[i]
+            angle = (next + a[i]) / 2
+        }
+    }
+    return angle
+}
+
+// Centre of a small mark (e.g. an R/S descriptor) placed beside an atom label box
+// centred at (cx, cy): pushed along the widest bond gap until the mark's box clears
+// the label box (implicit-H text included) by `gap` on at least one axis, so the
+// two never overlap.
+function floatingMarkCenter(cx, cy, labelHalfW, labelHalfH, markHalfW, markHalfH, bondAngles, gap) {
+    var ang = widestGapAngle(bondAngles)
+    var dx = Math.cos(ang), dy = Math.sin(ang)
+    var g = (gap === undefined) ? 1 : gap
+    var alongX = (labelHalfW + markHalfW + g) / Math.max(1e-6, Math.abs(dx))
+    var alongY = (labelHalfH + markHalfH + g) / Math.max(1e-6, Math.abs(dy))
+    var t = Math.min(alongX, alongY)
+    return { x: cx + dx * t, y: cy + dy * t }
+}
+
+// True when two centre/half-extent boxes overlap (touching edges do not count).
+function boxesOverlap(ax, ay, aHalfW, aHalfH, bx, by, bHalfW, bHalfH) {
+    return Math.abs(ax - bx) < aHalfW + bHalfW - 1e-9 && Math.abs(ay - by) < aHalfH + bHalfH - 1e-9
+}

@@ -137,10 +137,6 @@ Item {
     signal textEditRequested(int textId, string content, real chemX, real chemY, bool isBold, bool isItalic)
     signal imageInsertRequested(real cx, real cy)
 
-    TextMetrics {
-        id: canvasTextMetrics
-    }
-
     function findTextPrim(id) {
         if (id < 0 || !sketch || !sketch.primitives || !sketch.primitives.texts) return null
         const texts = sketch.primitives.texts
@@ -161,17 +157,10 @@ Item {
         const effFamily = TextFormatting.effectiveFontFamily(t, docFamily, Theme.fontFamily)
         const effPt = TextFormatting.effectiveFontSizePt(t, docSize)
         const txFont = Math.max(1, effPt * root.ptToCanvasPx)
-        canvasTextMetrics.font.family = effFamily
-        canvasTextMetrics.font.pixelSize = Math.max(1, Math.round(txFont))
-        canvasTextMetrics.font.bold = !!t.bold
-        canvasTextMetrics.font.italic = !!t.italic
-        const lines = String(t.content).split("\n")
-        let maxW = 0
-        for (let li = 0; li < lines.length; li++) {
-            canvasTextMetrics.text = lines[li]
-            const lw = Math.max(canvasTextMetrics.advanceWidth, canvasTextMetrics.tightBoundingRect.width)
-            if (lw > maxW) maxW = lw
-        }
+        const textStr = String(t.content)
+        const lines = textStr.split("\n")
+        const maxW = AppController.maxTextLineWidthPx(
+            textStr, effFamily, Math.max(1, Math.round(txFont)), !!t.bold, !!t.italic)
         const tp = chemToCanvas(t.x, t.y)
         const ox = (selectedTextId === t.id) ? textPreviewDx : 0
         const oy = (selectedTextId === t.id) ? textPreviewDy : 0
@@ -487,7 +476,7 @@ Item {
             _overlayVersion++
         }
         function onPageSettingsChanged() {
-            gridCanvas.requestPaint()
+            root._requestGridPaint()
             _overlayVersion++
         }
     }
@@ -1266,53 +1255,69 @@ Item {
     }
 
     // Document-driven dot grid overlay
-    Canvas {
-        id: gridCanvas
+    // Only the visible (active) tab keeps this Canvas: every inactive tab used to hold
+    // full-page Canvas backing stores + textures for each layer (~160-200 MiB per tab).
+    // The Canvas repaints from document state, so recreating it on activation loses nothing.
+    Loader {
+        id: gridCanvasLoader
         anchors.fill: parent
-        visible: root.gridVisible
-        antialiasing: true
-        renderStrategy: Canvas.Threaded
-        renderTarget: Canvas.FramebufferObject
-        onPaint: {
-            const ctx = getContext("2d")
-            ctx.clearRect(0, 0, width, height)
-            if (!root.gridVisible) return
-            let gridSize = (root.gridSpacingMm / root.docModelToMm) * root.chemScale
-            if (!(gridSize > 0)) return
-            while (gridSize < 8) gridSize *= 2
-            const dotRadius = Math.max(0.8, 1.2 * root.scale)
-            ctx.fillStyle = Theme.canvasGridColor
-            ctx.globalAlpha = 0.25
-            const startX = ((root.offsetX % gridSize) + gridSize) % gridSize
-            const startY = ((root.offsetY % gridSize) + gridSize) % gridSize
-            ctx.beginPath()
-            for (let x = startX; x < width; x += gridSize) {
-                for (let y = startY; y < height; y += gridSize) {
-                    ctx.moveTo(x + dotRadius, y)
-                    ctx.arc(x, y, dotRadius, 0, Math.PI * 2)
+        active: root.visible && root.gridVisible
+        sourceComponent: Component {
+            Canvas {
+                id: gridCanvas
+                Component.onCompleted: requestPaint()
+                anchors.fill: parent
+                visible: root.gridVisible
+                antialiasing: true
+                renderStrategy: Canvas.Threaded
+                renderTarget: Canvas.FramebufferObject
+                onPaint: {
+                    const ctx = getContext("2d")
+                    ctx.clearRect(0, 0, width, height)
+                    if (!root.gridVisible) return
+                    let gridSize = (root.gridSpacingMm / root.docModelToMm) * root.chemScale
+                    if (!(gridSize > 0)) return
+                    while (gridSize < 8) gridSize *= 2
+                    const dotRadius = Math.max(0.8, 1.2 * root.scale)
+                    ctx.fillStyle = Theme.canvasGridColor
+                    ctx.globalAlpha = 0.25
+                    const startX = ((root.offsetX % gridSize) + gridSize) % gridSize
+                    const startY = ((root.offsetY % gridSize) + gridSize) % gridSize
+                    ctx.beginPath()
+                    for (let x = startX; x < width; x += gridSize) {
+                        for (let y = startY; y < height; y += gridSize) {
+                            ctx.moveTo(x + dotRadius, y)
+                            ctx.arc(x, y, dotRadius, 0, Math.PI * 2)
+                        }
+                    }
+                    ctx.fill()
+                    ctx.globalAlpha = 1.0
                 }
             }
-            ctx.fill()
-            ctx.globalAlpha = 1.0
         }
+    }
+
+    function _requestGridPaint() {
+        const c = gridCanvasLoader.item as Canvas
+        if (c) c.requestPaint()
     }
 
     Connections {
         target: root
-        function onScaleChanged() { gridCanvas.requestPaint() }
-        function onOffsetXChanged() { gridCanvas.requestPaint() }
-        function onOffsetYChanged() { gridCanvas.requestPaint() }
-        function onWidthChanged() { gridCanvas.requestPaint() }
-        function onHeightChanged() { gridCanvas.requestPaint() }
-        function onGridVisibleChanged() { gridCanvas.requestPaint() }
-        function onGridSpacingMmChanged() { gridCanvas.requestPaint() }
-        function onDocModelToMmChanged() { gridCanvas.requestPaint() }
+        function onScaleChanged() { root._requestGridPaint() }
+        function onOffsetXChanged() { root._requestGridPaint() }
+        function onOffsetYChanged() { root._requestGridPaint() }
+        function onWidthChanged() { root._requestGridPaint() }
+        function onHeightChanged() { root._requestGridPaint() }
+        function onGridVisibleChanged() { root._requestGridPaint() }
+        function onGridSpacingMmChanged() { root._requestGridPaint() }
+        function onDocModelToMmChanged() { root._requestGridPaint() }
     }
 
     Connections {
         target: Theme
-        function onDarkCanvasActiveChanged() { gridCanvas.requestPaint() }
-        function onIsDarkChanged() { gridCanvas.requestPaint() }
+        function onDarkCanvasActiveChanged() { root._requestGridPaint() }
+        function onIsDarkChanged() { root._requestGridPaint() }
     }
 
     MoleculeLayer {
@@ -1399,12 +1404,32 @@ Item {
         }
 
         function refreshCursorShape() {
+            if (!mouse._alive) return
             const next = computeCursorShape()
             if (mouse.cursorShape !== next) mouse.cursorShape = next
         }
 
-        onMouseXChanged: Qt.callLater(refreshCursorShape)
-        onMouseYChanged: Qt.callLater(refreshCursorShape)
+        // Deferred cursor refresh. A child Timer (stopped on destruction) rather than
+        // Qt.callLater: a callLater queued by the last mouse/viewport change before a tab
+        // closes ran after the canvas's QML context was torn down ("invalid context",
+        // "computeCursorShape is not a function").
+        property bool _alive: true
+        Timer {
+            id: cursorRefreshTimer
+            interval: 0
+            repeat: false
+            onTriggered: mouse.refreshCursorShape()
+        }
+        function scheduleCursorRefresh() {
+            if (mouse._alive) cursorRefreshTimer.restart()
+        }
+        Component.onDestruction: {
+            mouse._alive = false
+            cursorRefreshTimer.stop()
+        }
+
+        onMouseXChanged: scheduleCursorRefresh()
+        onMouseYChanged: scheduleCursorRefresh()
         onPanningChanged: refreshCursorShape()
         onMovingTextChanged: refreshCursorShape()
         onRotatingSelectionChanged: refreshCursorShape()
@@ -1416,10 +1441,10 @@ Item {
             function onCurrentToolChanged() { mouse.refreshCursorShape() }
             function onSelectedImageIdChanged() { mouse.refreshCursorShape() }
             function onSelectedTextIdChanged() { mouse.refreshCursorShape() }
-            function onScaleChanged() { Qt.callLater(mouse.refreshCursorShape) }
-            function onOffsetXChanged() { Qt.callLater(mouse.refreshCursorShape) }
-            function onOffsetYChanged() { Qt.callLater(mouse.refreshCursorShape) }
-            function on_RenderVersionChanged() { Qt.callLater(mouse.refreshCursorShape) }
+            function onScaleChanged() { mouse.scheduleCursorRefresh() }
+            function onOffsetXChanged() { mouse.scheduleCursorRefresh() }
+            function onOffsetYChanged() { mouse.scheduleCursorRefresh() }
+            function on_RenderVersionChanged() { mouse.scheduleCursorRefresh() }
         }
 
         property real pressX: 0

@@ -41,16 +41,14 @@ Rectangle {
     readonly property var targetBBox: {
         if (!canvas || !hasTarget) return null
         if (editing) {
-            const w = inlineEditor.width
-            const h = inlineEditor.height
-            const pt = inlineEditor.anchorCanvas
-            const ex = Math.max(4, Math.min(Math.max(4, canvas.width - w - 4), pt.x - 6))
-            const ey = Math.max(4, Math.min(Math.max(4, canvas.height - h - 4), pt.y - 4))
+            // The editor's own clamped x/y/width/height, snapshotted by the editor in
+            // change handlers; binding to its size bindings here looped per keystroke.
+            const r = inlineEditor.geometryRect
             return {
-                minX: ex,
-                minY: ey,
-                maxX: ex + w,
-                maxY: ey + h
+                minX: r.x,
+                minY: r.y,
+                maxX: r.x + r.width,
+                maxY: r.y + r.height
             }
         }
         return canvas.textBBoxCanvas(targetPrim)

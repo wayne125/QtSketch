@@ -58,6 +58,11 @@ public:
     Q_INVOKABLE void replaceTextRange(QQuickTextDocument* quickDoc, int start, int end,
                                       const QString& replacement) const;
 
+    // Measures the maximum single-line pixel width across '\n'-separated lines using
+    // QFontMetricsF without mutating any QML Item/TextMetrics property inside bindings.
+    Q_INVOKABLE double maxTextLineWidthPx(const QString& content, const QString& family,
+                                          int pixelSize, bool bold, bool italic) const;
+
 private:
     QPointer<V8Process> m_v8;
     PlacementPreviewManager* m_previewManager = nullptr;

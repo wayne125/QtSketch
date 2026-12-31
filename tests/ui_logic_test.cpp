@@ -298,6 +298,37 @@ static void test_textFormatting() {
           "check tracker rejects superseded/evicted/missing/stale replies fail-closed without touching active check");
 }
 
+// A CIP descriptor beside a labelled atom (e.g. the "H" of a CH stereocentre, which
+// used to read "HR") must never overlap the atom's label box, whatever the bonds.
+static void test_cipDescriptorPlacement() {
+    QJSEngine js;
+    CHECK(load(js, QStringLiteral("TextFormatting.js")), "TextFormatting.js loads for CIP placement");
+    // Label box of "H" (pill half extents) and an "R" mark, in canvas px.
+    const char* sweep =
+        "(function() {"
+        "  var lw = 9, lh = 10, mw = 4, mh = 6, bad = 0, n = 0;"
+        "  var sets = [[], [0], [Math.PI], [Math.PI / 2], [-Math.PI / 2],"
+        "              [0, 2 * Math.PI / 3, -2 * Math.PI / 3],"
+        "              [Math.PI / 6, Math.PI * 5 / 6, -Math.PI / 2],"
+        "              [0, Math.PI / 2, Math.PI, -Math.PI / 2]];"
+        "  for (var r = 0; r < 72; r++) {"
+        "    var t = r * Math.PI / 36; sets.push([t]); sets.push([t, t + 2.1, t - 2.1]); sets.push([t, t + 0.3]);"
+        "  }"
+        "  for (var i = 0; i < sets.length; i++) {"
+        "    var c = floatingMarkCenter(100, 50, lw, lh, mw, mh, sets[i], 1); n++;"
+        "    if (boxesOverlap(100, 50, lw, lh, c.x, c.y, mw, mh)) bad++;"
+        "  }"
+        "  return bad === 0 && n > 200;"
+        "})()";
+    CHECK(run(js, sweep) == QLatin1String("true"),
+          "a CIP descriptor never overlaps the atom label box for any bond layout");
+    CHECK(run(js, "boxesOverlap(0, 0, 9, 10, 10, 0, 4, 6)") == QLatin1String("true"),
+          "setup: the old inline position (right next to the H) does overlap");
+    CHECK(run(js, "(function(){ var c = floatingMarkCenter(0, 0, 9, 10, 4, 6, [Math.PI], 1);"
+                  " return c.x > 0 && Math.abs(c.y) < 1e-6; })()") == QLatin1String("true"),
+          "with one bond to the left the descriptor goes to the open right side");
+}
+
 static void test_biopolymerUi() {
     QJSEngine js;
     CHECK(load(js, QStringLiteral("BiopolymerUi.js")), "BiopolymerUi.js loads");
@@ -331,6 +362,7 @@ int main(int argc, char** argv) {
     test_recentFiles();
     test_stoichiometryMath();
     test_textFormatting();
+    test_cipDescriptorPlacement();
     test_biopolymerUi();
     std::printf("\nSummary: %d passed, %d failed.\n", g_pass, g_fail);
     return g_fail == 0 ? 0 : 1;

@@ -4310,15 +4310,17 @@ static void test_templateLibraryNameLists() {
     // names -- 26 records are genuine same-name duplicates in the real bundled file
     // (e.g. "alpha-D-Allopyranose", "Bicyclo[4-1-1]octane", "Ring5" each appear 2-4
     // times; confirmed by direct inspection, not a loading bug -- the real JS engine's
-    // Object.keys()-based store would collapse them identically). Of those 250, one
-    // more ("Chlorophyll A_dative") is a V3000-format record using a dative/coordinate
-    // bond that this Indigo build's indigoLoadMoleculeFromString rejects outright even
-    // in isolation -- a real, narrow Indigo parsing limitation unrelated to this
-    // loader, out of scope to chase further for one exotic organometallic template.
-    // 250 - 1 = 249 is the real, currently achievable count.
+    // Object.keys()-based store would collapse them identically). All 250 load:
+    // "Chlorophyll A_dative" (V3000, 3D) used to be rejected and logged as an invalid
+    // record on every launch -- not for its dative bonds, but for an MDLV30/STEABS
+    // collection naming 5 stereocentres with no wedge bonds ("stereo type specified ...
+    // but the bond directions does not say that it is a stereocenter"). The collection
+    // was removed; the same 5 stereocentres come from the 3D coordinates.
     {
         QStringList names = lib.libraryTemplateNames();
-        CHECK(names.size() == 249, "libraryTemplateNames() returns 249 of library.sdf's 250 distinct names");
+        CHECK(names.size() == 250, "libraryTemplateNames() returns all 250 of library.sdf's distinct names");
+        CHECK(names.contains(QStringLiteral("Chlorophyll A_dative")) && lib.libraryTemplate(QStringLiteral("Chlorophyll A_dative")) >= 0,
+              "\"Chlorophyll A_dative\" loads (no invalid record skipped in library.sdf)");
         CHECK(!names.isEmpty() && names.first() == QStringLiteral("alpha-D-Allopyranose"),
               "libraryTemplateNames() first entry is \"alpha-D-Allopyranose\" (real file order)");
         CHECK(!names.isEmpty() && names.last() == QStringLiteral("Phenylalanine mustard"),

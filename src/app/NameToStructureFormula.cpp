@@ -18,8 +18,55 @@ namespace NameToStructure {
 
 namespace {
 
+// Lab abbreviations in the offline dictionary (stored lower-case) with their usual
+// casing. Upper-casing only the first letter turned "etoh" into "Etoh".
+const QHash<QString, QString>& abbreviationDisplayNames() {
+    static const QHash<QString, QString> names = {
+        {QStringLiteral("d2o"), QStringLiteral("D2O")},
+        {QStringLiteral("thf"), QStringLiteral("THF")},
+        {QStringLiteral("2-methf"), QStringLiteral("2-MeTHF")},
+        {QStringLiteral("et2o"), QStringLiteral("Et2O")},
+        {QStringLiteral("mtbe"), QStringLiteral("MTBE")},
+        {QStringLiteral("dme"), QStringLiteral("DME")},
+        {QStringLiteral("dcm"), QStringLiteral("DCM")},
+        {QStringLiteral("chcl3"), QStringLiteral("CHCl3")},
+        {QStringLiteral("ccl4"), QStringLiteral("CCl4")},
+        {QStringLiteral("dce"), QStringLiteral("DCE")},
+        {QStringLiteral("dmf"), QStringLiteral("DMF")},
+        {QStringLiteral("dma"), QStringLiteral("DMA")},
+        {QStringLiteral("dmac"), QStringLiteral("DMAc")},
+        {QStringLiteral("nmp"), QStringLiteral("NMP")},
+        {QStringLiteral("dmso"), QStringLiteral("DMSO")},
+        {QStringLiteral("mecn"), QStringLiteral("MeCN")},
+        {QStringLiteral("acn"), QStringLiteral("ACN")},
+        {QStringLiteral("etoac"), QStringLiteral("EtOAc")},
+        {QStringLiteral("etac"), QStringLiteral("EtOAc")},
+        {QStringLiteral("meoh"), QStringLiteral("MeOH")},
+        {QStringLiteral("etoh"), QStringLiteral("EtOH")},
+        {QStringLiteral("ipoh"), QStringLiteral("iPrOH")},
+        {QStringLiteral("ipa"), QStringLiteral("IPA")},
+        {QStringLiteral("tbuoh"), QStringLiteral("tBuOH")},
+        {QStringLiteral("mek"), QStringLiteral("MEK")},
+        {QStringLiteral("tea"), QStringLiteral("TEA")},
+        {QStringLiteral("et3n"), QStringLiteral("Et3N")},
+        {QStringLiteral("dipea"), QStringLiteral("DIPEA")},
+        {QStringLiteral("dbu"), QStringLiteral("DBU")},
+        {QStringLiteral("dabco"), QStringLiteral("DABCO")},
+        {QStringLiteral("dmap"), QStringLiteral("DMAP")},
+        {QStringLiteral("tfa"), QStringLiteral("TFA")},
+        {QStringLiteral("tfoh"), QStringLiteral("TfOH")},
+    };
+    return names;
+}
+
+bool isAbbreviation(const QString& raw) {
+    return abbreviationDisplayNames().contains(raw);
+}
+
 QString displayTitleCase(const QString& raw) {
     if (raw.isEmpty()) return raw;
+    const auto it = abbreviationDisplayNames().constFind(raw);
+    if (it != abbreviationDisplayNames().constEnd()) return it.value();
     QString out = raw;
     if (out[0].isLower()) out[0] = out[0].toUpper();
     return out;
@@ -79,11 +126,17 @@ struct FormulaIndex {
         QSet<QString> seen;
         {
             ChemicalFormulaParser::detail::ScratchIndigoSession sess;
-            for (const auto& entry : allDictionaryEntries()) {
-                const int m = indigoLoadMoleculeFromString(entry.second.toUtf8().constData());
-                if (m >= 0) {
-                    indexHandle(m, displayTitleCase(entry.first), QStringLiteral("dictionary"), seen);
-                    indigoFree(m);
+            // Full names first, abbreviations second: the first title indexed for a
+            // structure is the one shown, so ethanol reads "Ethanol", not "EtOH".
+            const QList<QPair<QString, QString>> dict = allDictionaryEntries();
+            for (int pass = 0; pass < 2; ++pass) {
+                for (const auto& entry : dict) {
+                    if (isAbbreviation(entry.first) != (pass == 1)) continue;
+                    const int m = indigoLoadMoleculeFromString(entry.second.toUtf8().constData());
+                    if (m >= 0) {
+                        indexHandle(m, displayTitleCase(entry.first), QStringLiteral("dictionary"), seen);
+                        indigoFree(m);
+                    }
                 }
             }
             for (const auto& entry : ChemicalFormulaParser::detail::allStandaloneInorganics()) {
