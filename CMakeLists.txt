@@ -725,7 +725,9 @@ add_library(molecule_model STATIC
     src/app/molecule/StructureScope.h
     src/app/molecule/StructureScope.cpp
     src/app/molecule/ReactionAnalysis.h
+    src/app/molecule/ReactionAnalysisInternal.h
     src/app/molecule/ReactionAnalysis.cpp
+    src/app/molecule/ReactionAnalysisFormat.cpp
     src/app/molecule/DocumentState.h
     src/app/molecule/DocumentState.cpp
     src/app/molecule/TemplateLibrary.h

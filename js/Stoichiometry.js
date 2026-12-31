@@ -29,11 +29,7 @@ function _normNumStr(val) {
 }
 
 function createDefaultState() {
-    return {
-        limitingKey: "",
-        baseMmol: 10.0,
-        entries: {}
-    }
+    return { limitingKey: "", baseMmol: 10.0, entries: {} }
 }
 
 function _cloneEntry(e) {
@@ -44,9 +40,7 @@ function _cloneEntry(e) {
         actualMg: src.actualMg !== undefined ? String(src.actualMg) : "",
         active: src.active !== false
     }
-    if (Array.isArray(src.atomIds) && src.atomIds.length > 0) {
-        out.atomIds = _copyAtomIds(src.atomIds)
-    }
+    if (Array.isArray(src.atomIds) && src.atomIds.length > 0) out.atomIds = _copyAtomIds(src.atomIds)
     if (src.role !== undefined && src.role !== "") out.role = String(src.role)
     if (src.formula !== undefined && src.formula !== "") out.formula = String(src.formula)
     if (typeof src.order === "number" && isFinite(src.order)) out.order = src.order
@@ -58,10 +52,7 @@ function _cloneState(state) {
     const entries = {}
     if (src.entries) {
         const keys = Object.keys(src.entries)
-        for (let i = 0; i < keys.length; ++i) {
-            const k = keys[i]
-            entries[k] = _cloneEntry(src.entries[k])
-        }
+        for (let i = 0; i < keys.length; ++i) entries[keys[i]] = _cloneEntry(src.entries[keys[i]])
     }
     return {
         limitingKey: src.limitingKey ? String(src.limitingKey) : "",
@@ -72,9 +63,7 @@ function _cloneState(state) {
 
 function _setEntryMeta(entry, comp, order) {
     if (!comp) return
-    if (Array.isArray(comp.atomIds) && comp.atomIds.length > 0) {
-        entry.atomIds = _copyAtomIds(comp.atomIds)
-    }
+    if (Array.isArray(comp.atomIds) && comp.atomIds.length > 0) entry.atomIds = _copyAtomIds(comp.atomIds)
     entry.role = String(comp.role || "Reactant")
     entry.formula = String(comp.formula || "")
     if (typeof order === "number" && isFinite(order)) entry.order = order
@@ -88,10 +77,8 @@ function _findComponentIndexByKey(keys, targetKey) {
 }
 
 function _findComponentByKey(components, keys, targetKey) {
-    for (let i = 0; i < keys.length; ++i) {
-        if (keys[i] === targetKey) return components[i]
-    }
-    return null
+    const idx = _findComponentIndexByKey(keys, targetKey)
+    return idx >= 0 ? components[idx] : null
 }
 
 function _hasUserValues(entry) {
@@ -143,12 +130,8 @@ function parseReagentSpec(specStr) {
 
 function computeVolumeMl(mmol, massMg, specStr) {
     const parsed = parseReagentSpec(specStr)
-    if (parsed.kind === "density" && parsed.value > 0) {
-        return massMg > 0 ? (massMg / 1000.0) / parsed.value : null
-    }
-    if (parsed.kind === "molarity" && parsed.value > 0) {
-        return mmol / parsed.value
-    }
+    if (parsed.kind === "density" && parsed.value > 0) return massMg > 0 ? (massMg / 1000.0) / parsed.value : null
+    if (parsed.kind === "molarity" && parsed.value > 0) return mmol / parsed.value
     return null
 }
 
@@ -175,6 +158,15 @@ function _assignKeys(components) {
     return keys
 }
 
+function _relocateEntry(st, oldKey, newKey, comp, order) {
+    const migrated = _cloneEntry(st.entries[oldKey])
+    _setEntryMeta(migrated, comp, order)
+    migrated.active = true
+    if (oldKey !== newKey) delete st.entries[oldKey]
+    st.entries[newKey] = migrated
+    if (st.limitingKey === oldKey) st.limitingKey = newKey
+}
+
 function _migrateByOverlap(list, keys, st, claimedComp, claimedEntry) {
     const allEntryKeys = Object.keys(st.entries)
     const candidates = []
@@ -194,12 +186,7 @@ function _migrateByOverlap(list, keys, st, claimedComp, claimedEntry) {
         const cand = candidates[cIdx]
         if (claimedComp[cand.i] || claimedEntry[cand.oldKey]) continue
         const newKey = keys[cand.i]
-        const migrated = _cloneEntry(st.entries[cand.oldKey])
-        _setEntryMeta(migrated, list[cand.i], cand.i)
-        migrated.active = true
-        delete st.entries[cand.oldKey]
-        st.entries[newKey] = migrated
-        if (st.limitingKey === cand.oldKey) st.limitingKey = newKey
+        _relocateEntry(st, cand.oldKey, newKey, list[cand.i], cand.i)
         claimedComp[cand.i] = true
         claimedEntry[newKey] = true
         claimedEntry[cand.oldKey] = true
@@ -231,18 +218,16 @@ function _migrateSameRoleFormula(list, keys, st, claimedComp, claimedEntry) {
     const oldKeys = Object.keys(st.entries)
     for (let j = 0; j < oldKeys.length; ++j) {
         const oldKey = oldKeys[j]
-        if (claimedEntry[oldKey]) continue
         const e = st.entries[oldKey]
-        if (!e || e.active === false) continue
+        if (claimedEntry[oldKey] || !e || e.active === false) continue
         const bucket = String(e.role || "Reactant") + "\0" + String(e.formula || "")
         if (!entryBuckets[bucket]) entryBuckets[bucket] = []
         entryBuckets[bucket].push(oldKey)
     }
     const bucketNames = Object.keys(compBuckets)
     for (let b = 0; b < bucketNames.length; ++b) {
-        const name = bucketNames[b]
-        const compIdxs = compBuckets[name]
-        const entryKeys = entryBuckets[name]
+        const compIdxs = compBuckets[bucketNames[b]]
+        const entryKeys = entryBuckets[bucketNames[b]]
         if (!entryKeys || compIdxs.length === 0 || compIdxs.length !== entryKeys.length) continue
         if (compIdxs.length > 1) {
             if (!_hasDistinctOrders(st.entries, entryKeys)) continue
@@ -252,17 +237,27 @@ function _migrateSameRoleFormula(list, keys, st, claimedComp, claimedEntry) {
             const ci = compIdxs[m]
             const oldKey = entryKeys[m]
             const newKey = keys[ci]
-            const migrated = _cloneEntry(st.entries[oldKey])
-            _setEntryMeta(migrated, list[ci], ci)
-            migrated.active = true
-            if (oldKey !== newKey) delete st.entries[oldKey]
-            st.entries[newKey] = migrated
-            if (st.limitingKey === oldKey) st.limitingKey = newKey
+            _relocateEntry(st, oldKey, newKey, list[ci], ci)
             claimedComp[ci] = true
             claimedEntry[newKey] = true
             claimedEntry[oldKey] = true
         }
     }
+}
+
+function _pruneInactiveEntries(entries, keysToDeactivate) {
+    const kept = []
+    for (let i = 0; i < keysToDeactivate.length; ++i) {
+        const k = keysToDeactivate[i]
+        if (!_hasUserValues(entries[k])) {
+            delete entries[k]
+        } else {
+            entries[k].active = false
+            kept.push(k)
+        }
+    }
+    const maxUnclaimed = 64
+    for (let i = 0; i < kept.length - maxUnclaimed; ++i) delete entries[kept[i]]
 }
 
 function reconcileState(components, state) {
@@ -294,60 +289,29 @@ function reconcileState(components, state) {
 
     // Ensure active components retain metadata for subsequent edits.
     for (let i = 0; i < list.length; ++i) {
-        if (claimedComp[i]) continue
         const k = keys[i]
-        if (!st.entries[k]) {
-            const fresh = _cloneEntry({})
-            _setEntryMeta(fresh, list[i], i)
-            fresh.active = true
-            st.entries[k] = fresh
-            claimedComp[i] = true
-            claimedEntry[k] = true
-        }
+        if (claimedComp[i] || st.entries[k]) continue
+        const fresh = _cloneEntry({})
+        _setEntryMeta(fresh, list[i], i)
+        fresh.active = true
+        st.entries[k] = fresh
+        claimedComp[i] = true
+        claimedEntry[k] = true
     }
 
     // Cap retained unclaimed entries (kept so Ctrl+Z Undo restores deleted component values).
     const finalKeys = Object.keys(st.entries)
-    const unclaimed = []
+    const unclaimedKeys = []
     for (let i = 0; i < finalKeys.length; ++i) {
-        const k = finalKeys[i]
-        if (!claimedEntry[k]) {
-            if (!_hasUserValues(st.entries[k])) {
-                delete st.entries[k]
-            } else {
-                st.entries[k].active = false
-                unclaimed.push(k)
-            }
-        }
+        if (!claimedEntry[finalKeys[i]]) unclaimedKeys.push(finalKeys[i])
     }
-    const maxUnclaimed = 64
-    if (unclaimed.length > maxUnclaimed) {
-        for (let i = 0; i < unclaimed.length - maxUnclaimed; ++i) {
-            delete st.entries[unclaimed[i]]
-        }
-    }
+    _pruneInactiveEntries(st.entries, unclaimedKeys)
     return st
 }
 
 function deactivateEntries(state) {
     const st = _cloneState(state)
-    const keys = Object.keys(st.entries)
-    const kept = []
-    for (let i = 0; i < keys.length; ++i) {
-        const k = keys[i]
-        if (!_hasUserValues(st.entries[k])) {
-            delete st.entries[k]
-        } else {
-            st.entries[k].active = false
-            kept.push(k)
-        }
-    }
-    const maxUnclaimed = 64
-    if (kept.length > maxUnclaimed) {
-        for (let i = 0; i < kept.length - maxUnclaimed; ++i) {
-            delete st.entries[kept[i]]
-        }
-    }
+    _pruneInactiveEntries(st.entries, Object.keys(st.entries))
     return st
 }
 
@@ -373,8 +337,7 @@ function recalculate(components, state) {
         const saved = st.entries[key] || {}
         const isLimiting = (c.role === "Reactant" && key === limitingKey)
         const savedEquiv = (saved.equiv !== undefined && isFinite(Number(saved.equiv)) && Number(saved.equiv) > 0)
-            ? Number(saved.equiv)
-            : 1.0
+            ? Number(saved.equiv) : 1.0
         const equiv = isLimiting ? 1.0 : savedEquiv
         const mw = (c.mw !== undefined && isFinite(Number(c.mw))) ? Number(c.mw) : 0.0
         const mmol = equiv * baseMmol
@@ -384,36 +347,20 @@ function recalculate(components, state) {
         const volMl = computeVolumeMl(mmol, massMg, spec)
         const actualStr = saved.actualMg !== undefined ? String(saved.actualMg).trim() : ""
         const actualNum = (actualStr !== "" && !isNaN(Number(actualStr)) && isFinite(Number(actualStr)) && Number(actualStr) >= 0)
-            ? Number(actualStr)
-            : null
+            ? Number(actualStr) : null
         const yieldPct = (c.role === "Product" && actualNum !== null && massMg > 0)
-            ? ((actualNum / massMg) * 100.0)
-            : null
+            ? ((actualNum / massMg) * 100.0) : null
 
         rows.push({
-            key: key,
-            index: c.index !== undefined ? c.index : i,
-            role: String(c.role || "Reactant"),
-            name: String(c.name || ""),
-            formula: String(c.formula || ""),
-            mw: mw,
-            isLimiting: isLimiting,
-            equiv: equiv,
-            mmol: mmol,
-            massMg: massMg,
-            spec: spec,
-            specInvalid: parsedSpec.kind === "invalid",
-            volMl: volMl,
-            actualMg: actualStr,
-            yieldPct: yieldPct
+            key: key, index: c.index !== undefined ? c.index : i,
+            role: String(c.role || "Reactant"), name: String(c.name || ""), formula: String(c.formula || ""),
+            mw: mw, isLimiting: isLimiting, equiv: equiv, mmol: mmol, massMg: massMg,
+            spec: spec, specInvalid: parsedSpec.kind === "invalid",
+            volMl: volMl, actualMg: actualStr, yieldPct: yieldPct
         })
     }
 
-    return {
-        limitingKey: limitingKey,
-        baseMmol: baseMmol,
-        rows: rows
-    }
+    return { limitingKey: limitingKey, baseMmol: baseMmol, rows: rows }
 }
 
 function setLimiting(components, state, targetKey) {
@@ -519,24 +466,16 @@ function _csvField(val) {
 
 function toCsv(calcResult, summary) {
     const lines = []
-    if (summary) {
-        lines.push(_csvField("Reaction Balance") + "," + _csvField(summary))
-    }
+    if (summary) lines.push(_csvField("Reaction Balance") + "," + _csvField(summary))
     lines.push("Compound,Formula,Role,MW (g/mol),Limiting,Equiv,mmol,Mass / Theor. (mg),Density / Conc.,Vol (mL),Actual (mg),Yield (%)")
     const rows = (calcResult && calcResult.rows) ? calcResult.rows : []
     for (let i = 0; i < rows.length; ++i) {
         const r = rows[i]
         lines.push([
-            _csvField(r.name),
-            _csvField(r.formula),
-            _csvField(r.role),
-            _csvField(r.mw.toFixed(3)),
-            _csvField(r.isLimiting ? "Yes" : ""),
-            _csvField(r.equiv.toFixed(2)),
-            _csvField(r.mmol.toFixed(2)),
-            _csvField(r.massMg.toFixed(1)),
-            _csvField(r.spec),
-            _csvField(r.volMl !== null ? r.volMl.toFixed(2) : ""),
+            _csvField(r.name), _csvField(r.formula), _csvField(r.role),
+            _csvField(r.mw.toFixed(3)), _csvField(r.isLimiting ? "Yes" : ""),
+            _csvField(r.equiv.toFixed(2)), _csvField(r.mmol.toFixed(2)), _csvField(r.massMg.toFixed(1)),
+            _csvField(r.spec), _csvField(r.volMl !== null ? r.volMl.toFixed(2) : ""),
             _csvField(r.role === "Product" ? r.actualMg : ""),
             _csvField(r.yieldPct !== null ? r.yieldPct.toFixed(1) : "")
         ].join(","))
@@ -545,8 +484,7 @@ function toCsv(calcResult, summary) {
 }
 
 function toCanvasText(calcResult, summary) {
-    const lines = []
-    lines.push("Reaction Stoichiometry" + (summary ? " \u2014 " + summary : ""))
+    const lines = ["Reaction Stoichiometry" + (summary ? " \u2014 " + summary : "")]
     const rows = (calcResult && calcResult.rows) ? calcResult.rows : []
     for (let i = 0; i < rows.length; ++i) {
         const r = rows[i]

@@ -17,17 +17,21 @@
 
 namespace {
 
+struct RoundTripExpectation {
+    int chains = 0;
+    int totalResidues = 0;
+    bool phos5 = false;
+    bool phos3 = false;
+    QStringList sequences;
+    QList<PolymerType> types;
+    QList<bool> phos5PerChain;
+    QList<bool> phos3PerChain;
+};
+
 bool verifyRoundTrip(const QString& exported,
                      const QString& formatName,
                      PolymerType fallbackType,
-                     int expectedChains,
-                     int expectedTotalResidues,
-                     bool expect5Phos = false,
-                     bool expect3Phos = false,
-                     const QStringList& expectedSequences = {},
-                     const QList<PolymerType>& expectedTypes = {},
-                     const QList<bool>& expect5PhosPerChain = {},
-                     const QList<bool>& expect3PhosPerChain = {}) {
+                     const RoundTripExpectation& exp) {
     ImportOptions opts;
     opts.defaultPolymerType = fallbackType;
     opts.autoResolveAmbiguous = false;
@@ -37,28 +41,28 @@ bool verifyRoundTrip(const QString& exported,
     const ParseResult pr = sess.parse();
     if (!pr.success || !sess.canCommit()) return false;
     const auto chains = sess.parsedChains();
-    if (chains.size() != expectedChains) return false;
-    if (!expectedSequences.isEmpty() && expectedSequences.size() != chains.size()) return false;
-    if (!expectedTypes.isEmpty() && expectedTypes.size() != chains.size()) return false;
-    if (!expect5PhosPerChain.isEmpty() && expect5PhosPerChain.size() != chains.size()) return false;
-    if (!expect3PhosPerChain.isEmpty() && expect3PhosPerChain.size() != chains.size()) return false;
+    if (chains.size() != exp.chains) return false;
+    if (!exp.sequences.isEmpty() && exp.sequences.size() != chains.size()) return false;
+    if (!exp.types.isEmpty() && exp.types.size() != chains.size()) return false;
+    if (!exp.phos5PerChain.isEmpty() && exp.phos5PerChain.size() != chains.size()) return false;
+    if (!exp.phos3PerChain.isEmpty() && exp.phos3PerChain.size() != chains.size()) return false;
     int total = 0;
     for (int ci = 0; ci < chains.size(); ++ci) {
         const auto& c = chains[ci];
         total += c.monomers.size();
-        if (!expectedSequences.isEmpty()) {
+        if (!exp.sequences.isEmpty()) {
             QString actual;
             for (const auto& m : c.monomers) actual += m.symbol;
-            if (actual != expectedSequences[ci]) return false;
+            if (actual != exp.sequences[ci]) return false;
         }
-        const PolymerType expType = expectedTypes.isEmpty() ? fallbackType : expectedTypes[ci];
+        const PolymerType expType = exp.types.isEmpty() ? fallbackType : exp.types[ci];
         if (expType != PolymerType::Unknown && c.polymerType != expType) return false;
-        const bool exp5 = expect5PhosPerChain.isEmpty() ? expect5Phos : expect5PhosPerChain[ci];
-        const bool exp3 = expect3PhosPerChain.isEmpty() ? expect3Phos : expect3PhosPerChain[ci];
+        const bool exp5 = exp.phos5PerChain.isEmpty() ? exp.phos5 : exp.phos5PerChain[ci];
+        const bool exp3 = exp.phos3PerChain.isEmpty() ? exp.phos3 : exp.phos3PerChain[ci];
         if (c.has5PrimePhosphate != exp5) return false;
         if (c.has3PrimePhosphate != exp3) return false;
     }
-    return total == expectedTotalResidues;
+    return total == exp.totalResidues;
 }
 
 } // namespace
@@ -263,9 +267,9 @@ private slots:
         DocumentState pep;
         QVERIFY2(pep.importBiopolymerReplace(QStringLiteral("ACDEF"), QStringLiteral("Sequence"), ImportOptions{}, &err), qPrintable(err));
         BiopolymerExportSession pepSess(BiopolymerExportSnapshot::capture(pep.biopolymerState()));
-        QVERIFY(verifyRoundTrip(pepSess.generateSequenceExport().outputText, QStringLiteral("Sequence"), PolymerType::Peptide, 1, 5, false, false, {QStringLiteral("ACDEF")}));
-        QVERIFY(verifyRoundTrip(pepSess.generateFastaExport().outputText, QStringLiteral("FASTA"), PolymerType::Peptide, 1, 5, false, false, {QStringLiteral("ACDEF")}));
-        QVERIFY(verifyRoundTrip(pepSess.generateHelmExport().outputText, QStringLiteral("HELM"), PolymerType::Peptide, 1, 5, false, false, {QStringLiteral("ACDEF")}));
+        QVERIFY(verifyRoundTrip(pepSess.generateSequenceExport().outputText, QStringLiteral("Sequence"), PolymerType::Peptide, {1, 5, false, false, {QStringLiteral("ACDEF")}}));
+        QVERIFY(verifyRoundTrip(pepSess.generateFastaExport().outputText, QStringLiteral("FASTA"), PolymerType::Peptide, {1, 5, false, false, {QStringLiteral("ACDEF")}}));
+        QVERIFY(verifyRoundTrip(pepSess.generateHelmExport().outputText, QStringLiteral("HELM"), PolymerType::Peptide, {1, 5, false, false, {QStringLiteral("ACDEF")}}));
 
         // DNA with 5'-PO4 and 3'-PO4
         DocumentState dna;
@@ -277,9 +281,9 @@ private slots:
         QVERIFY2(dnaHelm == QStringLiteral("RNA1{P.[dR](A)P.[dR](C)P.[dR](G)P.[dR](T)P}$$$$V2.0"), qPrintable(dnaHelm));
         QVERIFY2(dnaIdt == QStringLiteral("/5Phos/ACGT/3Phos/"), qPrintable(dnaIdt));
         QVERIFY2(dnaAxo == QStringLiteral("5'-pdAdCdGdTp-3'"), qPrintable(dnaAxo));
-        QVERIFY(verifyRoundTrip(dnaHelm, QStringLiteral("HELM"), PolymerType::DNA, 1, 4, true, true, {QStringLiteral("ACGT")}));
-        QVERIFY(verifyRoundTrip(dnaIdt, QStringLiteral("IDT"), PolymerType::DNA, 1, 4, true, true, {QStringLiteral("ACGT")}));
-        QVERIFY(verifyRoundTrip(dnaAxo, QStringLiteral("AxoLabs"), PolymerType::DNA, 1, 4, true, true, {QStringLiteral("ACGT")}));
+        QVERIFY(verifyRoundTrip(dnaHelm, QStringLiteral("HELM"), PolymerType::DNA, {1, 4, true, true, {QStringLiteral("ACGT")}}));
+        QVERIFY(verifyRoundTrip(dnaIdt, QStringLiteral("IDT"), PolymerType::DNA, {1, 4, true, true, {QStringLiteral("ACGT")}}));
+        QVERIFY(verifyRoundTrip(dnaAxo, QStringLiteral("AxoLabs"), PolymerType::DNA, {1, 4, true, true, {QStringLiteral("ACGT")}}));
 
         // RNA unmodified
         DocumentState rna;
@@ -291,9 +295,9 @@ private slots:
         QVERIFY2(rnaHelm == QStringLiteral("RNA1{R(A)P.R(C)P.R(G)P.R(U)}$$$$V2.0"), qPrintable(rnaHelm));
         QVERIFY2(rnaIdt == QStringLiteral("rArCrGrU"), qPrintable(rnaIdt));
         QVERIFY2(rnaAxo == QStringLiteral("5'-ACGU-3'"), qPrintable(rnaAxo));
-        QVERIFY(verifyRoundTrip(rnaHelm, QStringLiteral("HELM"), PolymerType::RNA, 1, 4, false, false, {QStringLiteral("ACGU")}));
-        QVERIFY(verifyRoundTrip(rnaIdt, QStringLiteral("IDT"), PolymerType::RNA, 1, 4, false, false, {QStringLiteral("ACGU")}));
-        QVERIFY(verifyRoundTrip(rnaAxo, QStringLiteral("AxoLabs"), PolymerType::RNA, 1, 4, false, false, {QStringLiteral("ACGU")}));
+        QVERIFY(verifyRoundTrip(rnaHelm, QStringLiteral("HELM"), PolymerType::RNA, {1, 4, false, false, {QStringLiteral("ACGU")}}));
+        QVERIFY(verifyRoundTrip(rnaIdt, QStringLiteral("IDT"), PolymerType::RNA, {1, 4, false, false, {QStringLiteral("ACGU")}}));
+        QVERIFY(verifyRoundTrip(rnaAxo, QStringLiteral("AxoLabs"), PolymerType::RNA, {1, 4, false, false, {QStringLiteral("ACGU")}}));
 
         // Multi-chain Peptide + DNA + RNA via HELM
         DocumentState multi;
@@ -304,10 +308,11 @@ private slots:
             QStringLiteral("FASTA"), opts, &err), qPrintable(err));
         BiopolymerExportSession multiSess(BiopolymerExportSnapshot::capture(multi.biopolymerState()));
         const QString multiHelm = multiSess.generateHelmExport().outputText;
-        QVERIFY2(verifyRoundTrip(multiHelm, QStringLiteral("HELM"), PolymerType::Unknown, 3, 11, false, false,
-                                 {QStringLiteral("ACD"), QStringLiteral("ACGT"), QStringLiteral("ACGU")},
-                                 {PolymerType::Peptide, PolymerType::DNA, PolymerType::RNA},
-                                 {false, false, false}, {false, false, false}), qPrintable(multiHelm));
+        QVERIFY2(verifyRoundTrip(multiHelm, QStringLiteral("HELM"), PolymerType::Unknown,
+                                 {3, 11, false, false,
+                                  {QStringLiteral("ACD"), QStringLiteral("ACGT"), QStringLiteral("ACGU")},
+                                  {PolymerType::Peptide, PolymerType::DNA, PolymerType::RNA},
+                                  {false, false, false}, {false, false, false}}), qPrintable(multiHelm));
     }
 
     void testOutdatedRevisionContract() {
