@@ -34,6 +34,10 @@ static void test_pageSizes() {
           "legacy Letter alias resolves to US Letter");
     CHECK(run(js, "nameFor(297, 210)").isEmpty(), "a landscape page is not reported as the portrait one");
     CHECK(run(js, "nameFor(180, 120)").isEmpty(), "a custom page has no name");
+    CHECK(run(js, "basePresetFor(215.9, 279.4)") == QLatin1String("US Letter"), "basePresetFor matches portrait US Letter");
+    CHECK(run(js, "basePresetFor(279.4, 215.9)") == QLatin1String("US Letter"), "basePresetFor matches rotated US Letter");
+    CHECK(run(js, "basePresetFor(190.5, 338.67)") == QLatin1String("16:9 Slide"), "basePresetFor matches rotated 16:9 Slide");
+    CHECK(run(js, "basePresetFor(180, 120)").isEmpty(), "basePresetFor returns empty for custom dimensions");
     CHECK(run(js, "label(297, 210)") == QLatin1String("A4 landscape"), "label of a landscape page");
     CHECK(run(js, "label(190.5, 338.67)") == QLatin1String("16:9 Slide portrait"), "label of rotated landscape preset uses portrait");
     CHECK(run(js, "label(180, 120.5)") == QString::fromUtf8("180 × 120.5 mm"), "label of a custom page");

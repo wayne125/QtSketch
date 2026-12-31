@@ -39,6 +39,11 @@ function nameFor(w, h) {
     return ""
 }
 
+// Matching preset name regardless of portrait/landscape orientation, or "" for custom sizes.
+function basePresetFor(w, h) {
+    return nameFor(w, h) || nameFor(h, w)
+}
+
 // Display label: "A4", "A4 landscape", "16:9 Slide portrait", or "180 × 120 mm".
 function label(w, h) {
     const exact = nameFor(w, h)

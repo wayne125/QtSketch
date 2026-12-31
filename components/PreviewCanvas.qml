@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
+import Sketch.App
 
 // Live WYSIWYG preview canvas for Document Settings.
 // Renders either the active document primitives or a built-in representative
@@ -134,15 +135,23 @@ Canvas {
         // Pre-pass bonds so atom label visibility & bond-endpoint retraction know bonded
         // vertices and outgoing wedge/hash stereocenters before painting bonds.
         const bondedIds = {}
-        const chiralBesideBondAtoms = {}
+        const chiralBondDir = {}
         for (let bi = 0; bi < bonds.length; bi++) {
             const bb = bonds[bi]
             bondedIds[bb.begin] = true
             bondedIds[bb.end] = true
-            if (bb.stereo === 1 || bb.stereo === 6) {
-                chiralBesideBondAtoms[bb.begin] = true
+            if ((bb.stereo === 1 || bb.stereo === 6) && chiralBondDir[bb.begin] === undefined) {
+                const beginA = atomsById[bb.begin.toString()] || atomsById[bb.begin]
+                const endA = atomsById[bb.end.toString()] || atomsById[bb.end]
+                if (beginA && endA) {
+                    const bdx = toX(endA.x) - toX(beginA.x), bdy = toY(endA.y) - toY(beginA.y)
+                    const blen = Math.sqrt(bdx * bdx + bdy * bdy)
+                    if (blen > 0) chiralBondDir[bb.begin] = { x: bdx / blen, y: bdy / blen }
+                }
             }
         }
+
+        const displacedCipByAtomId = {}
 
         function atomPreviewLabel(a) {
             if (!a) return ""
@@ -160,7 +169,8 @@ Canvas {
             if (isC && !carbonForced && !hasChemMeta && cipDisplay === "") return ""
 
             if (isC && !carbonForced && !hasChemMeta && cipDisplay !== "") {
-                if ((a.implicitHCount || 0) === 0 && !showExpH && chiralBesideBondAtoms[a.id]) {
+                if ((a.implicitHCount || 0) === 0 && !showExpH && chiralBondDir[a.id]) {
+                    displacedCipByAtomId[a.id] = cipDisplay
                     return ""
                 }
                 return "(" + cipDisplay + ")"
@@ -300,6 +310,23 @@ Canvas {
             }
             ctx.fillStyle = (colorMode === "cpk") ? (a.color || "#000000") : fgColor
             ctx.fillText(text, x, y)
+        }
+
+        // Draw displaced CIP labels beside outgoing wedge/hash bonds for skeletal bare chiral carbons
+        const cipPx = Math.max(7, Math.round(atomPx * 0.78))
+        ctx.font = "bold " + cipPx + "px " + safeAtomFam
+        ctx.textAlign = "center"
+        ctx.textBaseline = "middle"
+        ctx.fillStyle = (colorMode === "cpk") ? Theme.accent.toString() : fgColor
+        for (let i = 0; i < atoms.length; i++) {
+            const a = atoms[i]
+            const dispCip = displacedCipByAtomId[a.id]
+            const dir = dispCip ? chiralBondDir[a.id] : null
+            if (!dispCip || !dir) continue
+            const perpX = -dir.y, perpY = dir.x
+            const cipW = ctx.measureText(dispCip).width
+            const cipOff = Math.max(7, atomPx * 0.75) + Math.max(0, (cipW - cipPx) * 0.45)
+            ctx.fillText(dispCip, toX(a.x) + perpX * cipOff, toY(a.y) + perpY * cipOff)
         }
 
         // Draw caption text

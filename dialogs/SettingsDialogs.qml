@@ -772,20 +772,36 @@ Item {
 
                             Label { text: "Paper Preset:" }
                             ComboBox {
+                                id: cbPaperPreset
                                 Layout.preferredWidth: 200
                                 model: PageSizes.names()
-                                currentIndex: Math.max(0, PageSizes.names().indexOf(PageSizes.nameFor(SettingsService.draftPageWidth, SettingsService.draftPageHeight)))
-                                onActivated: {
-                                    const s = PageSizes.sizeMm(currentText)
+                                readonly property string basePreset: PageSizes.basePresetFor(SettingsService.draftPageWidth, SettingsService.draftPageHeight)
+                                readonly property int targetIndex: basePreset !== "" ? model.indexOf(basePreset) : -1
+                                displayText: basePreset !== ""
+                                    ? PageSizes.label(SettingsService.draftPageWidth, SettingsService.draftPageHeight)
+                                    : ("Custom (" + PageSizes.label(SettingsService.draftPageWidth, SettingsService.draftPageHeight) + ")")
+                                Binding {
+                                    target: cbPaperPreset
+                                    property: "currentIndex"
+                                    value: cbPaperPreset.targetIndex
+                                    restoreMode: Binding.RestoreNone
+                                }
+                                onActivated: function(idx) {
+                                    if (idx < 0 || idx >= model.length) return
+                                    const s = PageSizes.sizeMm(model[idx])
                                     settingsDialog._pagePatch({ widthMm: s.w, heightMm: s.h })
+                                    currentIndex = targetIndex
                                 }
                             }
                             Button {
                                 text: "Swap Orientation"
-                                onClicked: settingsDialog._pagePatch({
-                                    widthMm: SettingsService.draftPageHeight,
-                                    heightMm: SettingsService.draftPageWidth
-                                })
+                                onClicked: {
+                                    if (!settingsDialog._flushingFields) settingsDialog._flushPendingFields()
+                                    settingsDialog._pagePatch({
+                                        widthMm: SettingsService.draftPageHeight,
+                                        heightMm: SettingsService.draftPageWidth
+                                    })
+                                }
                             }
 
                             Label { text: "Width:" }
