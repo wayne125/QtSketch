@@ -45,15 +45,19 @@ int maxAllowedValenceForElement(int atomicNumber, int charge);
 int defaultNeutralValenceForElement(const QString& symbol);
 QString indigoGrossFormulaString(int molHandle);
 
+struct SynthesizedGroup {
+    QString molfile;
+    QString molecularFormula;
+    double molecularWeight = 0.0;
+    QString error;
+};
+
 bool synthesizeGroupMolfile(const QString& smiles,
                             const QList<int>& attachIndices,
                             const QString& displayLabel,
                             bool createSuperatom,
                             const FormulaContext& ctx,
-                            QString* outMolfile,
-                            QString* outFormula,
-                            double* outMw,
-                            QString* outError);
+                            SynthesizedGroup& out);
 
 bool tryMatchSingleAtom(const QString& rawNorm, const FormulaContext& ctx, FormulaResolution& out);
 

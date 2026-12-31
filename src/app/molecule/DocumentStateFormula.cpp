@@ -15,9 +15,6 @@
 
 namespace {
 
-constexpr double kFormulaMinCoord = -500.0;
-constexpr double kFormulaMaxCoord = 500.0;
-
 struct IncidentLink {
     AtomId neighborId = -1;
     int order = 1;
@@ -35,6 +32,102 @@ struct TargetInspect {
     ChemicalFormulaParser::FormulaContext ctx;
 };
 
+QHash<BondId, int> resolveKekuleIncidentOrders(const EditableMolecule& mol,
+                                               const QList<BondId>& incidentBids) {
+    QHash<BondId, int> out;
+    bool hasAromatic = false;
+    for (BondId bid : incidentBids) {
+        if (mol.bondOrder(bid) == 4) { hasAromatic = true; break; }
+    }
+    if (!hasAromatic) return out;
+
+    ChemicalFormulaParser::detail::ScratchIndigoSession sess;
+    const int tmp = indigoCreateMolecule();
+    if (tmp < 0) return out;
+
+    QHash<AtomId, int> atomHandles;
+    for (AtomId aid : mol.atomIds()) {
+        const QString sym = mol.atomSymbol(aid);
+        const int ah = indigoAddAtom(tmp, sym.isEmpty() ? "C" : sym.toUtf8().constData());
+        if (ah < 0) continue;
+        const int chg = mol.atomCharge(aid);
+        if (chg != 0) indigoSetCharge(ah, chg);
+        const int iso = mol.atomIsotope(aid);
+        if (iso > 0) indigoSetIsotope(ah, iso);
+        const int expV = mol.atomExplicitValence(aid);
+        if (expV >= 0) indigoSetExplicitValence(ah, expV);
+        atomHandles.insert(aid, ah);
+    }
+
+    QHash<BondId, int> bondHandles;
+    for (BondId bid : mol.bondIds()) {
+        AtomId a = -1, b = -1;
+        if (!mol.bondEndpoints(bid, a, b)) continue;
+        const int ah = atomHandles.value(a, -1);
+        const int bh = atomHandles.value(b, -1);
+        if (ah < 0 || bh < 0) continue;
+        const int h = indigoAddBond(ah, bh, mol.bondOrder(bid));
+        if (h >= 0) bondHandles.insert(bid, h);
+    }
+
+    indigoDearomatize(tmp);
+    for (BondId bid : incidentBids) {
+        const int h = bondHandles.value(bid, -1);
+        if (h >= 0) {
+            const int ord = indigoBondOrder(h);
+            if (ord >= 1 && ord <= 3) out.insert(bid, ord);
+        }
+    }
+
+    for (auto it = bondHandles.constBegin(); it != bondHandles.constEnd(); ++it) indigoFree(it.value());
+    for (auto it = atomHandles.constBegin(); it != atomHandles.constEnd(); ++it) indigoFree(it.value());
+    indigoFree(tmp);
+    return out;
+}
+
+int valenceOrderForBond(BondId bid, int rawOrder, const QHash<BondId, int>& kekule, bool& usedFallbackDouble) {
+    if (rawOrder != 4) return rawOrder;
+    const int k = kekule.value(bid, 0);
+    if (k >= 1 && k <= 3) return k;
+    if (!usedFallbackDouble) {
+        usedFallbackDouble = true;
+        return 2;
+    }
+    return 1;
+}
+
+void populateIncidentLinks(const EditableMolecule& mol,
+                           const QSet<AtomId>& targetAtoms,
+                           TargetInspect& info,
+                           AtomId* outPrimaryInternal = nullptr) {
+    QList<BondId> incidentBids;
+    for (BondId bid : mol.bondIds()) {
+        AtomId a = -1, b = -1;
+        if (mol.bondEndpoints(bid, a, b) && targetAtoms.contains(a) != targetAtoms.contains(b)) {
+            incidentBids.append(bid);
+        }
+    }
+    const QHash<BondId, int> kekule = resolveKekuleIncidentOrders(mol, incidentBids);
+    bool usedFallbackDouble = false;
+    for (BondId bid : incidentBids) {
+        AtomId a = -1, b = -1;
+        if (!mol.bondEndpoints(bid, a, b)) continue;
+        const bool aIn = targetAtoms.contains(a);
+        const int ord = mol.bondOrder(bid);
+        const int valOrd = valenceOrderForBond(bid, ord, kekule, usedFallbackDouble);
+        IncidentLink lnk;
+        lnk.neighborId = aIn ? b : a;
+        lnk.order = ord;
+        lnk.stereo = mol.bondStereoDirectionEnum(bid);
+        lnk.neighborWasSource = !aIn;
+        info.links.append(lnk);
+        info.ctx.incidentBondOrders.append(valOrd);
+        info.ctx.incomingBondOrderSum += valOrd;
+        if (outPrimaryInternal && *outPrimaryInternal < 0) *outPrimaryInternal = aIn ? a : b;
+    }
+    info.ctx.incomingBondCount = info.links.size();
+}
+
 TargetInspect inspectTarget(const EditableMolecule& mol, int targetId) {
     TargetInspect info;
     if (targetId < 0) return info;
@@ -43,22 +136,7 @@ TargetInspect inspectTarget(const EditableMolecule& mol, int targetId) {
         info.found = true;
         info.doomedAtoms.append(targetId);
         mol.atomPos(targetId, info.anchorX, info.anchorY);
-        for (BondId bid : mol.bondIds()) {
-            AtomId a = -1, b = -1;
-            if (!mol.bondEndpoints(bid, a, b)) continue;
-            if (a != targetId && b != targetId) continue;
-            const int ord = mol.bondOrder(bid);
-            const EditableMolecule::Direction st = mol.bondStereoDirectionEnum(bid);
-            IncidentLink lnk;
-            lnk.neighborId = (a == targetId) ? b : a;
-            lnk.order = ord;
-            lnk.stereo = st;
-            lnk.neighborWasSource = (b == targetId);
-            info.links.append(lnk);
-            info.ctx.incidentBondOrders.append(ord);
-            info.ctx.incomingBondOrderSum += ord;
-        }
-        info.ctx.incomingBondCount = info.links.size();
+        populateIncidentLinks(mol, {targetId}, info);
         return info;
     }
 
@@ -69,27 +147,8 @@ TargetInspect inspectTarget(const EditableMolecule& mol, int targetId) {
         info.isSGroup = true;
         info.doomedAtoms = members;
         const QSet<AtomId> memberSet(members.cbegin(), members.cend());
-
         AtomId primaryInternalAttach = -1;
-        for (BondId bid : mol.bondIds()) {
-            AtomId a = -1, b = -1;
-            if (!mol.bondEndpoints(bid, a, b)) continue;
-            const bool aIn = memberSet.contains(a);
-            const bool bIn = memberSet.contains(b);
-            if (aIn == bIn) continue;
-            const int ord = mol.bondOrder(bid);
-            const EditableMolecule::Direction st = mol.bondStereoDirectionEnum(bid);
-            IncidentLink lnk;
-            lnk.neighborId = aIn ? b : a;
-            lnk.order = ord;
-            lnk.stereo = st;
-            lnk.neighborWasSource = !aIn;
-            info.links.append(lnk);
-            info.ctx.incidentBondOrders.append(ord);
-            info.ctx.incomingBondOrderSum += ord;
-            if (primaryInternalAttach < 0) primaryInternalAttach = aIn ? a : b;
-        }
-        info.ctx.incomingBondCount = info.links.size();
+        populateIncidentLinks(mol, memberSet, info, &primaryInternalAttach);
 
         if (primaryInternalAttach >= 0 && mol.atomPos(primaryInternalAttach, info.anchorX, info.anchorY)) {
             return info;
@@ -243,6 +302,18 @@ QVariantMap DocumentState::previewTypedFormula(const TemplateLibrary& lib,
                                                int targetId,
                                                const QString& rawFormula) const {
     const TargetInspect tInfo = inspectTarget(m_molecule, targetId);
+    if (targetId >= 0 && !tInfo.found) {
+        return QVariantMap{
+            {QStringLiteral("valid"), false},
+            {QStringLiteral("summary"), QString()},
+            {QStringLiteral("formula"), QString()},
+            {QStringLiteral("mw"), 0.0},
+            {QStringLiteral("displayLabel"), QString()},
+            {QStringLiteral("canContract"), false},
+            {QStringLiteral("error"), QStringLiteral("Target atom or group no longer exists.")},
+            {QStringLiteral("kind"), QStringLiteral("invalid")}
+        };
+    }
     const ChemicalFormulaParser::FormulaResolution res = tInfo.found
         ? ChemicalFormulaParser::resolveForTarget(rawFormula, tInfo.ctx, &lib)
         : ChemicalFormulaParser::resolveStandalone(rawFormula, &lib);
@@ -292,6 +363,14 @@ bool DocumentState::applyTypedFormula(const TemplateLibrary& lib,
                                       bool expandFullStructure,
                                       QString* errorOut) {
     const TargetInspect tInfo = inspectTarget(m_molecule, targetId);
+    if (targetId >= 0 && !tInfo.found) {
+        if (errorOut) *errorOut = QStringLiteral("Target atom or group no longer exists.");
+        return false;
+    }
+    if (!tInfo.found && (!std::isfinite(cx) || !std::isfinite(cy))) {
+        if (errorOut) *errorOut = QStringLiteral("Invalid placement coordinates.");
+        return false;
+    }
     const ChemicalFormulaParser::FormulaResolution res = tInfo.found
         ? ChemicalFormulaParser::resolveForTarget(rawFormula, tInfo.ctx, &lib)
         : ChemicalFormulaParser::resolveStandalone(rawFormula, &lib);
@@ -318,8 +397,8 @@ bool DocumentState::applyTypedFormula(const TemplateLibrary& lib,
                 mol.setAtomExplicitValence(aid, sp.explicitValence);
             };
         } else {
-            const double px = tInfo.found ? tInfo.anchorX : std::max(kFormulaMinCoord, std::min(kFormulaMaxCoord, cx));
-            const double py = tInfo.found ? tInfo.anchorY : std::max(kFormulaMinCoord, std::min(kFormulaMaxCoord, cy));
+            const double px = tInfo.found ? tInfo.anchorX : std::clamp(cx, kPlaceMinX, kPlaceMaxX);
+            const double py = tInfo.found ? tInfo.anchorY : std::clamp(cy, kPlaceMinY, kPlaceMaxY);
             cmd.execute = [&mol, tInfo, sp, px, py]() {
                 for (AtomId d : tInfo.doomedAtoms) mol.removeAtom(d);
                 const AtomId aid = mol.addAtom(sp.symbol, px, py);
@@ -355,8 +434,8 @@ bool DocumentState::applyTypedFormula(const TemplateLibrary& lib,
     }
 
     const double scale = (geom.medianBondLen > 1e-4) ? (docBondLen / geom.medianBondLen) : 1.0;
-    const double destX = tInfo.found ? tInfo.anchorX : std::max(kFormulaMinCoord, std::min(kFormulaMaxCoord, cx));
-    const double destY = tInfo.found ? tInfo.anchorY : std::max(kFormulaMinCoord, std::min(kFormulaMaxCoord, cy));
+    const double destX = tInfo.found ? tInfo.anchorX : std::clamp(cx, kPlaceMinX, kPlaceMaxX);
+    const double destY = tInfo.found ? tInfo.anchorY : std::clamp(cy, kPlaceMinY, kPlaceMaxY);
     const std::optional<double> outAng = tInfo.found ? computeOutwardAngle(mol, tInfo) : std::nullopt;
     const bool useRot = tInfo.found && outAng.has_value() && geom.bulkAngle.has_value();
     const double rot = useRot ? (*outAng - *geom.bulkAngle) : 0.0;

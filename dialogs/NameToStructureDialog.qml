@@ -19,6 +19,28 @@ TaskDialog {
     property string statusError: ""
     property string statusInfo: ""
     property var _retainedDepictionKeys: []
+    property int _reqSeq: 0
+    property int _activeReqId: 0
+
+    function isActiveRequest(reqId) {
+        return reqId > 0 && reqId === _activeReqId
+    }
+
+    function cancelActiveRequest() {
+        const prevId = _activeReqId
+        _activeReqId = 0
+        ++_reqSeq
+        const wasSearching = searching
+        searching = false
+        if (wasSearching && win) {
+            if (win.indigoSvc) win.indigoSvc.cancelActiveNameLookups()
+            const t = win._asyncTags ? win._asyncTags["load_input"] : null
+            if (t && t.ntsReqId === prevId) {
+                win._asyncTags["load_input"] = null
+                win.isProcessing = false
+            }
+        }
+    }
 
     function _releaseDepictions() {
         const old = _retainedDepictionKeys
@@ -62,26 +84,34 @@ TaskDialog {
         const q = queryInput.text.trim()
         if (q.length === 0 || searching || !win || !win.indigoSvc) return
         if (!win.beginJob()) return
+        const reqId = ++_reqSeq
+        _activeReqId = reqId
         searching = true
         statusError = ""
         statusInfo = ""
         win._loadInputLabel = "Name / Formula \u2192 Structure"
         win.tagAsync("load_input")
-        win.indigoSvc.identifyNameOrFormula(q, AppPreferencesService.effectiveOnlineLookupAllowed)
+        if (win._asyncTags && win._asyncTags["load_input"]) win._asyncTags["load_input"].ntsReqId = reqId
+        win.indigoSvc.identifyNameOrFormula(q, AppPreferencesService.effectiveOnlineLookupAllowed, reqId)
     }
 
     function _loadSelectedCandidate() {
         if (searching || selectedIndex < 0 || selectedIndex >= candidatesModel.length) return
         if (!win || !win.indigoSvc || !win.beginJob()) return
         const c = candidatesModel[selectedIndex]
+        const reqId = ++_reqSeq
+        _activeReqId = reqId
         searching = true
         statusError = ""
         win._loadInputLabel = "Name / Formula \u2192 Structure"
         win.tagAsync("load_input")
-        win.indigoSvc.layoutCandidateSmiles(c.smiles, c.title)
+        if (win._asyncTags && win._asyncTags["load_input"]) win._asyncTags["load_input"].ntsReqId = reqId
+        win.indigoSvc.layoutCandidateSmiles(c.smiles, c.title, reqId)
     }
 
-    function handleIdentificationResult(candidates, directMolfile, resolvedTitle, source, error) {
+    function handleIdentificationResult(candidates, directMolfile, resolvedTitle, source, error, requestId) {
+        if (!isActiveRequest(requestId)) return
+        _activeReqId = 0
         searching = false
         if (directMolfile && directMolfile.length > 0) {
             root.close()
@@ -109,8 +139,9 @@ TaskDialog {
         }
     }
 
-    function handleDirectFinish(succeeded, error) {
-        if (!visible) return
+    function handleDirectFinish(succeeded, error, requestId) {
+        if (!isActiveRequest(requestId)) return
+        _activeReqId = 0
         searching = false
         if (succeeded) {
             root.close()
@@ -121,8 +152,8 @@ TaskDialog {
     }
 
     onOpened: {
+        cancelActiveRequest()
         _releaseDepictions()
-        searching = false
         statusError = ""
         statusInfo = ""
         queryInput.text = ""
@@ -131,7 +162,7 @@ TaskDialog {
     }
 
     onClosed: {
-        searching = false
+        cancelActiveRequest()
         _releaseDepictions()
     }
 
@@ -360,7 +391,10 @@ TaskDialog {
 
             Button {
                 text: "Cancel"
-                onClicked: root.close()
+                onClicked: {
+                    root.cancelActiveRequest()
+                    root.close()
+                }
             }
         }
     }

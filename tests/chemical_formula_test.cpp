@@ -73,6 +73,8 @@ static void test_normalizationAndMolecularFormulaDetection() {
               counts.value(QStringLiteral("Ca")) == 1 && counts.value(QStringLiteral("O")) == 2 &&
               counts.value(QStringLiteral("H")) == 2,
           "parses parenthesized Ca(OH)2 composition");
+    CHECK(!ChemicalFormulaParser::isMolecularFormulaQuery(QStringLiteral("(((C999)999)999)999"), &counts),
+          "rejects nested formula multiplier overflow cleanly");
 }
 
 static void test_singleAtomAndValenceValidation(const TemplateLibrary& lib) {
@@ -337,6 +339,70 @@ static void test_condensedFormulasStandaloneAndSubstituent(const TemplateLibrary
           "substituent C(CH3)3 on methyl gives neopentane (C5H12)");
     CHECK(checkSub(QStringLiteral("CF2CF3"), QStringLiteral("C3H3F5")),
           "substituent CF2CF3 on methyl gives C3H3F5");
+
+    // Branched connectivity verification via canonical SMILES (not just elemental composition)
+    {
+        auto canonOfSmiles = [](const char* smi) {
+            ChemicalFormulaParser::detail::ScratchIndigoSession sess;
+            const int m = indigoLoadMoleculeFromString(smi);
+            const char* c = (m >= 0) ? indigoCanonicalSmiles(m) : nullptr;
+            const QString out = c ? QString::fromUtf8(c) : QString();
+            if (m >= 0) indigoFree(m);
+            return out;
+        };
+        DocumentState pivDoc;
+        QString err;
+        CHECK(pivDoc.applyTypedFormula(lib, -1, QStringLiteral("(CH3)3CCOOH"), 0.0, 0.0, true, &err) &&
+                  docCanonSmiles(pivDoc) == canonOfSmiles("CC(C)(C)C(=O)O"),
+              "standalone (CH3)3CCOOH builds branched pivalic acid connectivity");
+
+        DocumentState teaDoc;
+        CHECK(teaDoc.applyTypedFormula(lib, -1, QStringLiteral("(C2H5)3N"), 0.0, 0.0, true, &err) &&
+                  docCanonSmiles(teaDoc) == canonOfSmiles("CCN(CC)CC"),
+              "standalone (C2H5)3N builds triethylamine connectivity");
+
+        DocumentState isoDoc;
+        isoDoc.addBondBetweenCoords(0.0, 0.0, 1.5, 0.0, 1, 0);
+        CHECK(isoDoc.applyTypedFormula(lib, isoDoc.molecule().atomIds()[1], QStringLiteral("CH(CH3)2"), 1.5, 0.0, true, &err) &&
+                  docCanonSmiles(isoDoc) == canonOfSmiles("CC(C)C"),
+              "substituent CH(CH3)2 on methyl builds branched isobutane connectivity");
+
+        DocumentState neoDoc;
+        neoDoc.addBondBetweenCoords(0.0, 0.0, 1.5, 0.0, 1, 0);
+        CHECK(neoDoc.applyTypedFormula(lib, neoDoc.molecule().atomIds()[1], QStringLiteral("C(CH3)3"), 1.5, 0.0, true, &err) &&
+                  docCanonSmiles(neoDoc) == canonOfSmiles("CC(C)(C)C"),
+              "substituent C(CH3)3 on methyl builds branched neopentane connectivity");
+    }
+
+    // Aromatic bond (order 4) replacement, document placement limits (+-5000), stale target rejection, DoS guard
+    {
+        DocumentState aromDoc;
+        aromDoc.molecule().loadFrom(QStringLiteral("c1ccccc1"));
+        const AtomId aromC = aromDoc.molecule().atomIds().first();
+        QString err;
+        CHECK(!aromDoc.applyTypedFormula(lib, aromC, QStringLiteral("O"), 0.0, 0.0, true, &err),
+              "neutral O is rejected on aromatic benzene carbon");
+        CHECK(aromDoc.applyTypedFormula(lib, aromC, QStringLiteral("N"), 0.0, 0.0, true, &err) &&
+                  docGrossFormula(aromDoc) == QLatin1String("C5H5N"),
+              "N replacement succeeds on aromatic benzene carbon with order-4 bonds");
+
+        DocumentState farDoc;
+        CHECK(farDoc.applyTypedFormula(lib, -1, QStringLiteral("Fe2+"), 600.0, -750.0, true, &err) &&
+                  farDoc.molecule().atomCount() == 1,
+              "standalone placement succeeds at (600, -750) within document +-5000 limits");
+        double fx = 0.0, fy = 0.0;
+        farDoc.molecule().atomPos(farDoc.molecule().atomIds().first(), fx, fy);
+        CHECK(std::abs(fx - 600.0) < 1e-4 && std::abs(fy - (-750.0)) < 1e-4,
+              "standalone placement retains (600, -750) coordinates instead of clamping to +-500");
+
+        DocumentState staleDoc;
+        CHECK(!staleDoc.applyTypedFormula(lib, 9999, QStringLiteral("COOH"), 10.0, 10.0, true, &err) &&
+                  staleDoc.molecule().atomCount() == 0 && !err.isEmpty(),
+              "stale nonnegative targetId is rejected without falling back to standalone placement");
+
+        const auto bomb = ChemicalFormulaParser::resolveStandalone(QStringLiteral("(((((CH2)40)40)40)40)40"), &lib);
+        CHECK(!bomb.isValid(), "nested repeat bomb (((((CH2)40)40)40)40)40 is rejected cleanly");
+    }
 
     // Suggestions sanity check
     DocumentState doc;

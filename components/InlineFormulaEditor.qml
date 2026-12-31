@@ -24,12 +24,58 @@ Item {
     signal cancelled()
 
     readonly property point anchorCanvas: canvas ? canvas.chemToCanvas(chemX, chemY) : Qt.point(0, 0)
-    readonly property int cardWidth: Math.min(canvas ? Math.max(220, canvas.width - 16) : 320, 290)
+    readonly property rect visibleCanvasBounds: {
+        if (!canvas) return Qt.rect(0, 0, 320, 240)
+        const _sx = canvas.viewportScrollX
+        const _sy = canvas.viewportScrollY
+        const _zm = canvas.viewportZoom
+        const vp = canvas.viewportItem
+        if (!vp || vp.width <= 0 || vp.height <= 0) {
+            return Qt.rect(0, 0, canvas.width, canvas.height)
+        }
+        const vw = (vp.availableWidth > 0) ? vp.availableWidth : vp.width
+        const vh = (vp.availableHeight > 0) ? vp.availableHeight : vp.height
+        const tl = vp.mapToItem(canvas, 0, 0)
+        const br = vp.mapToItem(canvas, vw, vh)
+        const x0 = Math.max(0, Math.min(canvas.width, Math.min(tl.x, br.x)))
+        const y0 = Math.max(0, Math.min(canvas.height, Math.min(tl.y, br.y)))
+        const x1 = Math.max(x0, Math.min(canvas.width, Math.max(tl.x, br.x)))
+        const y1 = Math.max(y0, Math.min(canvas.height, Math.max(tl.y, br.y)))
+        return Qt.rect(x0, y0, x1 - x0, y1 - y0)
+    }
+    readonly property int cardWidth: Math.min(Math.max(160, Math.floor(visibleCanvasBounds.width - 12)), 290)
 
-    x: canvas ? Math.max(6, Math.min(Math.max(6, canvas.width - width - 6), anchorCanvas.x - 24)) : 0
-    y: canvas ? Math.max(6, Math.min(Math.max(6, canvas.height - height - 6), anchorCanvas.y - 18)) : 0
+    x: {
+        const minX = visibleCanvasBounds.x + 6
+        const maxX = Math.max(minX, visibleCanvasBounds.x + visibleCanvasBounds.width - width - 6)
+        return Math.max(minX, Math.min(maxX, anchorCanvas.x - 24))
+    }
+    y: {
+        const minY = visibleCanvasBounds.y + 6
+        const maxY = Math.max(minY, visibleCanvasBounds.y + visibleCanvasBounds.height - height - 6)
+        return Math.max(minY, Math.min(maxY, anchorCanvas.y - 18))
+    }
     width: cardWidth
     height: cardCol.implicitHeight + 16
+
+    function _targetExists() {
+        if (targetId < 0) return true
+        if (!canvas || !canvas.sketch || !canvas.sketch.primitives || !canvas.sketch.primitives.atomsById) {
+            return false
+        }
+        return !!canvas.sketch.primitives.atomsById[String(targetId)]
+    }
+
+    Connections {
+        target: root.canvas
+        enabled: root.active && root.targetId >= 0
+        function on_RenderVersionChanged() {
+            if (root.active && root.targetId >= 0 && !root._targetExists()) {
+                root.close()
+                root.cancelled()
+            }
+        }
+    }
 
     function openForAtom(id, cx, cy, initialText) {
         targetId = id
@@ -78,6 +124,11 @@ Item {
 
     function commitFormula(overrideText) {
         if (!active || !canvas || !canvas.sketch) return
+        if (targetId >= 0 && !_targetExists()) {
+            close()
+            cancelled()
+            return
+        }
         let txt = (overrideText !== undefined) ? String(overrideText).trim() : formulaInput.text.trim()
         if (overrideText === undefined && highlightedIdx >= 0 && highlightedIdx < suggestions.length) {
             txt = String(suggestions[highlightedIdx].token || "").trim()
@@ -105,6 +156,18 @@ Item {
                       ? Theme.error
                       : Theme.accent
         border.width: 2
+
+        MouseArea {
+            anchors.fill: parent
+            acceptedButtons: Qt.AllButtons
+            hoverEnabled: true
+            preventStealing: true
+            onPressed: (mouse) => {
+                mouse.accepted = true
+                formulaInput.forceActiveFocus()
+            }
+            onWheel: (wheel) => { wheel.accepted = true }
+        }
 
         ColumnLayout {
             id: cardCol

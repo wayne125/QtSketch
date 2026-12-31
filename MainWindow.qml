@@ -1755,30 +1755,22 @@ ApplicationWindow {
                 }
                 if (isLoadInput) window._asyncTags["load_input"] = null
             }
-            function onNameToStructureFinished(newMol, source, error) {
+            function onNameToStructureFinished(newMol, source, error, requestId) {
+                if (!taskDialogsGroup.nameToStructureDialog.isActiveRequest(requestId)) return
                 window.isProcessing = false
                 if (newMol) {
-                    if (taskDialogsGroup.nameToStructureDialog.visible) {
-                        taskDialogsGroup.nameToStructureDialog.handleDirectFinish(true, "")
-                    }
+                    taskDialogsGroup.nameToStructureDialog.handleDirectFinish(true, "", requestId)
                     window.applyJobResult("load_input", "Name / Formula \u2192 Structure", newMol)
                     window._asyncTags["load_input"] = null
                 } else {
                     window._asyncTags["load_input"] = null
-                    if (taskDialogsGroup.nameToStructureDialog.visible) {
-                        taskDialogsGroup.nameToStructureDialog.handleDirectFinish(
-                            false, error || "Could not resolve chemical name or formula.")
-                    } else {
-                        messageDialogsGroup.workerErrorDialog.errorText =
-                            "Name / Formula \u2192 Structure: " + (error || "Could not resolve chemical name or formula.")
-                        messageDialogsGroup.workerErrorDialog.severe = false
-                        messageDialogsGroup.workerErrorDialog.open()
-                    }
+                    taskDialogsGroup.nameToStructureDialog.handleDirectFinish(
+                        false, error || "Could not resolve chemical name or formula.", requestId)
                 }
             }
-            function onNameOrFormulaIdentified(candidates, directMolfile, resolvedTitle, source, error) {
+            function onNameOrFormulaIdentified(candidates, directMolfile, resolvedTitle, source, error, requestId) {
                 taskDialogsGroup.nameToStructureDialog.handleIdentificationResult(
-                    candidates, directMolfile, resolvedTitle, source, error)
+                    candidates, directMolfile, resolvedTitle, source, error, requestId)
             }
             function onCommonScaffoldFinished(result, error) {
                 window.isProcessing = false
@@ -3296,6 +3288,10 @@ ApplicationWindow {
                                         anchors.fill: parent
                                         visible: modelData === DocumentManager.activeDocId
                                         sketch: DocumentManager.documentFor(modelData)
+                                        viewportItem: scrollView
+                                        viewportScrollX: scrollView.contentItem ? scrollView.contentItem.contentX : 0
+                                        viewportScrollY: scrollView.contentItem ? scrollView.contentItem.contentY : 0
+                                        viewportZoom: window.zoomLevel
 
                                         onIsDirtyChanged: {
                                             var d = window.dirtyDocs

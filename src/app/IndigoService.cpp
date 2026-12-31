@@ -1766,14 +1766,14 @@ QString layoutSmilesToMolfile(const QString &smiles, const QString &title, QStri
 
 } // namespace
 
-void IndigoService::resolveNameToStructure(const QString &name, bool allowOnlinePubChem) {
+void IndigoService::resolveNameToStructure(const QString &name, bool allowOnlinePubChem, int requestId) {
     const QString trimmed = NameToStructure::cleanChemicalName(name);
     if (trimmed.isEmpty()) {
-        emit nameToStructureFinished(QString(), QString(), QStringLiteral("Enter a chemical name to resolve."));
+        emit nameToStructureFinished(QString(), QString(), QStringLiteral("Enter a chemical name to resolve."), requestId);
         return;
     }
     if (trimmed.size() > 1024) {
-        emit nameToStructureFinished(QString(), QString(), QStringLiteral("Chemical name is too long (maximum 1024 characters)."));
+        emit nameToStructureFinished(QString(), QString(), QStringLiteral("Chemical name is too long (maximum 1024 characters)."), requestId);
         return;
     }
 
@@ -1781,7 +1781,7 @@ void IndigoService::resolveNameToStructure(const QString &name, bool allowOnline
     const bool effectiveAllowOnline = allowOnlinePubChem && !strictOffline;
 
     QPointer<IndigoService> self = this;
-    (void)QtConcurrent::run([self, trimmed, strictOffline, effectiveAllowOnline]() {
+    (void)QtConcurrent::run([self, trimmed, strictOffline, effectiveAllowOnline, requestId]() {
         QString molfile;
         QString source;
         QString error;
@@ -1792,8 +1792,8 @@ void IndigoService::resolveNameToStructure(const QString &name, bool allowOnline
             molfile = layoutSmilesToMolfile(dictSmiles, trimmed, &error);
             if (!molfile.isEmpty()) {
                 source = QStringLiteral("dictionary");
-                emitOnGuiThread(self, [molfile, source](IndigoService *s) {
-                    emit s->nameToStructureFinished(molfile, source, QString());
+                emitOnGuiThread(self, [molfile, source, requestId](IndigoService *s) {
+                    emit s->nameToStructureFinished(molfile, source, QString(), requestId);
                 });
                 return;
             }
@@ -1830,8 +1830,8 @@ void IndigoService::resolveNameToStructure(const QString &name, bool allowOnline
         }
 
         if (!molfile.isEmpty()) {
-            emitOnGuiThread(self, [molfile, source](IndigoService *s) {
-                emit s->nameToStructureFinished(molfile, source, QString());
+            emitOnGuiThread(self, [molfile, source, requestId](IndigoService *s) {
+                emit s->nameToStructureFinished(molfile, source, QString(), requestId);
             });
             return;
         }
@@ -1843,18 +1843,19 @@ void IndigoService::resolveNameToStructure(const QString &name, bool allowOnline
                 : QStringLiteral(
                     "Could not resolve \"%1\" offline (checked bundled dictionary and Indigo name parser). "
                     "Enable \"Allow online PubChem lookup\" or use Load from SMILES / InChI.").arg(trimmed);
-            emitOnGuiThread(self, [msg](IndigoService *s) {
-                emit s->nameToStructureFinished(QString(), QString(), msg);
+            emitOnGuiThread(self, [msg, requestId](IndigoService *s) {
+                emit s->nameToStructureFinished(QString(), QString(), msg, requestId);
             });
             return;
         }
 
         // Tier 3: Opt-in online PubChem PUG-REST lookup (dispatched onto GUI thread for QNetworkAccessManager)
-        emitOnGuiThread(self, [trimmed](IndigoService *s) {
+        emitOnGuiThread(self, [trimmed, requestId](IndigoService *s) {
             if (AppPreferencesService::isStrictOfflineModeActive()) {
                 emit s->nameToStructureFinished(
                     QString(), QString(),
-                    QStringLiteral("Could not resolve \"%1\" offline. Online PubChem lookup is blocked by Strict Offline Mode in Application Options.").arg(trimmed));
+                    QStringLiteral("Could not resolve \"%1\" offline. Online PubChem lookup is blocked by Strict Offline Mode in Application Options.").arg(trimmed),
+                    requestId);
                 return;
             }
             if (!s->m_nam) {
@@ -1878,7 +1879,7 @@ void IndigoService::resolveNameToStructure(const QString &name, bool allowOnline
                 }
             });
             QPointer<IndigoService> guard(s);
-            QObject::connect(reply, &QNetworkReply::finished, s, [guard, reply, wallTimer, trimmed]() {
+            QObject::connect(reply, &QNetworkReply::finished, s, [guard, reply, wallTimer, trimmed, requestId]() {
                 wallTimer->stop();
                 reply->deleteLater();
                 if (!guard) return;
@@ -1886,7 +1887,8 @@ void IndigoService::resolveNameToStructure(const QString &name, bool allowOnline
                 if (AppPreferencesService::isStrictOfflineModeActive()) {
                     emit guard->nameToStructureFinished(
                         QString(), QString(),
-                        QStringLiteral("Could not resolve \"%1\" offline. Online PubChem lookup was cancelled by Strict Offline Mode.").arg(trimmed));
+                        QStringLiteral("Could not resolve \"%1\" offline. Online PubChem lookup was cancelled by Strict Offline Mode.").arg(trimmed),
+                        requestId);
                     return;
                 }
                 const int httpStatus = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
@@ -1894,13 +1896,15 @@ void IndigoService::resolveNameToStructure(const QString &name, bool allowOnline
                     if (reply->error() == QNetworkReply::ContentNotFoundError || httpStatus == 404) {
                         emit guard->nameToStructureFinished(
                             QString(), QString(),
-                            QStringLiteral("Could not resolve \"%1\" offline or on PubChem (name not found).").arg(trimmed));
+                            QStringLiteral("Could not resolve \"%1\" offline or on PubChem (name not found).").arg(trimmed),
+                            requestId);
                     } else {
                         emit guard->nameToStructureFinished(
                             QString(), QString(),
                             QStringLiteral("Could not resolve \"%1\" offline, and online PubChem lookup failed (%2). "
                                            "Check your internet connection or use Load from SMILES.")
-                                .arg(trimmed, reply->errorString()));
+                                .arg(trimmed, reply->errorString()),
+                            requestId);
                     }
                     return;
                 }
@@ -1910,40 +1914,44 @@ void IndigoService::resolveNameToStructure(const QString &name, bool allowOnline
                         QString(), QString(),
                         QStringLiteral("Unexpected response from PubChem (HTTP %1) while resolving \"%2\".")
                             .arg(httpStatus)
-                            .arg(trimmed));
+                            .arg(trimmed),
+                        requestId);
                     return;
                 }
                 if (reply->bytesAvailable() > kMaxPubChemBytes) {
                     emit guard->nameToStructureFinished(
                         QString(), QString(),
-                        QStringLiteral("PubChem response exceeded size limit while resolving \"%1\".").arg(trimmed));
+                        QStringLiteral("PubChem response exceeded size limit while resolving \"%1\".").arg(trimmed),
+                        requestId);
                     return;
                 }
                 const QString pubSmiles = NameToStructure::extractSmilesFromPubChemJson(reply->readAll());
                 if (pubSmiles.isEmpty()) {
                     emit guard->nameToStructureFinished(
                         QString(), QString(),
-                        QStringLiteral("PubChem returned no structure SMILES for \"%1\".").arg(trimmed));
+                        QStringLiteral("PubChem returned no structure SMILES for \"%1\".").arg(trimmed),
+                        requestId);
                     return;
                 }
-                (void)QtConcurrent::run([guard, pubSmiles, trimmed]() {
+                (void)QtConcurrent::run([guard, pubSmiles, trimmed, requestId]() {
                     QString err;
                     const QString mf = layoutSmilesToMolfile(pubSmiles, trimmed, &err);
                     if (!mf.isEmpty()) {
-                        emitOnGuiThread(guard, [mf, trimmed](IndigoService *svc) {
+                        emitOnGuiThread(guard, [mf, trimmed, requestId](IndigoService *svc) {
                             if (AppPreferencesService::isStrictOfflineModeActive()) {
                                 emit svc->nameToStructureFinished(
                                     QString(), QString(),
-                                    QStringLiteral("Could not resolve \"%1\" offline. Online PubChem lookup was cancelled by Strict Offline Mode.").arg(trimmed));
+                                    QStringLiteral("Could not resolve \"%1\" offline. Online PubChem lookup was cancelled by Strict Offline Mode.").arg(trimmed),
+                                    requestId);
                                 return;
                             }
-                            emit svc->nameToStructureFinished(mf, QStringLiteral("pubchem"), QString());
+                            emit svc->nameToStructureFinished(mf, QStringLiteral("pubchem"), QString(), requestId);
                         });
                     } else {
                         const QString msg = QStringLiteral("PubChem returned SMILES for \"%1\", but layout failed: %2")
                                                 .arg(trimmed, err.isEmpty() ? QStringLiteral("invalid structure") : err);
-                        emitOnGuiThread(guard, [msg](IndigoService *svc) {
-                            emit svc->nameToStructureFinished(QString(), QString(), msg);
+                        emitOnGuiThread(guard, [msg, requestId](IndigoService *svc) {
+                            emit svc->nameToStructureFinished(QString(), QString(), msg, requestId);
                         });
                     }
                 });

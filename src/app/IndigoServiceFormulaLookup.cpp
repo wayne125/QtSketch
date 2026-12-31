@@ -73,6 +73,9 @@ QList<NameToStructure::FormulaCandidate> mergeCandidates(
 QString IndigoService::classifyNameOrFormulaInput(const QString &query) const {
     const QString trimmed = NameToStructure::cleanChemicalName(query);
     if (trimmed.isEmpty()) return QString();
+    if (!NameToStructure::lookupOfflineSmiles(trimmed).isEmpty()) {
+        return QStringLiteral("name");
+    }
     const QString norm = ChemicalFormulaParser::normalizeInput(trimmed);
     if (ChemicalFormulaParser::isEmpiricalSumFormula(norm)) {
         return QStringLiteral("molecular_formula");
@@ -83,33 +86,33 @@ QString IndigoService::classifyNameOrFormulaInput(const QString &query) const {
     return QStringLiteral("name");
 }
 
-void IndigoService::layoutCandidateSmiles(const QString &smiles, const QString &title) {
+void IndigoService::layoutCandidateSmiles(const QString &smiles, const QString &title, int requestId) {
     const QString trimmed = smiles.trimmed();
     if (trimmed.isEmpty()) {
-        emit nameToStructureFinished(QString(), QString(), QStringLiteral("Selected candidate has no structure."));
+        emit nameToStructureFinished(QString(), QString(), QStringLiteral("Selected candidate has no structure."), requestId);
         return;
     }
     QPointer<IndigoService> self = this;
-    (void)QtConcurrent::run([self, trimmed, title]() {
+    (void)QtConcurrent::run([self, trimmed, title, requestId]() {
         QString err;
         const QString mf = layoutSmilesLocal(trimmed, title, &err);
-        emitOnGuiThread(self, [mf, err](IndigoService *s) {
-            if (!mf.isEmpty()) emit s->nameToStructureFinished(mf, QStringLiteral("formula_candidate"), QString());
-            else emit s->nameToStructureFinished(QString(), QString(), err.isEmpty() ? QStringLiteral("Layout failed.") : err);
+        emitOnGuiThread(self, [mf, err, requestId](IndigoService *s) {
+            if (!mf.isEmpty()) emit s->nameToStructureFinished(mf, QStringLiteral("formula_candidate"), QString(), requestId);
+            else emit s->nameToStructureFinished(QString(), QString(), err.isEmpty() ? QStringLiteral("Layout failed.") : err, requestId);
         });
     });
 }
 
-void IndigoService::identifyNameOrFormula(const QString &query, bool allowOnlinePubChem) {
+void IndigoService::identifyNameOrFormula(const QString &query, bool allowOnlinePubChem, int requestId) {
     const QString trimmed = NameToStructure::cleanChemicalName(query);
     if (trimmed.isEmpty()) {
         emit nameOrFormulaIdentified({}, QString(), QString(), QString(),
-                                     QStringLiteral("Enter a chemical name or formula."));
+                                     QStringLiteral("Enter a chemical name or formula."), requestId);
         return;
     }
     if (trimmed.size() > 1024) {
         emit nameOrFormulaIdentified({}, QString(), QString(), QString(),
-                                     QStringLiteral("Input is too long (maximum 1024 characters)."));
+                                     QStringLiteral("Input is too long (maximum 1024 characters)."), requestId);
         return;
     }
 
@@ -118,32 +121,33 @@ void IndigoService::identifyNameOrFormula(const QString &query, bool allowOnline
     const QString norm = ChemicalFormulaParser::normalizeInput(trimmed);
 
     QPointer<IndigoService> self = this;
-    (void)QtConcurrent::run([self, trimmed, norm, strictOffline, effectiveAllowOnline]() {
-        // 1. Offline exact dictionary name match (except pure multi-isomer Hill sum formulas like C2H6O)
+    (void)QtConcurrent::run([self, trimmed, norm, strictOffline, effectiveAllowOnline, requestId]() {
+        // 1. Offline exact dictionary name/abbreviation match first so reagent abbreviations
+        //    composed of element letters (NBS, NCS, NIS, NHS, THF) never misroute to formula search.
+        const QString dictSmi = NameToStructure::lookupOfflineSmiles(trimmed);
+        if (!dictSmi.isEmpty()) {
+            const QString mf = layoutSmilesLocal(dictSmi, trimmed);
+            if (!mf.isEmpty()) {
+                emitOnGuiThread(self, [mf, trimmed, requestId](IndigoService *s) {
+                    emit s->nameOrFormulaIdentified({}, mf, trimmed, QStringLiteral("dictionary"), QString(), requestId);
+                });
+                return;
+            }
+        }
+
         const bool isSumFormula = ChemicalFormulaParser::isEmpiricalSumFormula(norm);
         const QList<NameToStructure::FormulaCandidate> offlineFormulaHits =
             isSumFormula ? NameToStructure::lookupOfflineFormulaCandidates(norm)
                          : QList<NameToStructure::FormulaCandidate>{};
 
         if (!isSumFormula) {
-            const QString dictSmi = NameToStructure::lookupOfflineSmiles(trimmed);
-            if (!dictSmi.isEmpty()) {
-                const QString mf = layoutSmilesLocal(dictSmi, trimmed);
-                if (!mf.isEmpty()) {
-                    emitOnGuiThread(self, [mf, trimmed](IndigoService *s) {
-                        emit s->nameOrFormulaIdentified({}, mf, trimmed, QStringLiteral("dictionary"), QString());
-                    });
-                    return;
-                }
-            }
-
             // 2. Condensed structural formula or inorganic formula parser (offline)
             const auto fres = ChemicalFormulaParser::resolveStandalone(norm);
             if (fres.isValid() && !fres.group.molfile.isEmpty()) {
                 const QString mf = fres.group.molfile;
                 const QString title = fres.summaryLabel.isEmpty() ? norm : fres.summaryLabel;
-                emitOnGuiThread(self, [mf, title](IndigoService *s) {
-                    emit s->nameOrFormulaIdentified({}, mf, title, QStringLiteral("condensed_formula"), QString());
+                emitOnGuiThread(self, [mf, title, requestId](IndigoService *s) {
+                    emit s->nameOrFormulaIdentified({}, mf, title, QStringLiteral("condensed_formula"), QString(), requestId);
                 });
                 return;
             }
@@ -164,16 +168,16 @@ void IndigoService::identifyNameOrFormula(const QString &query, bool allowOnline
                 indigoReleaseSessionId(sid);
             }
             if (!indigoMol.isEmpty()) {
-                emitOnGuiThread(self, [indigoMol, trimmed](IndigoService *s) {
-                    emit s->nameOrFormulaIdentified({}, indigoMol, trimmed, QStringLiteral("indigo"), QString());
+                emitOnGuiThread(self, [indigoMol, trimmed, requestId](IndigoService *s) {
+                    emit s->nameOrFormulaIdentified({}, indigoMol, trimmed, QStringLiteral("indigo"), QString(), requestId);
                 });
                 return;
             }
 
             // 4. Online PubChem name lookup (delegate to existing resolveNameToStructure)
             if (effectiveAllowOnline) {
-                emitOnGuiThread(self, [trimmed](IndigoService *s) {
-                    s->resolveNameToStructure(trimmed, true);
+                emitOnGuiThread(self, [trimmed, requestId](IndigoService *s) {
+                    s->resolveNameToStructure(trimmed, true, requestId);
                 });
                 return;
             }
@@ -181,13 +185,13 @@ void IndigoService::identifyNameOrFormula(const QString &query, bool allowOnline
             const QString msg = strictOffline
                 ? QStringLiteral("Could not resolve \"%1\" offline. Online PubChem lookup is blocked by Strict Offline Mode.").arg(trimmed)
                 : QStringLiteral("Could not resolve \"%1\" offline. Enable online PubChem lookup or check the formula syntax.").arg(trimmed);
-            emitOnGuiThread(self, [msg](IndigoService *s) {
-                emit s->nameOrFormulaIdentified({}, QString(), QString(), QString(), msg);
+            emitOnGuiThread(self, [msg, requestId](IndigoService *s) {
+                emit s->nameOrFormulaIdentified({}, QString(), QString(), QString(), msg, requestId);
             });
             return;
         }
 
-        // Hill / empirical sum formula path (e.g. C9H8O4, C2H6O, C3H6O, H2SO4, CaCO3)
+        // Hill / empirical sum formula path (e.g. C9H8O4, C2H6O, C3H6O, CaCO3)
         QMap<QString, int> elemCounts;
         ChemicalFormulaParser::isMolecularFormulaQuery(norm, &elemCounts);
         const QString hillKey = ChemicalFormulaParser::canonicalFormulaKey(elemCounts);
@@ -197,47 +201,75 @@ void IndigoService::identifyNameOrFormula(const QString &query, bool allowOnline
                 const auto &c = offlineFormulaHits.first();
                 const QString mf = layoutSmilesLocal(c.smiles, c.title);
                 const QVariantList vlist = candidatesToVariantList(offlineFormulaHits);
-                emitOnGuiThread(self, [vlist, mf, c](IndigoService *s) {
-                    emit s->nameOrFormulaIdentified(vlist, mf, c.title, c.source, QString());
+                emitOnGuiThread(self, [vlist, mf, c, requestId](IndigoService *s) {
+                    emit s->nameOrFormulaIdentified(vlist, mf, c.title, c.source, QString(), requestId);
                 });
                 return;
             }
             if (offlineFormulaHits.size() > 1) {
                 const QVariantList vlist = candidatesToVariantList(offlineFormulaHits);
-                emitOnGuiThread(self, [vlist, hillKey](IndigoService *s) {
-                    emit s->nameOrFormulaIdentified(vlist, QString(), hillKey, QStringLiteral("offline_index"), QString());
+                emitOnGuiThread(self, [vlist, hillKey, requestId](IndigoService *s) {
+                    emit s->nameOrFormulaIdentified(vlist, QString(), hillKey, QStringLiteral("offline_index"), QString(), requestId);
                 });
                 return;
             }
-            // No offline index hit; try standalone binary/inorganic formula fallback (e.g. CH4, SiH4, C2H4)
+            // No offline index hit; try standalone binary/inorganic formula fallback (e.g. CH4, NH3, SiH4)
             const auto fres = ChemicalFormulaParser::resolveStandalone(norm);
             if (fres.isValid() && !fres.group.molfile.isEmpty()) {
                 const QString mf = fres.group.molfile;
                 const QString title = fres.summaryLabel;
-                emitOnGuiThread(self, [mf, title](IndigoService *s) {
-                    emit s->nameOrFormulaIdentified({}, mf, title, QStringLiteral("formula"), QString());
+                emitOnGuiThread(self, [mf, title, requestId](IndigoService *s) {
+                    emit s->nameOrFormulaIdentified({}, mf, title, QStringLiteral("formula"), QString(), requestId);
                 });
                 return;
             }
             const QString msg = strictOffline
                 ? QStringLiteral("No offline match for formula \"%1\". Online PubChem search is blocked by Strict Offline Mode.").arg(norm)
                 : QStringLiteral("No offline match for formula \"%1\". Enable online PubChem lookup to search compounds by molecular formula.").arg(norm);
-            emitOnGuiThread(self, [msg](IndigoService *s) {
-                emit s->nameOrFormulaIdentified({}, QString(), QString(), QString(), msg);
+            emitOnGuiThread(self, [msg, requestId](IndigoService *s) {
+                emit s->nameOrFormulaIdentified({}, QString(), QString(), QString(), msg, requestId);
             });
             return;
         }
 
         // Online PubChem fastformula search on GUI thread, merged with offlineFormulaHits
-        emitOnGuiThread(self, [hillKey, norm, offlineFormulaHits](IndigoService *s) {
-            if (AppPreferencesService::isStrictOfflineModeActive()) {
-                const QVariantList vlist = candidatesToVariantList(offlineFormulaHits);
+        emitOnGuiThread(self, [hillKey, norm, offlineFormulaHits, requestId](IndigoService *s) {
+            QPointer<IndigoService> guard(s);
+            auto finishWithOfflineFallback = [guard, hillKey, norm, offlineFormulaHits, requestId](const QString &errMsg) {
+                if (!guard) return;
                 if (!offlineFormulaHits.isEmpty()) {
-                    emit s->nameOrFormulaIdentified(vlist, QString(), hillKey, QStringLiteral("offline_index"), QString());
-                } else {
-                    emit s->nameOrFormulaIdentified({}, QString(), QString(), QString(),
-                                                    QStringLiteral("Online PubChem formula lookup blocked by Strict Offline Mode."));
+                    const QVariantList vlist = candidatesToVariantList(offlineFormulaHits);
+                    if (offlineFormulaHits.size() == 1) {
+                        const auto c = offlineFormulaHits.first();
+                        (void)QtConcurrent::run([guard, vlist, c, requestId]() {
+                            const QString mf = layoutSmilesLocal(c.smiles, c.title);
+                            emitOnGuiThread(guard, [vlist, mf, c, requestId](IndigoService *svc) {
+                                emit svc->nameOrFormulaIdentified(vlist, mf, c.title, c.source, QString(), requestId);
+                            });
+                        });
+                    } else {
+                        emit guard->nameOrFormulaIdentified(vlist, QString(), hillKey, QStringLiteral("offline_index"), QString(), requestId);
+                    }
+                    return;
                 }
+                (void)QtConcurrent::run([guard, norm, errMsg, requestId]() {
+                    const auto fres = ChemicalFormulaParser::resolveStandalone(norm);
+                    if (fres.isValid() && !fres.group.molfile.isEmpty()) {
+                        const QString mf = fres.group.molfile;
+                        const QString title = fres.summaryLabel;
+                        emitOnGuiThread(guard, [mf, title, requestId](IndigoService *svc) {
+                            emit svc->nameOrFormulaIdentified({}, mf, title, QStringLiteral("formula"), QString(), requestId);
+                        });
+                        return;
+                    }
+                    emitOnGuiThread(guard, [errMsg, requestId](IndigoService *svc) {
+                        emit svc->nameOrFormulaIdentified({}, QString(), QString(), QString(), errMsg, requestId);
+                    });
+                });
+            };
+
+            if (AppPreferencesService::isStrictOfflineModeActive()) {
+                finishWithOfflineFallback(QStringLiteral("Online PubChem formula lookup blocked by Strict Offline Mode."));
                 return;
             }
             if (!s->m_nam) s->m_nam = new QNetworkAccessManager(s);
@@ -255,31 +287,11 @@ void IndigoService::identifyNameOrFormula(const QString &query, bool allowOnline
                 if (r > kMaxFormulaPubChemBytes || tot > kMaxFormulaPubChemBytes) cidReply->abort();
             });
 
-            QPointer<IndigoService> guard(s);
-            QObject::connect(cidReply, &QNetworkReply::finished, s, [guard, cidReply, t1, hillKey, norm, offlineFormulaHits]() {
+            QObject::connect(cidReply, &QNetworkReply::finished, s, [guard, cidReply, t1, hillKey, norm, offlineFormulaHits, requestId, finishWithOfflineFallback]() {
                 t1->stop();
                 cidReply->deleteLater();
                 if (!guard) return;
                 guard->m_activePubChemReplies.removeAll(QPointer<QNetworkReply>(cidReply));
-
-                auto finishWithOfflineFallback = [&](const QString &errMsg) {
-                    if (!offlineFormulaHits.isEmpty()) {
-                        const QVariantList vlist = candidatesToVariantList(offlineFormulaHits);
-                        if (offlineFormulaHits.size() == 1) {
-                            const auto c = offlineFormulaHits.first();
-                            (void)QtConcurrent::run([guard, vlist, c]() {
-                                const QString mf = layoutSmilesLocal(c.smiles, c.title);
-                                emitOnGuiThread(guard, [vlist, mf, c](IndigoService *svc) {
-                                    emit svc->nameOrFormulaIdentified(vlist, mf, c.title, c.source, QString());
-                                });
-                            });
-                        } else {
-                            emit guard->nameOrFormulaIdentified(vlist, QString(), hillKey, QStringLiteral("offline_index"), QString());
-                        }
-                    } else {
-                        emit guard->nameOrFormulaIdentified({}, QString(), QString(), QString(), errMsg);
-                    }
-                };
 
                 if (AppPreferencesService::isStrictOfflineModeActive()) {
                     finishWithOfflineFallback(QStringLiteral("Online PubChem formula lookup cancelled by Strict Offline Mode."));
@@ -309,7 +321,7 @@ void IndigoService::identifyNameOrFormula(const QString &query, bool allowOnline
                     if (r > kMaxFormulaPubChemBytes || tot > kMaxFormulaPubChemBytes) propReply->abort();
                 });
 
-                QObject::connect(propReply, &QNetworkReply::finished, guard, [guard, propReply, t2, hillKey, norm, offlineFormulaHits]() {
+                QObject::connect(propReply, &QNetworkReply::finished, guard, [guard, propReply, t2, hillKey, norm, offlineFormulaHits, requestId, finishWithOfflineFallback]() {
                     t2->stop();
                     propReply->deleteLater();
                     if (!guard) return;
@@ -323,21 +335,20 @@ void IndigoService::identifyNameOrFormula(const QString &query, bool allowOnline
                     }
                     const auto merged = mergeCandidates(offlineFormulaHits, pubCands);
                     if (merged.isEmpty()) {
-                        emit guard->nameOrFormulaIdentified({}, QString(), QString(), QString(),
-                                                            QStringLiteral("Could not identify compounds for formula \"%1\".").arg(norm));
+                        finishWithOfflineFallback(QStringLiteral("Could not identify compounds for formula \"%1\".").arg(norm));
                         return;
                     }
                     const QVariantList vlist = candidatesToVariantList(merged);
                     if (merged.size() == 1) {
                         const auto c = merged.first();
-                        (void)QtConcurrent::run([guard, vlist, c]() {
+                        (void)QtConcurrent::run([guard, vlist, c, requestId]() {
                             const QString mf = layoutSmilesLocal(c.smiles, c.title);
-                            emitOnGuiThread(guard, [vlist, mf, c](IndigoService *svc) {
-                                emit svc->nameOrFormulaIdentified(vlist, mf, c.title, c.source, QString());
+                            emitOnGuiThread(guard, [vlist, mf, c, requestId](IndigoService *svc) {
+                                emit svc->nameOrFormulaIdentified(vlist, mf, c.title, c.source, QString(), requestId);
                             });
                         });
                     } else {
-                        emit guard->nameOrFormulaIdentified(vlist, QString(), hillKey, QStringLiteral("pubchem"), QString());
+                        emit guard->nameOrFormulaIdentified(vlist, QString(), hillKey, QStringLiteral("pubchem"), QString(), requestId);
                     }
                 });
             });

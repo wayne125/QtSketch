@@ -52,6 +52,7 @@ struct FormulaIndex {
         const QString gross = ChemicalFormulaParser::detail::indigoGrossFormulaString(m);
         const char* smi = indigoSmiles(m);
         if (gross.isEmpty() || !smi) return;
+        const QString smiStr = QString::fromUtf8(smi);
         const QString key = ChemicalFormulaParser::canonicalFormulaKeyFromIndigoGross(gross);
         if (key.isEmpty()) return;
         const double mw = indigoMolecularWeight(m);
@@ -60,7 +61,6 @@ struct FormulaIndex {
             const char* cs = indigoCanonicalSmiles(m);
             if (cs) dedupSmi = QString::fromUtf8(cs);
         }
-        const QString smiStr = QString::fromUtf8(smi);
         if (dedupSmi.isEmpty()) dedupSmi = smiStr;
         const QString dedup = key + QLatin1Char('|') + dedupSmi;
         if (seenCanSmi.contains(dedup)) return;

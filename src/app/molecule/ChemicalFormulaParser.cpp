@@ -38,14 +38,12 @@ bool synthesizeGroupMolfile(const QString& smiles,
                             const QString& displayLabel,
                             bool createSuperatom,
                             const FormulaContext& ctx,
-                            QString* outMolfile,
-                            QString* outFormula,
-                            double* outMw,
-                            QString* outError) {
+                            SynthesizedGroup& out) {
+    out = SynthesizedGroup{};
     ScratchIndigoSession sess;
     const int m = indigoLoadMoleculeFromString(smiles.toUtf8().constData());
     if (m < 0) {
-        if (outError) *outError = QStringLiteral("Could not parse formula structure.");
+        out.error = QStringLiteral("Could not parse formula structure.");
         return false;
     }
     const int nAtoms = indigoCountAtoms(m);
@@ -60,18 +58,16 @@ bool synthesizeGroupMolfile(const QString& smiles,
         }
     }
 
-    if (outFormula) *outFormula = indigoGrossFormulaString(m);
-    if (outMw) {
-        double mw = indigoMolecularWeight(m);
-        if (createSuperatom && ctx.incomingBondOrderSum > 0) {
-            mw = std::max(0.0, mw - 1.00794 * static_cast<double>(ctx.incomingBondOrderSum));
-        }
-        *outMw = mw;
+    out.molecularFormula = indigoGrossFormulaString(m);
+    double mw = indigoMolecularWeight(m);
+    if (createSuperatom && ctx.incomingBondOrderSum > 0) {
+        mw = std::max(0.0, mw - 1.00794 * static_cast<double>(ctx.incomingBondOrderSum));
     }
+    out.molecularWeight = mw;
 
     if (indigoLayout(m) < 0) {
         indigoFree(m);
-        if (outError) *outError = QStringLiteral("Could not lay out 2D coordinates.");
+        out.error = QStringLiteral("Could not lay out 2D coordinates.");
         return false;
     }
 
@@ -91,14 +87,16 @@ bool synthesizeGroupMolfile(const QString& smiles,
     }
 
     const char* mf = indigoMolfile(m);
-    if (mf && outMolfile) *outMolfile = QString::fromUtf8(mf);
+    if (mf) out.molfile = QString::fromUtf8(mf);
     indigoFree(m);
-    return outMolfile ? !outMolfile->isEmpty() : true;
+    return !out.molfile.isEmpty();
 }
 
 } // namespace detail
 
 namespace {
+
+constexpr int kMaxElementCount = 100000;
 
 bool parseFormulaCompositionRec(const QString& s, int& pos, QMap<QString, int>& outCounts) {
     while (pos < s.size()) {
@@ -121,7 +119,10 @@ bool parseFormulaCompositionRec(const QString& s, int& pos, QMap<QString, int>& 
             }
             if (inner.isEmpty()) return false;
             for (auto it = inner.constBegin(); it != inner.constEnd(); ++it) {
-                outCounts[it.key()] += it.value() * mult;
+                if (it.value() > kMaxElementCount / mult) return false;
+                const int add = it.value() * mult;
+                if (outCounts[it.key()] > kMaxElementCount - add) return false;
+                outCounts[it.key()] += add;
             }
             continue;
         }
@@ -151,6 +152,7 @@ bool parseFormulaCompositionRec(const QString& s, int& pos, QMap<QString, int>& 
             mult = s.mid(numStart, pos - numStart).toInt(&ok);
             if (!ok || mult < 1 || mult > 999) return false;
         }
+        if (outCounts[sym] > kMaxElementCount - mult) return false;
         outCounts[sym] += mult;
     }
     return true;
@@ -199,13 +201,15 @@ FormulaResolution resolveAliasEntry(const detail::GroupAliasEntry& entry,
 
     if (entry.smiles && *entry.smiles) {
         const QString smi = QString::fromLatin1(entry.smiles);
-        QString err;
+        detail::SynthesizedGroup syn;
         if (!detail::synthesizeGroupMolfile(smi, res.group.attachAtomIndices, res.group.displayLabel,
-                                            true, ctx, &res.group.molfile,
-                                            &res.molecularFormula, &res.molecularWeight, &err)) {
-            res.error = err;
+                                            true, ctx, syn)) {
+            res.error = syn.error;
             return res;
         }
+        res.group.molfile = syn.molfile;
+        res.molecularFormula = syn.molecularFormula;
+        res.molecularWeight = syn.molecularWeight;
         res.group.smiles = smi;
         res.kind = FormulaKind::SubstituentGroup;
         res.summaryLabel = QStringLiteral("Group: %1 (%2)")
@@ -318,11 +322,12 @@ FormulaResolution resolveStandalone(const QString& raw, const TemplateLibrary* l
     const FormulaContext emptyCtx;
 
     if (const auto* inorg = detail::findStandaloneInorganic(norm)) {
-        QString err;
         const QString smi = QString::fromLatin1(inorg->smiles);
-        if (detail::synthesizeGroupMolfile(smi, {}, norm, false, emptyCtx,
-                                           &res.group.molfile, &res.molecularFormula,
-                                           &res.molecularWeight, &err)) {
+        detail::SynthesizedGroup syn;
+        if (detail::synthesizeGroupMolfile(smi, {}, norm, false, emptyCtx, syn)) {
+            res.group.molfile = syn.molfile;
+            res.molecularFormula = syn.molecularFormula;
+            res.molecularWeight = syn.molecularWeight;
             res.kind = FormulaKind::StandaloneMolecule;
             res.group.smiles = smi;
             res.group.displayLabel = norm;

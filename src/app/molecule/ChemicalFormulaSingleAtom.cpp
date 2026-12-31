@@ -17,8 +17,8 @@ bool parseChargeSuffix(const QString& txt, int& outCharge) {
     if (txt == QLatin1String("-")) { outCharge = -1; return true; }
     if (txt == QLatin1String("++")) { outCharge = 2; return true; }
     if (txt == QLatin1String("--")) { outCharge = -2; return true; }
-    static const QRegularExpression kNumSign(QStringLiteral("^([1-4])([+-])$"));
-    static const QRegularExpression kSignNum(QStringLiteral("^([+-])([1-4])$"));
+    static const QRegularExpression kNumSign(QStringLiteral("^([1-8])([+-])$"));
+    static const QRegularExpression kSignNum(QStringLiteral("^([+-])([1-8])$"));
     auto m = kNumSign.match(txt);
     if (m.hasMatch()) {
         const int mag = m.captured(1).toInt();
@@ -32,6 +32,11 @@ bool parseChargeSuffix(const QString& txt, int& outCharge) {
         return true;
     }
     return false;
+}
+
+QString badValenceMessage(int molHandle) {
+    const char* raw = indigoCheckBadValence(molHandle);
+    return (raw && *raw) ? QString::fromUtf8(raw) : QString();
 }
 
 FormulaResolution validateSingleAtom(const SingleAtomSpec& spec, const FormulaContext& ctx) {
@@ -69,8 +74,8 @@ FormulaResolution validateSingleAtom(const SingleAtomSpec& spec, const FormulaCo
 
     int autoH = 0;
     indigoCountHydrogens(a, &autoH);
-    const char* valErr = indigoCheckBadValence(m);
-    const bool hasValErr = (valErr && *valErr);
+    const QString initialValErr = badValenceMessage(m);
+    const bool hasValErr = !initialValErr.isEmpty();
     SingleAtomSpec validated = spec;
 
     if (spec.explicitTypedH >= 0) {
@@ -78,8 +83,8 @@ FormulaResolution validateSingleAtom(const SingleAtomSpec& spec, const FormulaCo
             const int reqVal = ctx.incomingBondOrderSum + spec.explicitTypedH;
             indigoSetExplicitValence(a, reqVal);
             indigoCountHydrogens(a, &autoH);
-            valErr = indigoCheckBadValence(m);
-            if ((valErr && *valErr) || autoH != spec.explicitTypedH) {
+            const QString retryValErr = badValenceMessage(m);
+            if (!retryValErr.isEmpty() || autoH != spec.explicitTypedH) {
                 indigoFree(a);
                 indigoFree(m);
                 res.error = QStringLiteral("Incompatible valence for %1 with %2 bond(s).")
@@ -92,7 +97,7 @@ FormulaResolution validateSingleAtom(const SingleAtomSpec& spec, const FormulaCo
         indigoFree(a);
         indigoFree(m);
         res.error = QStringLiteral("Invalid valence for %1 (%2).")
-                        .arg(spec.symbol, QString::fromUtf8(valErr));
+                        .arg(spec.symbol, initialValErr);
         return res;
     }
 
@@ -128,7 +133,7 @@ bool tryMatchSingleAtom(const QString& rawNorm, const FormulaContext& ctx, Formu
         return false;
     }
 
-    static const QRegularExpression kDT(QStringLiteral("^([DT])([+-]|[1-4][+-]|[+-][1-4])?$"));
+    static const QRegularExpression kDT(QStringLiteral("^([DT])([+-]|[1-8][+-]|[+-][1-8])?$"));
     if (const auto m = kDT.match(s); m.hasMatch()) {
         SingleAtomSpec sp;
         sp.symbol = QStringLiteral("H");
@@ -139,7 +144,7 @@ bool tryMatchSingleAtom(const QString& rawNorm, const FormulaContext& ctx, Formu
     }
 
     static const QRegularExpression kFwd(
-        QStringLiteral("^(\\d{1,3})?([A-Z][a-z]?)(?:(H)(\\d{0,2}))?([+-]{1,2}|[1-4][+-]|[+-][1-4])?$"));
+        QStringLiteral("^(\\d{1,3})?([A-Z][a-z]?)(?:(H)(\\d{0,2}))?([+-]{1,2}|[1-8][+-]|[+-][1-8])?$"));
     if (const auto m = kFwd.match(s); m.hasMatch()) {
         const QString sym = m.captured(2);
         if (ElementData::infoFor(sym)) {
@@ -157,7 +162,7 @@ bool tryMatchSingleAtom(const QString& rawNorm, const FormulaContext& ctx, Formu
     }
 
     static const QRegularExpression kRev(
-        QStringLiteral("^([+-])?(H)(\\d{0,2})(\\d{1,3})?([A-Z][a-z]?)([+-]{1,2}|[1-4][+-]|[+-][1-4])?$"));
+        QStringLiteral("^([+-])?(H)(\\d{0,2})(\\d{1,3})?([A-Z][a-z]?)([+-]{1,2}|[1-8][+-]|[+-][1-8])?$"));
     if (const auto m = kRev.match(s); m.hasMatch()) {
         const QString sym = m.captured(5);
         if (ElementData::infoFor(sym) && sym != QLatin1String("H")) {
