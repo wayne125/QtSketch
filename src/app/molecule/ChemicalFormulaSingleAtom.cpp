@@ -1,0 +1,189 @@
+// src/app/molecule/ChemicalFormulaSingleAtom.cpp
+#include "ChemicalFormulaTables.h"
+#include "ElementData.h"
+#include "indigo.h"
+
+#include <QRegularExpression>
+#include <algorithm>
+
+namespace ChemicalFormulaParser::detail {
+
+namespace {
+
+bool parseChargeSuffix(const QString& txt, int& outCharge) {
+    outCharge = 0;
+    if (txt.isEmpty()) return true;
+    if (txt == QLatin1String("+")) { outCharge = 1; return true; }
+    if (txt == QLatin1String("-")) { outCharge = -1; return true; }
+    if (txt == QLatin1String("++")) { outCharge = 2; return true; }
+    if (txt == QLatin1String("--")) { outCharge = -2; return true; }
+    static const QRegularExpression kNumSign(QStringLiteral("^([1-4])([+-])$"));
+    static const QRegularExpression kSignNum(QStringLiteral("^([+-])([1-4])$"));
+    auto m = kNumSign.match(txt);
+    if (m.hasMatch()) {
+        const int mag = m.captured(1).toInt();
+        outCharge = (m.captured(2) == QLatin1String("+")) ? mag : -mag;
+        return true;
+    }
+    m = kSignNum.match(txt);
+    if (m.hasMatch()) {
+        const int mag = m.captured(2).toInt();
+        outCharge = (m.captured(1) == QLatin1String("+")) ? mag : -mag;
+        return true;
+    }
+    return false;
+}
+
+FormulaResolution validateSingleAtom(const SingleAtomSpec& spec, const FormulaContext& ctx) {
+    FormulaResolution res;
+    const ElementData::ElementInfo* info = ElementData::infoFor(spec.symbol);
+    if (!info) return res;
+
+    const int maxV = maxAllowedValenceForElement(info->number, spec.charge);
+    if (ctx.incomingBondOrderSum > maxV) {
+        res.error = QStringLiteral("%1 exceeds maximum valence (%2) for an atom with bond order sum %3.")
+                        .arg(spec.symbol).arg(maxV).arg(ctx.incomingBondOrderSum);
+        return res;
+    }
+    if (spec.explicitTypedH >= 0 && ctx.incomingBondOrderSum + spec.explicitTypedH > maxV) {
+        res.error = QStringLiteral("%1H%2 exceeds valence (%3) for an atom with bond order sum %4.")
+                        .arg(spec.symbol)
+                        .arg(spec.explicitTypedH > 1 ? QString::number(spec.explicitTypedH) : QString())
+                        .arg(maxV).arg(ctx.incomingBondOrderSum);
+        return res;
+    }
+
+    ScratchIndigoSession sess;
+    const int m = indigoCreateMolecule();
+    if (m < 0) return res;
+    const int a = indigoAddAtom(m, spec.symbol.toLatin1().constData());
+    if (a < 0) { indigoFree(m); return res; }
+    if (spec.isotope > 0) indigoSetIsotope(a, spec.isotope);
+    if (spec.charge != 0) indigoSetCharge(a, spec.charge);
+    for (int ord : ctx.incidentBondOrders) {
+        const int d = indigoAddAtom(m, "C");
+        const int b = indigoAddBond(a, d, ord);
+        if (b >= 0) indigoFree(b);
+        if (d >= 0) indigoFree(d);
+    }
+
+    int autoH = 0;
+    indigoCountHydrogens(a, &autoH);
+    const char* valErr = indigoCheckBadValence(m);
+    const bool hasValErr = (valErr && *valErr);
+    SingleAtomSpec validated = spec;
+
+    if (spec.explicitTypedH >= 0) {
+        if (hasValErr || autoH != spec.explicitTypedH) {
+            const int reqVal = ctx.incomingBondOrderSum + spec.explicitTypedH;
+            indigoSetExplicitValence(a, reqVal);
+            indigoCountHydrogens(a, &autoH);
+            valErr = indigoCheckBadValence(m);
+            if ((valErr && *valErr) || autoH != spec.explicitTypedH) {
+                indigoFree(a);
+                indigoFree(m);
+                res.error = QStringLiteral("Incompatible valence for %1 with %2 bond(s).")
+                                .arg(spec.symbol).arg(ctx.incomingBondCount);
+                return res;
+            }
+            validated.explicitValence = reqVal;
+        }
+    } else if (hasValErr) {
+        indigoFree(a);
+        indigoFree(m);
+        res.error = QStringLiteral("Invalid valence for %1 (%2).")
+                        .arg(spec.symbol, QString::fromUtf8(valErr));
+        return res;
+    }
+
+    indigoFree(a);
+    indigoFree(m);
+
+    res.kind = FormulaKind::SingleAtom;
+    res.singleAtom = validated;
+    const double baseMass = (spec.isotope > 0) ? static_cast<double>(spec.isotope) : info->mass;
+    const int shownH = (spec.explicitTypedH >= 0) ? spec.explicitTypedH : std::max(0, autoH);
+    res.molecularWeight = baseMass + shownH * 1.00794;
+    res.molecularFormula = spec.symbol;
+    if (shownH == 1 && spec.symbol != QLatin1String("H")) res.molecularFormula += QStringLiteral(" H");
+    else if (shownH > 1 && spec.symbol != QLatin1String("H")) res.molecularFormula += QStringLiteral(" H%1").arg(shownH);
+
+    QString label = info->title;
+    if (spec.isotope == 2 && spec.symbol == QLatin1String("H")) label = QStringLiteral("Deuterium (D)");
+    else if (spec.isotope == 3 && spec.symbol == QLatin1String("H")) label = QStringLiteral("Tritium (T)");
+    res.summaryLabel = QStringLiteral("Element: %1 (%2)").arg(spec.symbol, label);
+    return res;
+}
+
+} // namespace
+
+bool tryMatchSingleAtom(const QString& rawNorm, const FormulaContext& ctx, FormulaResolution& out) {
+    QString s = rawNorm;
+    const bool bracketed = s.startsWith(QLatin1Char('[')) && s.endsWith(QLatin1Char(']')) && s.size() >= 3;
+    if (bracketed) s = s.mid(1, s.size() - 2);
+    if (s.isEmpty() || s.size() > 14) return false;
+
+    if (!bracketed && ctx.incomingBondCount <= 1 &&
+        (s == QLatin1String("Ac") || s == QLatin1String("Pr"))) {
+        return false;
+    }
+
+    static const QRegularExpression kDT(QStringLiteral("^([DT])([+-]|[1-4][+-]|[+-][1-4])?$"));
+    if (const auto m = kDT.match(s); m.hasMatch()) {
+        SingleAtomSpec sp;
+        sp.symbol = QStringLiteral("H");
+        sp.isotope = (m.captured(1) == QLatin1String("D")) ? 2 : 3;
+        if (!parseChargeSuffix(m.captured(2), sp.charge)) return false;
+        out = validateSingleAtom(sp, ctx);
+        return true;
+    }
+
+    static const QRegularExpression kFwd(
+        QStringLiteral("^(\\d{1,3})?([A-Z][a-z]?)(?:(H)(\\d{0,2}))?([+-]{1,2}|[1-4][+-]|[+-][1-4])?$"));
+    if (const auto m = kFwd.match(s); m.hasMatch()) {
+        const QString sym = m.captured(2);
+        if (ElementData::infoFor(sym)) {
+            SingleAtomSpec sp;
+            sp.symbol = sym;
+            if (!m.captured(1).isEmpty()) sp.isotope = m.captured(1).toInt();
+            if (!m.captured(3).isEmpty()) {
+                sp.explicitTypedH = m.captured(4).isEmpty() ? 1 : m.captured(4).toInt();
+            }
+            if (!parseChargeSuffix(m.captured(5), sp.charge)) return false;
+            if (sp.isotope > 300) return false;
+            out = validateSingleAtom(sp, ctx);
+            return true;
+        }
+    }
+
+    static const QRegularExpression kRev(
+        QStringLiteral("^([+-])?(H)(\\d{0,2})(\\d{1,3})?([A-Z][a-z]?)([+-]{1,2}|[1-4][+-]|[+-][1-4])?$"));
+    if (const auto m = kRev.match(s); m.hasMatch()) {
+        const QString sym = m.captured(5);
+        if (ElementData::infoFor(sym) && sym != QLatin1String("H")) {
+            SingleAtomSpec sp;
+            sp.symbol = sym;
+            sp.explicitTypedH = m.captured(3).isEmpty() ? 1 : m.captured(3).toInt();
+            if (!m.captured(4).isEmpty()) sp.isotope = m.captured(4).toInt();
+            const QString chgStr = !m.captured(6).isEmpty() ? m.captured(6) : m.captured(1);
+            if (!parseChargeSuffix(chgStr, sp.charge)) return false;
+            out = validateSingleAtom(sp, ctx);
+            return true;
+        }
+    }
+
+    static const QRegularExpression kLeadSign(QStringLiteral("^([+-])([A-Z][a-z]?)$"));
+    if (const auto m = kLeadSign.match(s); m.hasMatch()) {
+        const QString sym = m.captured(2);
+        if (ElementData::infoFor(sym)) {
+            SingleAtomSpec sp;
+            sp.symbol = sym;
+            sp.charge = (m.captured(1) == QLatin1String("+")) ? 1 : -1;
+            out = validateSingleAtom(sp, ctx);
+            return true;
+        }
+    }
+    return false;
+}
+
+} // namespace ChemicalFormulaParser::detail

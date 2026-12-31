@@ -294,7 +294,7 @@ Rectangle {
                         Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: Theme.outline; opacity: 0.6 }
                         MenuItemRow { text: "Load from SMILES…"; iconSource: "smiles_in.svg"; shortcutHint: root._sc("app.load_smiles"); onTriggered: root.win.smilesDialog.open() }
                         MenuItemRow { text: "Load from InChI…"; iconSource: "smiles_in.svg"; onTriggered: root.win.inchiLoadDialog.open() }
-                        MenuItemRow { text: "Name \u2192 Structure…"; iconSource: "name-to-structure.svg"; onTriggered: root.win.openNameToStructure() }
+                        MenuItemRow { text: "Name / Formula \u2192 Structure…"; iconSource: "name-to-structure.svg"; onTriggered: root.win.openNameToStructure() }
                         MenuItemRow { text: "Biopolymer Workspace"; iconSource: "biopolymer.svg"; shortcutHint: root._sc("app.biopolymer"); onTriggered: root.win.openBiopolymerWorkspace("import") }
                         Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: Theme.outline; opacity: 0.6 }
                         MenuItemRow { text: "Export as PDF…"; iconSource: "file-thumbnail.svg"; onTriggered: root.win.printToPdf() }
@@ -1321,7 +1321,7 @@ Rectangle {
                             RibbonButton {
                                 iconSource: "icons/name-to-structure.svg"
                                 label: "Name \u2192 Struct"
-                                tip: "Convert chemical name to 2D structure"
+                                tip: "Convert chemical name, condensed formula, or molecular formula to 2D structure"
                                 compact: root.collapsed
                                 enabled: !root._isBusy
                                 onClicked: { root.win.openNameToStructure(); root._afterCommand() }

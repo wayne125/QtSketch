@@ -21,5 +21,6 @@ QPair<double, double> bondLengthAndAngle(const QString& molfile);
 } while (0)
 
 void runTier1IndigoServiceTests();
+void runFormulaIndigoServiceTests();
 
 #endif // INDIGO_SERVICE_TEST_COMMON_H

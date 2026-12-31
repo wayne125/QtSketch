@@ -349,67 +349,9 @@ Item {
         }
     }
 
-    TaskDialog {
+    NameToStructureDialog {
         id: nameToStructureDialog
-        title: "Name \u2192 Structure"
-        standardButtons: Dialog.Ok | Dialog.Cancel
-        width: Theme.dialogWidthMedium
-
-        ColumnLayout {
-            width: parent.width
-            spacing: 8
-
-            TextField {
-                id: nameToStructureInput
-                Layout.fillWidth: true
-                placeholderText: "e.g. aspirin, THF, caffeine, heptane, or IUPAC name"
-                Keys.onReturnPressed: nameToStructureDialog.accept()
-            }
-
-            CheckBox {
-                id: pubchemFallbackCheck
-                text: "Allow online PubChem lookup if offline parser cannot resolve"
-                enabled: !AppPreferencesService.strictOfflineMode
-                checked: !AppPreferencesService.strictOfflineMode && AppPreferencesService.allowPubChemNameLookup
-                onToggled: {
-                    AppPreferencesService.allowPubChemNameLookup = checked
-                    if (win && win.uiSettings) win.uiSettings.allowPubChemNameLookup = checked
-                }
-            }
-
-            Text {
-                Layout.fillWidth: true
-                visible: AppPreferencesService.strictOfflineMode
-                textFormat: Text.PlainText
-                wrapMode: Text.WordWrap
-                text: "Disabled by Strict Offline Mode in Options"
-                color: Theme.caution
-                font.pixelSize: Theme.fontSizeCaption
-            }
-
-            Text {
-                Layout.fillWidth: true
-                textFormat: Text.PlainText
-                wrapMode: Text.WordWrap
-                text: "Checks the bundled offline dictionary and Indigo name parser first. When enabled above, unresolved names are sent to pubchem.ncbi.nlm.nih.gov over HTTPS."
-                color: Theme.textSecondary
-                font.pixelSize: Theme.fontSizeCaption
-            }
-        }
-
-        onOpened: {
-            nameToStructureInput.text = ""
-            pubchemFallbackCheck.checked = !AppPreferencesService.strictOfflineMode && AppPreferencesService.allowPubChemNameLookup
-            nameToStructureInput.forceActiveFocus()
-        }
-        onAccepted: {
-            const name = nameToStructureInput.text.trim()
-            if (name && win.beginJob()) {
-                win._loadInputLabel = "Name \u2192 Structure"
-                win.tagAsync("load_input")
-                win.indigoSvc.resolveNameToStructure(name, AppPreferencesService.effectiveOnlineLookupAllowed)
-            }
-        }
+        win: root.win
     }
 
     TaskDialog {

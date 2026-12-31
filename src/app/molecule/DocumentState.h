@@ -728,6 +728,12 @@ public:
     // elemental & charge conservation across primary reaction arrow) as compact JSON.
     QString analyzeReactionJson() const;
 
+    // ChemDraw-style inline atom / superatom / empty-canvas typed formula identification.
+    QVariantMap previewTypedFormula(const TemplateLibrary& lib, int targetId, const QString& rawFormula) const;
+    QVariantList suggestTypedFormulas(const TemplateLibrary& lib, int targetId, const QString& prefix) const;
+    bool applyTypedFormula(const TemplateLibrary& lib, int targetId, const QString& rawFormula,
+                           double cx, double cy, bool expandFullStructure, QString* errorOut = nullptr);
+
 private:
     // Fills an unset modelToMmScale from the document and clamps a CHANGED bond length to
     // DrawingStyle's editable range.

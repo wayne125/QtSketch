@@ -138,6 +138,9 @@ public:
     Q_INVOKABLE void deleteMultitailArrow(int id);
     Q_INVOKABLE void addMultitailArrowTail(int id);
     Q_INVOKABLE void changeAtomLabel(int id, const QString& label);
+    Q_INVOKABLE QVariantMap previewTypedFormula(int targetId, const QString& formula) const;
+    Q_INVOKABLE QVariantList suggestTypedFormulas(int targetId, const QString& prefix) const;
+    Q_INVOKABLE QVariantMap applyTypedFormula(int targetId, const QString& formula, double cx, double cy, bool expandFullStructure = false);
     Q_INVOKABLE void setAtomMapping(int id, int mapping);
     Q_INVOKABLE void changeBondType(int id, int type, int stereo = 0);
     Q_INVOKABLE int atomCharge(int id) const;

@@ -1,6 +1,7 @@
 #include "IndigoServiceInternal.h"
 #include "BondStereoPerception.h"
 #include "NameToStructure.h"
+#include "molecule/ChemicalFormulaParser.h"
 #include "AppPreferencesService.h"
 #include <QClipboard>
 #include <QDebug>
@@ -1818,6 +1819,15 @@ void IndigoService::resolveNameToStructure(const QString &name, bool allowOnline
             qWarning() << "Indigo: indigoNameToStructure unknown exception";
         }
         indigoReleaseSessionId(sid);
+
+        // Tier 2b: Offline condensed / inorganic formula parser
+        if (molfile.isEmpty()) {
+            const auto fres = ChemicalFormulaParser::resolveStandalone(trimmed);
+            if (fres.isValid() && !fres.group.molfile.isEmpty()) {
+                molfile = fres.group.molfile;
+                source = QStringLiteral("formula");
+            }
+        }
 
         if (!molfile.isEmpty()) {
             emitOnGuiThread(self, [molfile, source](IndigoService *s) {

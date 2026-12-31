@@ -296,7 +296,7 @@ set(IUPAC_NAMING_SOURCES
 
 set_source_files_properties(Theme.qml PROPERTIES QT_QML_SINGLETON_TYPE TRUE)
 
-qt_add_executable(sketch src/app/main.cpp src/app/AppPreferencesService.h src/app/AppPreferencesSnapshotsInternal.h src/app/AppPreferencesService.cpp src/app/AppPreferencesServiceIO.cpp src/app/AppPreferencesServicePhase3.cpp src/app/ShortcutRegistry.h src/app/ShortcutRegistry.cpp src/app/ShortcutRegistryProfiles.cpp src/app/ClipboardMimeBuilder.h src/app/ClipboardMimeBuilder.cpp src/app/IndigoService.h src/app/IndigoServiceInternal.h src/app/IndigoService.cpp src/app/IndigoServiceAnalysis.cpp src/app/IndigoServiceBatch.cpp src/app/IndigoServiceScaffold.cpp src/app/IndigoServiceBio.cpp src/app/NameToStructure.h src/app/NameToStructure.cpp src/app/ImagoService.h src/app/ImagoService.cpp src/v8_process.h src/v8_process.cpp src/app/FileIO.h src/app/PlacementEngines.h src/app/PlacementEngines.cpp src/app/PlacementPreviewManager.h src/app/PlacementPreviewManager.cpp src/app/AppController.h src/app/AppController.cpp src/app/DocumentManager.h src/app/DocumentManager.cpp src/app/molecule/SettingsService.h src/app/molecule/SettingsService.cpp src/app/molecule/SettingsServicePresets.cpp src/app/molecule/ChemDrawStyleImporter.h src/app/molecule/ChemDrawStyleImporter.cpp src/app/render/ChemImageProvider.h src/app/render/ChemImageDepictionInternal.h src/app/render/ChemImageProvider.cpp src/app/render/ChemImageDepiction.cpp src/app/render/ExportManager.h src/app/render/ExportManager.cpp src/app/ms/SpectrumPlotItem.h src/app/ms/SpectrumPlotItem.cpp src/app/ms/SpectrumPlotInteraction.cpp src/app/ms/MSFacade.h src/app/ms/MSFacade.cpp)
+qt_add_executable(sketch src/app/main.cpp src/app/AppPreferencesService.h src/app/AppPreferencesSnapshotsInternal.h src/app/AppPreferencesService.cpp src/app/AppPreferencesServiceIO.cpp src/app/AppPreferencesServicePhase3.cpp src/app/ShortcutRegistry.h src/app/ShortcutRegistry.cpp src/app/ShortcutRegistryProfiles.cpp src/app/ClipboardMimeBuilder.h src/app/ClipboardMimeBuilder.cpp src/app/IndigoService.h src/app/IndigoServiceInternal.h src/app/IndigoService.cpp src/app/IndigoServiceAnalysis.cpp src/app/IndigoServiceBatch.cpp src/app/IndigoServiceScaffold.cpp src/app/IndigoServiceBio.cpp src/app/IndigoServiceFormulaLookup.cpp src/app/NameToStructure.h src/app/NameToStructure.cpp src/app/NameToStructureFormula.cpp src/app/ImagoService.h src/app/ImagoService.cpp src/v8_process.h src/v8_process.cpp src/app/FileIO.h src/app/PlacementEngines.h src/app/PlacementEngines.cpp src/app/PlacementPreviewManager.h src/app/PlacementPreviewManager.cpp src/app/AppController.h src/app/AppController.cpp src/app/DocumentManager.h src/app/DocumentManager.cpp src/app/molecule/SettingsService.h src/app/molecule/SettingsService.cpp src/app/molecule/SettingsServicePresets.cpp src/app/molecule/ChemDrawStyleImporter.h src/app/molecule/ChemDrawStyleImporter.cpp src/app/render/ChemImageProvider.h src/app/render/ChemImageDepictionInternal.h src/app/render/ChemImageProvider.cpp src/app/render/ChemImageDepiction.cpp src/app/render/ExportManager.h src/app/render/ExportManager.cpp src/app/ms/SpectrumPlotItem.h src/app/ms/SpectrumPlotItem.cpp src/app/ms/SpectrumPlotInteraction.cpp src/app/ms/MSFacade.h src/app/ms/MSFacade.cpp)
 if (WIN32)
     set_source_files_properties(src/app/app_icon.rc PROPERTIES
         OBJECT_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/app/app_icon.ico")
@@ -344,6 +344,7 @@ qt_add_qml_module(sketch
         RibbonBar.qml
         dialogs/FileDialogs.qml
         dialogs/TaskDialogs.qml
+        dialogs/NameToStructureDialog.qml
         dialogs/MessageDialogs.qml
         dialogs/SettingsDialogs.qml
         dialogs/AppOptionsDialog.qml
@@ -382,6 +383,7 @@ qt_add_qml_module(sketch
         components/TaskDialog.qml
         components/PreviewCanvas.qml
         components/InlineTextEditor.qml
+        components/InlineFormulaEditor.qml
         components/TextFormatBar.qml
         components/BiopolymerImportExportDrawer.qml
         components/ShortcutOptionsPane.qml
@@ -739,6 +741,15 @@ add_library(molecule_model STATIC
     src/app/molecule/ReactionAnalysisFormat.cpp
     src/app/molecule/DocumentState.h
     src/app/molecule/DocumentState.cpp
+    src/app/molecule/DocumentStateFormula.cpp
+    src/app/molecule/ChemicalFormulaParser.h
+    src/app/molecule/ChemicalFormulaTables.h
+    src/app/molecule/ChemicalFormulaCondensedInternal.h
+    src/app/molecule/ChemicalFormulaTables.cpp
+    src/app/molecule/ChemicalFormulaSingleAtom.cpp
+    src/app/molecule/ChemicalFormulaParser.cpp
+    src/app/molecule/ChemicalFormulaIdioms.cpp
+    src/app/molecule/ChemicalFormulaCondensed.cpp
     src/app/molecule/TemplateLibrary.h
     src/app/molecule/TemplateLibrary.cpp
     src/app/molecule/ElementData.h
@@ -998,7 +1009,8 @@ target_include_directories(imago_service_stub_test PRIVATE
 target_link_libraries(imago_service_stub_test PRIVATE Qt6::Core Qt6::Gui Qt6::Qml Qt6::Concurrent ${INDIGO_LIB})
 add_test(NAME imago_service_stub_test COMMAND imago_service_stub_test)
 
-qt_add_executable(indigo_service_test tests/indigo_service_test.cpp tests/indigo_service_tier1_test_part.cpp src/app/AppPreferencesService.h src/app/AppPreferencesSnapshotsInternal.h src/app/AppPreferencesService.cpp src/app/AppPreferencesServiceIO.cpp src/app/AppPreferencesServicePhase3.cpp src/app/IndigoService.h src/app/IndigoServiceInternal.h src/app/IndigoService.cpp src/app/IndigoServiceAnalysis.cpp src/app/IndigoServiceBatch.cpp src/app/IndigoServiceScaffold.cpp src/app/IndigoServiceBio.cpp src/app/NameToStructure.h src/app/NameToStructure.cpp)
+qt_add_executable(indigo_service_test tests/indigo_service_test.cpp tests/indigo_service_tier1_test_part.cpp tests/indigo_service_formula_test_part.cpp src/app/AppPreferencesService.h src/app/AppPreferencesSnapshotsInternal.h src/app/AppPreferencesService.cpp src/app/AppPreferencesServiceIO.cpp src/app/AppPreferencesServicePhase3.cpp src/app/IndigoService.h src/app/IndigoServiceInternal.h src/app/IndigoService.cpp src/app/IndigoServiceAnalysis.cpp src/app/IndigoServiceBatch.cpp src/app/IndigoServiceScaffold.cpp src/app/IndigoServiceBio.cpp src/app/IndigoServiceFormulaLookup.cpp src/app/NameToStructure.h src/app/NameToStructure.cpp src/app/NameToStructureFormula.cpp)
+target_compile_definitions(indigo_service_test PRIVATE SKETCH_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
 target_include_directories(indigo_service_test PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src
     ${CMAKE_CURRENT_SOURCE_DIR}/src/app
@@ -1010,6 +1022,11 @@ target_include_directories(indigo_service_test PRIVATE
 target_link_libraries(indigo_service_test PRIVATE Qt6::Core Qt6::Gui Qt6::Qml Qt6::Concurrent Qt6::Network molecule_model iupac_naming
     ${INDIGO_LIB} ${INDIGO_INCHI_LIB} ${INDIGO_RENDERER_LIB})
 add_test(NAME indigo_service_test COMMAND indigo_service_test WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+
+qt_add_executable(chemical_formula_test tests/chemical_formula_test.cpp)
+target_compile_definitions(chemical_formula_test PRIVATE SKETCH_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
+target_link_libraries(chemical_formula_test PRIVATE molecule_model)
+add_test(NAME chemical_formula_test COMMAND chemical_formula_test)
 
 qt_add_executable(ui_logic_test tests/ui_logic_test.cpp)
 target_compile_definitions(ui_logic_test PRIVATE SKETCH_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")

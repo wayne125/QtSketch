@@ -53,6 +53,7 @@ Item {
     property int selectedImageId: -1
     property int selectedTextId: -1
     readonly property bool isEditingText: inlineTextEditor.active
+    readonly property bool isEditingFormula: inlineFormulaEditor.active
     readonly property int editingTextId: inlineTextEditor.active ? inlineTextEditor.textId : -1
     readonly property string inlineEditorFontFamily: inlineTextEditor.fontFamily
     readonly property real inlineEditorFontSizePt: inlineTextEditor.fontSizePt
@@ -94,6 +95,7 @@ Item {
     }
     onCurrentToolChanged: {
         commitInlineTextEdit()
+        cancelInlineFormulaEdit()
         _commitNudge()
         mouse.resetLocalGestureFlags()
         if (sketch) sketch.cancelLiveDrag()
@@ -290,6 +292,31 @@ Item {
         root.forceActiveFocus()
     }
 
+    function startInlineFormulaEdit(targetId) {
+        if (!sketch || targetId === null || targetId === undefined) return
+        if (inlineTextEditor.active) commitInlineTextEdit()
+        const prim = sketch.primitives.atomsById ? sketch.primitives.atomsById[String(targetId)] : null
+        if (!prim) return
+        selectedTextId = -1
+        selectedImageId = -1
+        const initText = prim.isSgroup ? String(prim.label || "") : String(prim.label || "")
+        inlineFormulaEditor.openForAtom(targetId, prim.x, prim.y, initText)
+    }
+
+    function startInlineFormulaAtPoint(chemX, chemY) {
+        if (!sketch) return
+        if (inlineTextEditor.active) commitInlineTextEdit()
+        selectedTextId = -1
+        selectedImageId = -1
+        inlineFormulaEditor.openAtPoint(chemX, chemY)
+    }
+
+    function cancelInlineFormulaEdit() {
+        if (!inlineFormulaEditor.active) return
+        inlineFormulaEditor.close()
+        root.forceActiveFocus()
+    }
+
     function applyTextStylePatch(patch) {
         if (!sketch || !patch) return
         if (inlineTextEditor.active) {
@@ -481,7 +508,7 @@ Item {
 
     // Claim shortcut/hover keys before window shortcuts take them.
     Keys.onShortcutOverride: (event) => {
-        if (root.isEditingText) return
+        if (root.isEditingText || root.isEditingFormula) return
         if (selectedTextId >= 0) {
             const ctrl = (event.modifiers & Qt.ControlModifier) !== 0
             const tk = event.key
@@ -493,6 +520,12 @@ Item {
             }
         }
         const hovAtom = sketch.overlayState.hoverAtomId !== null && sketch.overlayState.hoverAtomId !== undefined
+        if (selectedTextId < 0 && hovAtom &&
+                !(event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier)) &&
+                (event.key === Qt.Key_Return || event.key === Qt.Key_Enter)) {
+            event.accepted = true
+            return
+        }
         const hovBond = !hovAtom && sketch.overlayState.hoverBondId !== null && sketch.overlayState.hoverBondId !== undefined
         const res = ShortcutRegistry.resolveCanvasKey(event.key, event.modifiers, hovAtom, hovBond)
         if (res && res.matched) {
@@ -501,7 +534,7 @@ Item {
     }
 
     Keys.onPressed: (event) => {
-        if (root.isEditingText) return
+        if (root.isEditingText || root.isEditingFormula) return
         const isArrowKey = event.key === Qt.Key_Left || event.key === Qt.Key_Right ||
                            event.key === Qt.Key_Up || event.key === Qt.Key_Down
         if (!isArrowKey) _commitNudge()
@@ -543,6 +576,14 @@ Item {
                 event.accepted = true
                 return
             }
+        }
+        if (selectedTextId < 0 &&
+                !(event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier)) &&
+                (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) &&
+                sketch.overlayState.hoverAtomId !== null && sketch.overlayState.hoverAtomId !== undefined) {
+            startInlineFormulaEdit(sketch.overlayState.hoverAtomId)
+            event.accepted = true
+            return
         }
         if (event.key === Qt.Key_Delete || event.key === Qt.Key_Backspace) {
             mouse.resetLocalGestureFlags()
@@ -1520,6 +1561,7 @@ Item {
 
         onPressed: (m) => {
             if (inlineTextEditor.active) root.commitInlineTextEdit()
+            if (inlineFormulaEditor.active) root.cancelInlineFormulaEdit()
             root._commitNudge()
             root.forceActiveFocus()
             const hasActiveGesture = panning || isDragging || isAppControllerDragging ||
@@ -1900,6 +1942,10 @@ Item {
                     const cP = canvasToChem(m.x, m.y)
                     if (hitText !== null) {
                         root.startInlineTextEdit(hitText)
+                    } else if (currentTool === "TEXT" && hitAtom !== null) {
+                        root.startInlineFormulaEdit(hitAtom)
+                    } else if (currentTool === "TEXT" && (m.modifiers & Qt.ShiftModifier) !== 0) {
+                        root.startInlineFormulaAtPoint(cP.x, cP.y)
                     } else {
                         let defaultText = ""
                         let defBold = false
@@ -2554,6 +2600,10 @@ Item {
         property var _hitAtom: null
 
         MenuItem {
+            text: "Edit Atom / Formula\u2026"
+            onTriggered: if (atomContextMenu._hitAtom !== null) root.startInlineFormulaEdit(atomContextMenu._hitAtom)
+        }
+        MenuItem {
             text: "Properties…"
             onTriggered: if (atomContextMenu._hitAtom !== null) sketch.requestAtomProperties(resolveHitAtom(atomContextMenu._hitAtom))
         }
@@ -2843,6 +2893,16 @@ Item {
         canvas: root
         onCommitRequested: root.commitInlineTextEdit()
         onCancelRequested: root.cancelInlineTextEdit()
+    }
+
+    InlineFormulaEditor {
+        id: inlineFormulaEditor
+        canvas: root
+        onApplied: {
+            root.refresh()
+            root.forceActiveFocus()
+        }
+        onCancelled: root.forceActiveFocus()
     }
 
     TextFormatBar {

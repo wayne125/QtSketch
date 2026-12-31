@@ -1381,6 +1381,23 @@ void V8Process::addMultitailArrowTail(int id) {
 void V8Process::changeAtomLabel(int id, const QString& label) {
     m_docState->changeAtomLabel(id, label); applyLocalState(); return;
 }
+QVariantMap V8Process::previewTypedFormula(int targetId, const QString& formula) const {
+    if (!m_docState || !m_templateLibrary) return QVariantMap{{QStringLiteral("valid"), false}};
+    return m_docState->previewTypedFormula(*m_templateLibrary, targetId, formula);
+}
+QVariantList V8Process::suggestTypedFormulas(int targetId, const QString& prefix) const {
+    if (!m_docState || !m_templateLibrary) return {};
+    return m_docState->suggestTypedFormulas(*m_templateLibrary, targetId, prefix);
+}
+QVariantMap V8Process::applyTypedFormula(int targetId, const QString& formula, double cx, double cy, bool expandFullStructure) {
+    if (!m_docState || !m_templateLibrary) {
+        return QVariantMap{{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("Document not ready.")}};
+    }
+    QString err;
+    const bool ok = m_docState->applyTypedFormula(*m_templateLibrary, targetId, formula, cx, cy, expandFullStructure, &err);
+    if (ok) applyLocalState();
+    return QVariantMap{{QStringLiteral("ok"), ok}, {QStringLiteral("error"), err}};
+}
 void V8Process::setAtomMapping(int id, int mapping) {
     m_docState->setAtomMapping(id, mapping); applyLocalState(); return;
 }

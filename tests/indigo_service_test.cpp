@@ -565,6 +565,8 @@ int main(int argc, char** argv) {
         prefs.setCheckOverlapAtoms(true);
     }
 
+    runFormulaIndigoServiceTests();
+
     std::printf("\nSummary: %d passed, %d failed.\n", g_pass, g_fail);
     return g_fail == 0 ? 0 : 1;
 }

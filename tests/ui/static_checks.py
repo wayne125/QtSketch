@@ -384,9 +384,9 @@ def phase2_app_options_and_dark_mode_wired():
     ll = read("LabelLayer.qml")
     for token in ("Theme.canvasStrokeColor", "Theme.canvasPaperColor", "Theme.getCanvasElementColor"):
         require(token in ll, f"missing {token} in LabelLayer.qml")
-    td = read("dialogs/TaskDialogs.qml")
+    td = read("dialogs/TaskDialogs.qml") + "\n" + read("dialogs/NameToStructureDialog.qml")
     require("Disabled by Strict Offline Mode in Options" in td,
-            "dialogs/TaskDialogs.qml missing Strict Offline helper text")
+            "dialogs/TaskDialogs.qml or dialogs/NameToStructureDialog.qml missing Strict Offline helper text")
     mw = read("MainWindow.qml")
     for token in ("AppOptionsDialog {", '"Ctrl+,"', '"Strict Offline"'):
         require(token in mw, f"missing {token} in MainWindow.qml")
@@ -454,6 +454,24 @@ def phase3_shortcuts_checks_and_clipboard_wired():
             "MoleculeLayer.qml must gate invalidStereo on AppPreferencesService.checkStereo and repaint on change")
     require("checkStereoOn && activeSketch.primitives.bonds[j].invalidStereo" in mw,
             "MainWindow.qml statusIssueBadge must gate invalidStereo on AppPreferencesService.checkStereo")
+
+
+@rule
+def chemical_formula_typing_wired():
+    ife = read("components/InlineFormulaEditor.qml")
+    for token in ("previewTypedFormula(", "suggestTypedFormulas(", "applyTypedFormula(",
+                  'Accessible.name: "Toggle expanded or abbreviated chemical group"'):
+        require(token in ife, f"missing {token} in components/InlineFormulaEditor.qml")
+    ntsd = read("dialogs/NameToStructureDialog.qml")
+    for token in ("identifyNameOrFormula(", "layoutCandidateSmiles(", "classifyNameOrFormulaInput(",
+                  "retainTransientDepiction(", "releaseTransientDepictions("):
+        require(token in ntsd, f"missing {token} in dialogs/NameToStructureDialog.qml")
+    cc = read("ChemCanvas.qml")
+    for token in ("isEditingFormula", "startInlineFormulaEdit(", "InlineFormulaEditor {"):
+        require(token in cc, f"missing {token} in ChemCanvas.qml")
+    mw = read("MainWindow.qml")
+    require("function onNameOrFormulaIdentified(" in mw,
+            "MainWindow.qml missing onNameOrFormulaIdentified handler")
 
 
 def main():

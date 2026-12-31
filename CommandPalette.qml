@@ -27,7 +27,7 @@ Popup {
         { name: "File: Save As…", action: function() { window.saveActive(true) } },
         { name: "File: Load from SMILES…", action: function() { window.smilesDialog.open() } },
         { name: "File: Load from InChI…", action: function() { window.inchiLoadDialog.open() } },
-        { name: "File: Name \u2192 Structure\u2026", action: function() { window.openNameToStructure() } },
+        { name: "File: Name / Formula \u2192 Structure\u2026", action: function() { window.openNameToStructure() } },
         { name: "File: Biopolymer Workspace", action: function() { window.openBiopolymerWorkspace("import") } },
         { name: "File: Export as PDF…", action: function() { window.printToPdf() } },
         { name: "File: Export Reaction Scheme (Grid)…", action: function() { window.gridSaveDialog.open() } },
@@ -62,7 +62,7 @@ Popup {
         { name: "Structure: Ionize at pH…", scopeable: true, action: function() { window.ionizeDialog.open() } },
         { name: "Structure: Validate", scopeable: true, action: function() { window.executeStructureOp("check") } },
         { name: "Structure: Generate IUPAC Name", scopeable: true, action: function() { window.executeStructureOp("iupac_name") } },
-        { name: "Structure: Name \u2192 Structure\u2026", action: function() { window.openNameToStructure() } },
+        { name: "Structure: Name / Formula \u2192 Structure\u2026", action: function() { window.openNameToStructure() } },
         { name: "Structure: Search Substructure (SMARTS)…", action: function() { window.executeStructureOp("smartsSearch") } },
         { name: "Structure: R-Groups…", action: function() { window.executeStructureOp("rgroups") } },
         

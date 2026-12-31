@@ -1255,7 +1255,7 @@ ApplicationWindow {
             const c = window.canvasForDocId(docId)
             // Never interrupt active inline text editing or canvas gestures.
             const ma = c ? c.mouseArea : null
-            const gestureActive = !!(c && (c.isEditingText || c.textGestureActive || c._nudgePending ||
+            const gestureActive = !!(c && (c.isEditingText || c.isEditingFormula || c.textGestureActive || c._nudgePending ||
                 (ma && (ma.isDragging || ma.rotatingSelection || ma.resizingSelection ||
                         ma.movingImage || ma.isAppControllerDragging || ma.movingSelection))))
             if (gestureActive) {
@@ -1758,15 +1758,27 @@ ApplicationWindow {
             function onNameToStructureFinished(newMol, source, error) {
                 window.isProcessing = false
                 if (newMol) {
-                    window.applyJobResult("load_input", "Name \u2192 Structure", newMol)
+                    if (taskDialogsGroup.nameToStructureDialog.visible) {
+                        taskDialogsGroup.nameToStructureDialog.handleDirectFinish(true, "")
+                    }
+                    window.applyJobResult("load_input", "Name / Formula \u2192 Structure", newMol)
                     window._asyncTags["load_input"] = null
                 } else {
                     window._asyncTags["load_input"] = null
-                    messageDialogsGroup.workerErrorDialog.errorText =
-                        "Name \u2192 Structure: " + (error || "Could not resolve chemical name.")
-                    messageDialogsGroup.workerErrorDialog.severe = false
-                    messageDialogsGroup.workerErrorDialog.open()
+                    if (taskDialogsGroup.nameToStructureDialog.visible) {
+                        taskDialogsGroup.nameToStructureDialog.handleDirectFinish(
+                            false, error || "Could not resolve chemical name or formula.")
+                    } else {
+                        messageDialogsGroup.workerErrorDialog.errorText =
+                            "Name / Formula \u2192 Structure: " + (error || "Could not resolve chemical name or formula.")
+                        messageDialogsGroup.workerErrorDialog.severe = false
+                        messageDialogsGroup.workerErrorDialog.open()
+                    }
                 }
+            }
+            function onNameOrFormulaIdentified(candidates, directMolfile, resolvedTitle, source, error) {
+                taskDialogsGroup.nameToStructureDialog.handleIdentificationResult(
+                    candidates, directMolfile, resolvedTitle, source, error)
             }
             function onCommonScaffoldFinished(result, error) {
                 window.isProcessing = false
@@ -3300,6 +3312,11 @@ ApplicationWindow {
                                                 window._retryPendingAutoSaveIfIdle()
                                             }
                                         }
+                                        onIsEditingFormulaChanged: {
+                                            if (!isEditingFormula && window._pendingInPlaceAutoSave) {
+                                                window._retryPendingAutoSaveIfIdle()
+                                            }
+                                        }
                                         onCopyImageFailed: window.reportCopyImage()
                                         Component.onCompleted: {
                                             if (modelData === DocumentManager.activeDocId) window.activeCanvas = canvasInstance
@@ -4468,7 +4485,7 @@ ApplicationWindow {
     Shortcut {
         readonly property string _seq: ShortcutRegistry.revision >= 0 ? ShortcutRegistry.sequenceFor("app.load_smiles") : ""
         sequence: _seq
-        enabled: _seq !== "" && !(window.activeCanvas && (window.activeCanvas.isEditingText ||
+        enabled: _seq !== "" && !(window.activeCanvas && (window.activeCanvas.isEditingText || window.activeCanvas.isEditingFormula ||
                  (window.activeCanvas.selectedTextId >= 0 && _seq.toLowerCase() === "ctrl+i")))
         onActivated: taskDialogsGroup.smilesDialog.open()
     }
@@ -4476,7 +4493,7 @@ ApplicationWindow {
     Shortcut {
         readonly property string _seq: ShortcutRegistry.revision >= 0 ? ShortcutRegistry.sequenceFor("app.biopolymer") : ""
         sequence: _seq
-        enabled: _seq !== "" && !(window.activeCanvas && (window.activeCanvas.isEditingText ||
+        enabled: _seq !== "" && !(window.activeCanvas && (window.activeCanvas.isEditingText || window.activeCanvas.isEditingFormula ||
                  (window.activeCanvas.selectedTextId >= 0 && _seq.toLowerCase() === "ctrl+b")))
         onActivated: window.toggleBiopolymerWorkspace()
     }
