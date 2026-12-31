@@ -95,6 +95,7 @@ private:
     static bool sequencesConflict(const QString& seqA, const QString& seqB);
     static bool isReservedCanvasSequence(const QString& normSeq);
     static bool hasKeypadStroke(const QString& normSeq);
+    static bool hasModifierOnlyStroke(const QString& raw);
     static bool validateKeymapJson(const QJsonObject& obj, QString* outError);
     static bool validateKeymapHeader(const QJsonObject& obj, QString* outError);
     static bool validateProfileMap(const QString& profileName, const QJsonObject& mapObj,

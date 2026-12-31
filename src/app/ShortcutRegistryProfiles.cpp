@@ -199,6 +199,21 @@ QString ShortcutRegistry::stripKeypadModifiers(const QString& normSeq) {
 
 namespace {
 
+bool isModifierOnlyQtKey(int key) {
+    return key == Qt::Key_Shift || key == Qt::Key_Control || key == Qt::Key_Alt ||
+           key == Qt::Key_Meta || key == Qt::Key_AltGr || key == Qt::Key_CapsLock ||
+           key == Qt::Key_Super_L || key == Qt::Key_Super_R ||
+           key == Qt::Key_unknown || key == 0;
+}
+
+bool isModifierTokenName(const QString& token) {
+    const QString lo = token.trimmed().toLower();
+    return lo.isEmpty() || lo == QLatin1String("shift") || lo == QLatin1String("ctrl") ||
+           lo == QLatin1String("control") || lo == QLatin1String("alt") ||
+           lo == QLatin1String("meta") || lo == QLatin1String("altgr") ||
+           lo == QLatin1String("capslock") || lo == QLatin1String("super");
+}
+
 bool isAsciiSymbolKey(int key) {
     if (key < 0x21 || key > 0x7E) return false;
     if (key >= Qt::Key_0 && key <= Qt::Key_9) return false;
@@ -222,6 +237,30 @@ bool isShiftedAsciiSymbolKey(int key) {
 }
 
 } // namespace
+
+bool ShortcutRegistry::hasModifierOnlyStroke(const QString& raw) {
+    const QString trimmed = raw.trimmed();
+    if (trimmed.isEmpty()) return false;
+    if (trimmed == QLatin1String("+") || trimmed == QLatin1String("-") ||
+        trimmed.compare(QLatin1String("Shift++"), Qt::CaseInsensitive) == 0 ||
+        trimmed.compare(QLatin1String("Shift+="), Qt::CaseInsensitive) == 0) {
+        return false;
+    }
+    const QKeySequence ks = QKeySequence::fromString(trimmed, QKeySequence::PortableText);
+    if (ks.isEmpty()) return true;
+    for (int i = 0; i < ks.count(); ++i) {
+        if (isModifierOnlyQtKey(ks[i].key())) return true;
+    }
+    const QStringList strokes = trimmed.split(QLatin1Char(','), Qt::KeepEmptyParts);
+    for (const QString& rawStroke : strokes) {
+        const QString s = rawStroke.trimmed();
+        if (s == QLatin1String("+") || s.endsWith(QLatin1String("++"))) continue;
+        const qsizetype lastPlus = s.lastIndexOf(QLatin1Char('+'));
+        const QString baseKey = (lastPlus >= 0) ? s.mid(lastPlus + 1) : s;
+        if (isModifierTokenName(baseKey)) return true;
+    }
+    return false;
+}
 
 QString ShortcutRegistry::formatNormalizedCombo(int key, int modifiers) {
     int cleanMods = modifiers & (Qt::ControlModifier | Qt::AltModifier | Qt::ShiftModifier |
@@ -326,6 +365,11 @@ bool ShortcutRegistry::validateProfileMap(const QString& pName, const QJsonObjec
             }
             if (isCanvasAction && hasKeypadStroke(norm)) {
                 if (outError) *outError = QStringLiteral("Keypad binding '%1' is not supported for canvas action '%2'.").arg(norm, id);
+                return false;
+            }
+            if (isCanvasAction && !norm.isEmpty() &&
+                (hasModifierOnlyStroke(mapObj.value(id).toString()) || hasModifierOnlyStroke(norm))) {
+                if (outError) *outError = QStringLiteral("Modifier-only binding '%1' is not supported for canvas action '%2'.").arg(norm, id);
                 return false;
             }
         }

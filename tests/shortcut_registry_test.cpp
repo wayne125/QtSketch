@@ -378,6 +378,26 @@ static void testConflictsPersistenceAndIO() {
         CHECK(canvasAt.value(QStringLiteral("matched")).toBool() &&
                   canvasAt.value(QStringLiteral("id")).toString() == QLatin1String("tool.lasso"),
               "resolveCanvasKey dispatches Shift+2 (Key_At + ShiftModifier) to '@' binding");
+
+        // Modifier-only bindings are rejected for canvas actions in both assignBinding and import,
+        // while empty string stays valid for intentional unbinding.
+        CHECK(!cf.assignBinding(QStringLiteral("tool.lasso"), QStringLiteral("Shift"), true) &&
+                  !cf.lastError().isEmpty(),
+              "assignBinding rejects bare 'Shift' modifier-only binding for canvas action");
+        CHECK(!cf.assignBinding(QStringLiteral("tool.lasso"), QStringLiteral("Ctrl+Shift"), true) &&
+                  !cf.lastError().isEmpty(),
+              "assignBinding rejects 'Ctrl+Shift' modifier-only binding for canvas action");
+        const QString modImportPath = dir.filePath(QStringLiteral("modifier_only_canvas.json"));
+        {
+            QFile f(modImportPath);
+            f.open(QIODevice::WriteOnly);
+            f.write(R"({"schemaVersion":1,"activeProfile":"default","profiles":{"default":{"tool.lasso":"Shift"}}})");
+        }
+        CHECK(!cf.importKeymapJson(modImportPath) && !cf.lastError().isEmpty(),
+              "importKeymapJson rejects modifier-only binding for canvas action");
+        CHECK(cf.assignBinding(QStringLiteral("tool.lasso"), QString(), true) &&
+                  cf.sequenceFor(QStringLiteral("tool.lasso")).isEmpty(),
+              "assignBinding keeps empty string valid for unbinding canvas action");
     }
 }
 

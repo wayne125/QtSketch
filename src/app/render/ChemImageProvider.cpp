@@ -204,9 +204,10 @@ public:
         return QQuickTextureFactory::textureFactoryForImage(m_image);
     }
 
-    void deliverResult(QImage img) {
-        if (m_bridge->cancelled.load(std::memory_order_acquire)) return;
-        {
+    void completeFromWorker(QImage img) {
+        if (m_finished) return;
+        m_finished = true;
+        if (!m_bridge->cancelled.load(std::memory_order_acquire)) {
             QMutexLocker lock(&m_imageMutex);
             m_image = std::move(img);
         }
@@ -219,6 +220,7 @@ private:
     std::shared_ptr<ResponseBridge> m_bridge;
     mutable QMutex m_imageMutex;
     QImage m_image;
+    bool m_finished = false;
 };
 
 } // namespace
@@ -245,16 +247,20 @@ QQuickImageResponse* ChemImageProvider::requestImageResponse(const QString& id,
 
     QThreadPool& pool = routeToHeavy ? heavyDepictionThreadPool() : providerThreadPool();
     pool.start([bridge, id, requestedSize]() {
-        if (bridge->cancelled.load(std::memory_order_acquire)) return;
-        QImage img = computeOrFetchCachedDepiction(id, requestedSize);
-        if (bridge->cancelled.load(std::memory_order_acquire)) return;
+        QImage img;
+        if (!bridge->cancelled.load(std::memory_order_acquire)) {
+            img = computeOrFetchCachedDepiction(id, requestedSize);
+        }
+        if (bridge->cancelled.load(std::memory_order_acquire)) {
+            img = QImage();
+        }
         QMutexLocker lock(&bridge->mutex);
-        if (!bridge->owner || bridge->cancelled.load(std::memory_order_acquire)) return;
+        if (!bridge->owner) return;
         ChemAsyncImageResponse* owner = bridge->owner;
         QMetaObject::invokeMethod(
             owner,
             [owner, img = std::move(img)]() mutable {
-                owner->deliverResult(std::move(img));
+                owner->completeFromWorker(std::move(img));
             },
             Qt::QueuedConnection);
     });

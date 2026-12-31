@@ -1504,6 +1504,32 @@ int main(int argc, char** argv) {
                 CHECK(ChemImageProvider::storedStructureCount() == baseline,
                       "releasing remaining saved templates restores store count without evicting pinned templates");
             }
+
+            // Cancelled async responses must still emit finished() exactly once so QML releases them.
+            {
+                const QString kCancel = ChemImageProvider::retainBatchStructure(QStringLiteral("CCCC(=O)O"));
+                ChemImageProvider provider;
+                QEventLoop loop;
+                int finishedCount = 0;
+                bool timedOut = false;
+                QQuickImageResponse* rCancel = provider.requestImageResponse(kCancel, QSize(160, 120));
+                QObject::connect(rCancel, &QQuickImageResponse::finished, &loop, [&]() {
+                    ++finishedCount;
+                    loop.quit();
+                });
+                rCancel->cancel();
+                QTimer::singleShot(2000, &loop, [&]() {
+                    timedOut = true;
+                    loop.quit();
+                });
+                loop.exec();
+                std::unique_ptr<QQuickTextureFactory> tf(rCancel->textureFactory());
+                const bool emptyAfterCancel = !tf || tf->image().isNull();
+                CHECK(!timedOut && finishedCount == 1 && emptyAfterCancel,
+                      "cancelled ChemImageProvider response emits finished() once with empty image");
+                delete rCancel;
+                ChemImageProvider::releaseBatchStructures({kCancel});
+            }
         }
     }
 

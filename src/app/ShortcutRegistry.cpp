@@ -13,7 +13,9 @@
 namespace {
 bool isModifierOnlyKey(int key) {
     return key == Qt::Key_Shift || key == Qt::Key_Control || key == Qt::Key_Alt ||
-           key == Qt::Key_Meta || key == Qt::Key_AltGr || key == Qt::Key_unknown || key == 0;
+           key == Qt::Key_Meta || key == Qt::Key_AltGr || key == Qt::Key_CapsLock ||
+           key == Qt::Key_Super_L || key == Qt::Key_Super_R ||
+           key == Qt::Key_unknown || key == 0;
 }
 
 QString localPathFromUrl(const QUrl& url) {
@@ -224,6 +226,10 @@ bool ShortcutRegistry::assignBinding(const QString& actionId, const QString& seq
     }
     if (isCanvasAction && hasKeypadStroke(norm)) {
         setLastError(QStringLiteral("Keypad binding '%1' is not supported for canvas action '%2'.").arg(norm, actionId));
+        return false;
+    }
+    if (isCanvasAction && !norm.isEmpty() && (hasModifierOnlyStroke(sequence) || hasModifierOnlyStroke(norm))) {
+        setLastError(QStringLiteral("Modifier-only binding '%1' is not supported for canvas action '%2'.").arg(norm, actionId));
         return false;
     }
     const QStringList conflicts = conflictingIds(actionId, norm);

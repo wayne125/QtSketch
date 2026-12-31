@@ -2686,8 +2686,10 @@ static void test_cageVertexBiconnectedSpiroAndProjection() {
     {
         QFile lf(QStringLiteral(SKETCH_SOURCE_DIR "/templates/library.sdf"));
         if (lf.open(QIODevice::ReadOnly)) {
-            const QString all = QString::fromUtf8(lf.readAll());
+            QString all = QString::fromUtf8(lf.readAll());
             lf.close();
+            all.replace(QLatin1String("\r\n"), QLatin1String("\n"));
+            all.replace(QLatin1Char('\r'), QLatin1Char('\n'));
             const int pos = all.indexOf(QLatin1String("\nC20H20\n"));
             if (pos >= 0) {
                 const int endPos = all.indexOf(QLatin1String("M  END"), pos);
@@ -2825,6 +2827,70 @@ static void test_cageVertexBiconnectedSpiroAndProjection() {
         if (linkedRaw >= 0) indigoFree(linkedRaw);
         CHECK(!linkedRefused && countLowerRS(linkedCip) == 2,
               "single-bond-linked C20H20 cage does not suppress lowercase r/s on 1,4-disubstituted cyclohexane");
+    }
+
+    // 4. Scale-invariant 2D projection test (tiny triangle passes; collapsed & collinear fail)
+    {
+        CHECK(cage_ring_blocks::isNonDegenerate2dProjection({{0.0, 0.0}, {0.001, 0.0}, {0.0, 0.001}}),
+              "isNonDegenerate2dProjection accepts nondegenerate triangle scaled by 0.001");
+        CHECK(!cage_ring_blocks::isNonDegenerate2dProjection({{5.0, 5.0}, {5.0, 5.0}, {5.0, 5.0}}),
+              "isNonDegenerate2dProjection rejects collapsed identical points");
+        CHECK(!cage_ring_blocks::isNonDegenerate2dProjection({{0.0, 0.0}, {0.001, 0.001}, {0.002, 0.002}}),
+              "isNonDegenerate2dProjection rejects collinear tiny points");
+    }
+
+    // 5. High-rank block with >12-bond fused macrocycle keeps all macrocycle atoms in ringMembership()
+    {
+        EditableMolecule cageMacro(dodecahedrane);
+        const QList<AtomId> baseIds = cageMacro.atomIds();
+        CHECK(baseIds.size() == 20 && cageMacro.hasHighCyclomaticCage(8),
+              "base dodecahedrane loaded for >12-bond macrocycle test");
+        QList<AtomId> bridgeAtoms;
+        AtomId prev = baseIds[0];
+        for (int k = 0; k < 14; ++k) {
+            AtomId cur = cageMacro.addAtom(QStringLiteral("C"), 10.0 + k * 0.5, 2.0);
+            bridgeAtoms.append(cur);
+            cageMacro.addBond(prev, cur, 1);
+            prev = cur;
+        }
+        cageMacro.addBond(prev, baseIds[1], 1);
+        const QList<EditableMolecule::RingMembership> rings = cageMacro.ringMembership();
+        QSet<AtomId> covered;
+        for (const auto& rm : rings) {
+            for (AtomId aid : rm.atoms) covered.insert(aid);
+        }
+        bool allBridgeCovered = !bridgeAtoms.isEmpty();
+        for (AtomId aid : bridgeAtoms) {
+            if (!covered.contains(aid)) allBridgeCovered = false;
+        }
+        CHECK(allBridgeCovered,
+              "ringMembership preserves ring protection for >12-bond cycle attached to a high-rank cage");
+    }
+
+    // 6. Rank-9 hexagonal prism with two triangular ears preserves hexagonal 6-membered rings
+    {
+        indigoSetSessionId(localSid);
+        int prism = indigoCreateMolecule();
+        std::vector<int> v(14, -1);
+        for (int i = 0; i < 14; ++i) v[i] = indigoAddAtom(prism, "C");
+        auto link = [&](int a, int b) {
+            int bh = indigoAddBond(v[a], v[b], 1);
+            if (bh >= 0) indigoFree(bh);
+        };
+        for (int i = 0; i < 6; ++i) {
+            link(i, (i + 1) % 6);
+            link(6 + i, 6 + ((i + 1) % 6));
+            link(i, 6 + i);
+        }
+        // Two triangular ears on rung edges (0-6) and (3-9) push single-block rank from 7 to 9
+        link(12, 0); link(12, 6);
+        link(13, 3); link(13, 9);
+        const bool isRank9 = cage_ring_blocks::hasHighRankVertexBlock(prism, 8);
+        const auto rings6 = cage_ring_blocks::collectRingsPerBlock(prism, 6, 6, 8);
+        for (int ah : v) { if (ah >= 0) indigoFree(ah); }
+        indigoFree(prism);
+        CHECK(isRank9 && rings6.size() >= 2,
+              "collectRingsPerBlock preserves hexagonal 6-rings inside rank-9 prism with triangular ears");
     }
     indigoSetSessionId(localSid);
     indigoReleaseSessionId(localSid);

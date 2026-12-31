@@ -46,17 +46,74 @@ void collectSssrRingsFromMol(int rawMol,
     indigoFree(sIter);
 }
 
-void collectBoundedBlockCycles(const RingBlockGraph& g,
+struct ChordlessCycleCollector {
+    const std::vector<std::vector<int>>& blockAdj;
+    const std::vector<int>& denseToIndigo;
+    int minSize = 3;
+    int maxSize = 6;
+    int start = 0;
+    int visits = 0;
+    bool budgetExceeded = false;
+    std::vector<char> inPath;
+    std::vector<int> path;
+    std::set<std::set<int>> seen;
+    std::vector<std::set<int>>& outRings;
+
+    static constexpr int kMaxDfsVisits = 50000;
+
+    bool hasChordToInterior(int nxt, int cur) const {
+        for (int nb : blockAdj[nxt]) {
+            if (nb != cur && nb != start && inPath[nb]) return true;
+        }
+        return false;
+    }
+
+    bool isAdjToStart(int v) const {
+        for (int nb : blockAdj[v]) {
+            if (nb == start) return true;
+        }
+        return false;
+    }
+
+    void dfs(int cur) {
+        if (++visits > kMaxDfsVisits) {
+            budgetExceeded = true;
+            return;
+        }
+        const int depth = static_cast<int>(path.size());
+        if (depth >= 3 && isAdjToStart(cur)) {
+            if (depth >= minSize && depth <= maxSize && cur > path[1]) {
+                std::set<int> rSet;
+                for (int pv : path) rSet.insert(denseToIndigo[pv]);
+                if (static_cast<int>(rSet.size()) == depth && seen.insert(rSet).second) {
+                    outRings.push_back(std::move(rSet));
+                }
+            }
+            return;
+        }
+        if (depth >= maxSize) return;
+        for (int nxt : blockAdj[cur]) {
+            if (budgetExceeded) return;
+            if (nxt <= start || inPath[nxt]) continue;
+            if (hasChordToInterior(nxt, cur)) continue;
+            inPath[nxt] = 1;
+            path.push_back(nxt);
+            dfs(nxt);
+            path.pop_back();
+            inPath[nxt] = 0;
+        }
+    }
+};
+
+void collectShortestEdgeCycles(const RingBlockGraph& g,
                                const RingBlockInfo& blk,
                                int minSize,
                                int maxSize,
                                std::vector<std::set<int>>& outRings) {
     const int n = static_cast<int>(g.denseToIndigoIdx.size());
-    const int m = static_cast<int>(g.edges.size());
-    std::vector<char> inBlockEdge(m, 0);
+    std::vector<char> inBlockEdge(g.edges.size(), 0);
     for (int eIdx : blk.edges) inBlockEdge[eIdx] = 1;
-
-    std::set<std::set<int>> seen;
+    std::set<std::set<int>> seen(outRings.begin(), outRings.end());
     std::vector<int> dist(n, -1);
     std::vector<int> parentV(n, -1);
     std::vector<int> touched;
@@ -108,6 +165,42 @@ void collectBoundedBlockCycles(const RingBlockGraph& g,
             parentV[tv] = -1;
         }
     }
+}
+
+void collectBoundedBlockCycles(const RingBlockGraph& g,
+                               const RingBlockInfo& blk,
+                               int minSize,
+                               int maxSize,
+                               std::vector<std::set<int>>& outRings) {
+    const int n = static_cast<int>(g.denseToIndigoIdx.size());
+    if (maxSize <= 8) {
+        std::vector<std::vector<int>> blockAdj(n);
+        for (int eIdx : blk.edges) {
+            const int u = g.edges[eIdx].u;
+            const int v = g.edges[eIdx].v;
+            blockAdj[u].push_back(v);
+            blockAdj[v].push_back(u);
+        }
+        std::vector<int> verts = blk.verts;
+        std::sort(verts.begin(), verts.end());
+        ChordlessCycleCollector col{
+            blockAdj, g.denseToIndigoIdx, minSize, maxSize, 0, 0, false,
+            std::vector<char>(n, 0), {}, {}, outRings
+        };
+        col.path.reserve(static_cast<size_t>(maxSize));
+        for (int s : verts) {
+            if (col.budgetExceeded) break;
+            col.start = s;
+            col.inPath[s] = 1;
+            col.path.push_back(s);
+            col.dfs(s);
+            col.path.pop_back();
+            col.inPath[s] = 0;
+        }
+        if (!col.budgetExceeded) return;
+    }
+
+    collectShortestEdgeCycles(g, blk, minSize, maxSize, outRings);
 }
 
 } // namespace
@@ -237,8 +330,12 @@ bool hasHighRankVertexBlock(int rawMol, int maxBlockRank) {
 
 bool isNonDegenerate2dProjection(const std::vector<std::pair<double, double>>& pts) {
     if (pts.size() < 3) return false;
-    double meanX = 0.0, meanY = 0.0;
-    for (const auto& [x, y] : pts) { meanX += x; meanY += y; }
+    double meanX = 0.0, meanY = 0.0, maxCoord2 = 0.0;
+    for (const auto& [x, y] : pts) {
+        meanX += x;
+        meanY += y;
+        maxCoord2 = std::max(maxCoord2, x * x + y * y);
+    }
     const double invN = 1.0 / static_cast<double>(pts.size());
     meanX *= invN;
     meanY *= invN;
@@ -260,7 +357,10 @@ bool isNonDegenerate2dProjection(const std::vector<std::pair<double, double>>& p
     const double disc = std::sqrt(std::max(0.0, diff * diff + 4.0 * sxy * sxy));
     const double lambdaMax = 0.5 * (trace + disc);
     const double lambdaMin = 0.5 * (trace - disc);
-    return lambdaMin > 1e-4 && lambdaMin > 1e-3 * lambdaMax;
+    if (!std::isfinite(trace) || !(lambdaMax > 1e-24 * std::max(1.0, maxCoord2))) {
+        return false;
+    }
+    return lambdaMin > 1e-3 * lambdaMax;
 }
 
 void layoutHighCyclomaticCage2d(int rawMol, const RingBlockGraph& g) {

@@ -2725,7 +2725,6 @@ QList<EditableMolecule::RingMembership> EditableMolecule::ringMembership() const
         std::vector<char> inBlockEdge(m, 0);
         for (int be : blk.edges) inBlockEdge[be] = 1;
 
-        constexpr int kMaxCageCycleLen = 12;
         for (int eIdx : blk.edges) {
             const int u = g.edges[eIdx].u;
             const int v = g.edges[eIdx].v;
@@ -2742,7 +2741,6 @@ QList<EditableMolecule::RingMembership> EditableMolecule::ringMembership() const
             while (!bfsQ.empty() && !found) {
                 const int cur = bfsQ.front();
                 bfsQ.pop();
-                if (dist[cur] >= kMaxCageCycleLen - 1) continue;
                 for (const auto& [nxt, ne] : g.adj[cur]) {
                     if (ne == eIdx || !inBlockEdge[ne]) continue;
                     if (dist[nxt] != -1) continue;

@@ -90,7 +90,7 @@ for l in LGPL-3.0-only GPL-3.0-only LGPL-2.1-only; do
 done
 
 cp "$ROOT/packaging/linux/qtsketch.desktop" "$ROOT/dist/qtsketch.desktop"
-cp "$ROOT/icons/app_icon.png" "$ROOT/dist/qtsketch.png"
+cp "$ROOT/packaging/linux/qtsketch.png" "$ROOT/dist/qtsketch.png"
 
 QML_DIR="$BUILD/Sketch/App"
 [ -d "$QML_DIR" ] || QML_DIR="$ROOT"
