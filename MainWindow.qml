@@ -483,7 +483,7 @@ ApplicationWindow {
         id: annotationMetrics
     }
 
-    function measureAnnotationText(text, bondLength) {
+    function measureAnnotationText(text, bondLength, explicitBold) {
         const ds = (activeSketch && activeSketch.drawingStyleMap) ? activeSketch.drawingStyleMap : ({})
         const docFamily = (ds.captionFontFamily && ds.captionFontFamily.length > 0)
             ? ds.captionFontFamily
@@ -500,7 +500,7 @@ ApplicationWindow {
         const canonFontPx = Math.max(1, docSize * ((25.4 / 72.0) / modelToMm) * bl)
         annotationMetrics.font.family = docFamily
         annotationMetrics.font.pixelSize = Math.max(1, Math.round(canonFontPx))
-        annotationMetrics.font.bold = !!ds.captionFontBold
+        annotationMetrics.font.bold = (explicitBold !== undefined) ? !!explicitBold : !!ds.captionFontBold
         const lines = String(text).split("\n")
         let maxAdv = 0
         for (let i = 0; i < lines.length; i++) {
@@ -527,7 +527,7 @@ ApplicationWindow {
             const id = ++window._calcSeq
             reqIds.push(id)
             pending[id] = i
-            items.push({ atomIds: structs[i].atomIds, text: "", error: "" })
+            items.push({ atomIds: structs[i].atomIds, bold: !!structs[i].bold, text: "", error: "" })
         }
 
         // Pre-populate batch and busy state BEFORE invoking Indigo so synchronous emits
@@ -593,7 +593,7 @@ ApplicationWindow {
             const it = batch.items[i]
             if (it.error) errors.push(it.error)
             if (it.text && it.text.trim() !== "") {
-                const m = window.measureAnnotationText(it.text, bl)
+                const m = window.measureAnnotationText(it.text, bl, it.bold)
                 placed.push({
                     atomIds: it.atomIds,
                     text: it.text,

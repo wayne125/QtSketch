@@ -7361,6 +7361,34 @@ static void test_pr31ChemistryAndAnnotationRegressions() {
         doc.molecule().textAnnotationContent(tid, x4, y4, txt, bold, italic);
         CHECK(placed3.size() == 1 && placed3[0] == tid && y4 < y0 - 4.0,
               "undo rescale also restores AnnotationLink anchor");
+
+        // Caption bold weight: new structure annotations inherit captionFontBold and
+        // effectiveAnnotationBold tracks existing linked annotation's bold state.
+        DocumentState boldDoc;
+        DrawingStyle boldStyle = boldDoc.drawingStyle();
+        boldStyle.captionFontBold = true;
+        boldDoc.setDrawingStyleDirect(boldStyle);
+        const AtomId ba = boldDoc.molecule().addAtom(QStringLiteral("C"), 0.0, 0.0);
+        const AtomId bb = boldDoc.molecule().addAtom(QStringLiteral("O"), 1.5, 0.0);
+        boldDoc.molecule().addBond(ba, bb, 1);
+        CHECK(boldDoc.effectiveAnnotationBold(DocumentState::AnnotationKind::Name, {ba, bb}),
+              "effectiveAnnotationBold defaults to captionFontBold before placement");
+
+        DocumentState::AnnotationItem bItem;
+        bItem.atomIds = {ba, bb};
+        bItem.text = QStringLiteral("methanol");
+        bItem.width = 2.0;
+        bItem.lineHeight = 0.5;
+        const QList<TextId> bPlaced = boldDoc.placeStructureAnnotations(DocumentState::AnnotationKind::Name, {bItem});
+        CHECK(bPlaced.size() == 1 && bPlaced[0] >= 0, "placed bold structure annotation");
+        TextAnnotation bAnn;
+        CHECK(boldDoc.molecule().textAnnotation(bPlaced[0], bAnn) && bAnn.bold,
+              "newly placed structure annotation inherits captionFontBold=true");
+
+        bAnn.bold = false;
+        boldDoc.molecule().setTextAnnotation(bPlaced[0], bAnn);
+        CHECK(!boldDoc.effectiveAnnotationBold(DocumentState::AnnotationKind::Name, {ba, bb}),
+              "effectiveAnnotationBold reflects existing annotation's updated bold flag");
     }
 
     // 2. Contracted S-group reactant whose hidden members lie right of arrow stays Reactant

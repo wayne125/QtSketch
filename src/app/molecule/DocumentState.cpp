@@ -2619,6 +2619,34 @@ static double annotationJaccard(const QList<AtomId>& a, const QList<AtomId>& b) 
     return static_cast<double>(inter) / static_cast<double>(uni);
 }
 
+bool DocumentState::effectiveAnnotationBold(AnnotationKind kind, const QList<AtomId>& atomIds) const {
+    if (atomIds.isEmpty()) return m_drawingStyle.captionFontBold;
+    QList<AtomId> sortedAtoms = atomIds;
+    std::sort(sortedAtoms.begin(), sortedAtoms.end());
+    sortedAtoms.erase(std::unique(sortedAtoms.begin(), sortedAtoms.end()), sortedAtoms.end());
+
+    const QList<TextId> liveTextList = m_molecule.textAnnotationIds();
+    const QSet<TextId> liveTexts(liveTextList.begin(), liveTextList.end());
+    int bestIdx = -1;
+    double bestScore = 0.0;
+    for (int i = 0; i < m_annotationLinks.size(); ++i) {
+        const AnnotationLink& link = m_annotationLinks[i];
+        if (link.kind != kind || !liveTexts.contains(link.textId)) continue;
+        const double score = annotationJaccard(link.lastAtomIds, sortedAtoms);
+        if (score > bestScore) {
+            bestScore = score;
+            bestIdx = i;
+        }
+    }
+    if (bestIdx >= 0) {
+        TextAnnotation curAnn;
+        if (m_molecule.textAnnotation(m_annotationLinks[bestIdx].textId, curAnn)) {
+            return curAnn.bold;
+        }
+    }
+    return m_drawingStyle.captionFontBold;
+}
+
 QList<TextId> DocumentState::placeStructureAnnotations(AnnotationKind kind, const QList<AnnotationItem>& items) {
     constexpr double kUserMovedTol = 0.05;
     QList<TextId> resultIds;
@@ -2828,15 +2856,23 @@ QList<TextId> DocumentState::placeStructureAnnotations(AnnotationKind kind, cons
         return resultIds;
     }
 
+    const bool captionBold = m_drawingStyle.captionFontBold;
     auto createdIds = std::make_shared<QVector<TextId>>(creates.size(), -1);
     EditableMolecule& mol = m_molecule;
     EditCommand cmd;
     cmd.affectsChemistry = false;
-    cmd.execute = [this, &mol, creates, updates, moves, createdIds, nextLinks]() {
+    cmd.execute = [this, &mol, creates, updates, moves, createdIds, nextLinks, captionBold]() {
         QList<AnnotationLink> updatedLinks = nextLinks;
         for (int c = 0; c < creates.size(); ++c) {
             const CreateOp& op = creates[c];
             const TextId tid = mol.addTextAnnotation(op.x, op.y, op.content);
+            if (captionBold && tid >= 0) {
+                TextAnnotation ann;
+                if (mol.textAnnotation(tid, ann)) {
+                    ann.bold = true;
+                    mol.setTextAnnotation(tid, ann);
+                }
+            }
             (*createdIds)[c] = tid;
             updatedLinks[op.linkIndex].textId = tid;
         }

@@ -480,6 +480,9 @@ public:
     // Places or updates one text per item, all inside ONE EditCommand (affectsChemistry = false).
     // Returns the text ids in item order (-1 for skipped items).
     QList<TextId> placeStructureAnnotations(AnnotationKind kind, const QList<AnnotationItem>& items);
+    // Returns the effective bold weight for a structure annotation: the linked annotation's current
+    // bold flag if a live link overlaps atomIds, otherwise the document's captionFontBold default.
+    bool effectiveAnnotationBold(AnnotationKind kind, const QList<AtomId>& atomIds) const;
     // Rewrites lastAtomIds of links overlapping each entry's oldAtomIds to newAtomIds (highest non-zero Jaccard).
     void remapAnnotationLinks(const QList<AnnotationLinkRemap>& remaps);
 

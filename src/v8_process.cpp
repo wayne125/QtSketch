@@ -752,6 +752,11 @@ QVariantList V8Process::scopeStructureMolfiles(bool forNaming) const {
         QVariantMap entry;
         entry.insert(QStringLiteral("atomIds"), ids);
         entry.insert(QStringLiteral("molfile"), res.success ? res.value : QString());
+        entry.insert(QStringLiteral("bold"),
+                     m_docState->effectiveAnnotationBold(
+                         forNaming ? DocumentState::AnnotationKind::Name
+                                   : DocumentState::AnnotationKind::Properties,
+                         s.atomIds));
         out.append(entry);
     }
     return out;

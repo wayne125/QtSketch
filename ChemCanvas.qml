@@ -2351,7 +2351,7 @@ Item {
                             refresh()
                         }
                     } else if (sketch.overlayState.bondPreview) {
-                        const endAtomId = resolveHitAtom(sketch.overlayState.hoverAtomId)
+                        let endAtomId = resolveHitAtom(sketch.overlayState.hoverAtomId)
                         const startAtomId = sketch.overlayState.bondPreview.startAtomId  // already resolved on press
                         const startX = sketch.overlayState.bondPreview.startX
                         const startY = sketch.overlayState.bondPreview.startY
@@ -2392,6 +2392,14 @@ Item {
                         if (wasClick && startAtomId !== null) {
                             const suggested = sketch.suggestBondEndpoint(startAtomId, docBondLength)
                             if (suggested && suggested.x !== undefined) endChemP = suggested
+                        }
+                        if ((endAtomId === null || (wasClick && endAtomId === startAtomId)) && endChemP) {
+                            const snappedCanvasP = root.chemToCanvas(endChemP.x, endChemP.y)
+                            const snappedHit = selectionLayer.hitTestAtom(snappedCanvasP.x, snappedCanvasP.y)
+                            if (snappedHit !== null) {
+                                const resolvedSnap = resolveHitAtom(snappedHit)
+                                if (resolvedSnap !== startAtomId) endAtomId = resolvedSnap
+                            }
                         }
                         // A plain click landing back on the very atom the drag started from
                         // (mouse never really left it) must extend by one bond, exactly like
