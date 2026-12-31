@@ -1,0 +1,156 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs>
+    <linearGradient id="tileBg" x1="0.12" y1="0.04" x2="0.88" y2="0.96">
+      <stop offset="0%" stop-color="#1E9BFF"/>
+      <stop offset="36%" stop-color="#0B6FD6"/>
+      <stop offset="72%" stop-color="#0052B0"/>
+      <stop offset="100%" stop-color="#052A6B"/>
+    </linearGradient>
+    <radialGradient id="topGlow" cx="0.24" cy="0.18" r="0.62">
+      <stop offset="0%" stop-color="#7EE0FF" stop-opacity="0.34"/>
+      <stop offset="55%" stop-color="#38BDF8" stop-opacity="0.10"/>
+      <stop offset="100%" stop-color="#0052B0" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="bottomShade" cx="0.85" cy="0.88" r="0.60">
+      <stop offset="0%" stop-color="#02163D" stop-opacity="0.42"/>
+      <stop offset="100%" stop-color="#02163D" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="topSheen" x1="0" y1="0" x2="0.5" y2="1">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.14"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.0"/>
+    </linearGradient>
+    <linearGradient id="rimGrad" x1="0.1" y1="0.0" x2="0.9" y2="1.0">
+      <stop offset="0%" stop-color="#A8E6FF" stop-opacity="0.55"/>
+      <stop offset="45%" stop-color="#FFFFFF" stop-opacity="0.14"/>
+      <stop offset="100%" stop-color="#02163D" stop-opacity="0.35"/>
+    </linearGradient>
+    <radialGradient id="cyanNode" cx="0.35" cy="0.30" r="0.70">
+      <stop offset="0%" stop-color="#A5F3FC"/>
+      <stop offset="50%" stop-color="#38BDF8"/>
+      <stop offset="100%" stop-color="#0284C7"/>
+    </radialGradient>
+    <radialGradient id="iceNode" cx="0.35" cy="0.30" r="0.70">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="65%" stop-color="#E0F2FE"/>
+      <stop offset="100%" stop-color="#BAE6FD"/>
+    </radialGradient>
+    <linearGradient id="goldTop" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#FFE680"/>
+      <stop offset="100%" stop-color="#FFCA28"/>
+    </linearGradient>
+    <linearGradient id="goldMid" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#FFB300"/>
+      <stop offset="100%" stop-color="#F59E0B"/>
+    </linearGradient>
+    <linearGradient id="goldBot" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#EA6B00"/>
+      <stop offset="100%" stop-color="#C84B00"/>
+    </linearGradient>
+    <linearGradient id="coneGrad" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#FFF5D6"/>
+      <stop offset="55%" stop-color="#FDE08D"/>
+      <stop offset="100%" stop-color="#D99B38"/>
+    </linearGradient>
+    <linearGradient id="ferruleGrad" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#F8FAFC"/>
+      <stop offset="50%" stop-color="#CBD5E1"/>
+      <stop offset="100%" stop-color="#64748B"/>
+    </linearGradient>
+    <linearGradient id="capGrad" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="60%" stop-color="#E2E8F0"/>
+      <stop offset="100%" stop-color="#94A3B8"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Rounded Fluent 2 Sapphire-Cobalt App Tile (true transparent exterior, zero <clipPath> dependency) -->
+  <g>
+    <rect x="64.0" y="64.0" width="896.0" height="896.0" rx="204.0" ry="204.0" fill="url(#tileBg)"/>
+    <rect x="64.0" y="64.0" width="896.0" height="896.0" rx="204.0" ry="204.0" fill="url(#topGlow)"/>
+    <rect x="64.0" y="64.0" width="896.0" height="896.0" rx="204.0" ry="204.0" fill="url(#bottomShade)"/>
+
+    <!-- Subtle Fluent 2 layered drafting geometry (mathematically bounded inside rounded tile) -->
+    <circle cx="512.0" cy="512.0" r="336" fill="none" stroke="#FFFFFF" stroke-opacity="0.055" stroke-width="2.5"/>
+    <circle cx="512.0" cy="512.0" r="412" fill="none" stroke="#FFFFFF" stroke-opacity="0.04" stroke-width="2"/>
+    <path d="M 64.0,565.8 L 64.0,268.0 A 204.0,204.0 0 0 1 268.0,64.0 L 756.0,64.0 A 204.0,204.0 0 0 1 960.0,268.0 Q 467.2,332.8 64.0,565.8 Z"
+          fill="url(#topSheen)"/>
+    <!-- Soft shadow beneath molecular structure -->
+    <g transform="translate(8,16)">
+      <polygon points="420.00,364.00 598.40,467.00 598.40,673.00 420.00,776.00 241.60,673.00 241.60,467.00" fill="none" stroke="#021740" stroke-opacity="0.26" stroke-width="46.0" stroke-linejoin="round"/>
+      <line x1="420.00" y1="364.00" x2="420.00" y2="226.00" stroke="#021740" stroke-opacity="0.26" stroke-width="42.0" stroke-linecap="round"/>
+      <line x1="598.40" y1="673.00" x2="723.11" y2="745.00" stroke="#021740" stroke-opacity="0.26" stroke-width="42.0" stroke-linecap="round"/>
+    </g>
+
+    <!-- Upright Kekule Aromatic Hexagon -->
+    <polygon points="420.00,364.00 598.40,467.00 598.40,673.00 420.00,776.00 241.60,673.00 241.60,467.00" fill="none" stroke="#FFFFFF" stroke-width="40.0" stroke-linejoin="round" stroke-linecap="round"/>
+
+    <g stroke="#DDF4FF" stroke-width="22" stroke-linecap="round" opacity="0.96">
+      <line x1="306.12" y1="496.35" x2="413.16" y2="434.55"/>
+      <line x1="540.72" y1="508.20" x2="540.72" y2="631.80"/>
+      <line x1="413.16" y1="705.45" x2="306.12" y2="643.65"/>
+    </g>
+
+    <!-- Top exocyclic bond + luminous cyan heteroatom sphere -->
+    <line x1="420.00" y1="364.00" x2="420.00" y2="226.00"
+          stroke="#FFFFFF" stroke-width="36.0" stroke-linecap="round"/>
+    <circle cx="424.00" cy="236.00" r="46" fill="#031C4A" fill-opacity="0.28"/>
+    <circle cx="420.00" cy="226.00" r="44" fill="url(#cyanNode)" stroke="#FFFFFF" stroke-width="9"/>
+    <circle cx="408.00" cy="214.00" r="12" fill="#FFFFFF" fill-opacity="0.72"/>
+
+    <!-- Bottom-right exocyclic bond + clean terminal accent node -->
+    <line x1="598.40" y1="673.00" x2="723.11" y2="745.00"
+          stroke="#FFFFFF" stroke-width="36.0" stroke-linecap="round"/>
+    <circle cx="727.11" cy="754.00" r="38" fill="#031C4A" fill-opacity="0.24"/>
+    <circle cx="723.11" cy="745.00" r="36" fill="url(#iceNode)" stroke="#FFFFFF" stroke-width="8"/>
+    <circle cx="714.11" cy="736.00" r="9" fill="#FFFFFF" fill-opacity="0.82"/>
+
+    <!-- Active drafting vertex snap ring at V1 where stylus tip meets molecule -->
+    <circle cx="598.40" cy="467.00" r="48" fill="#38BDF8" fill-opacity="0.28"/>
+    <circle cx="598.40" cy="467.00" r="28" fill="#FFFFFF"/>
+    <circle cx="598.40" cy="467.00" r="14" fill="#0284C7"/>
+
+
+    <!-- Soft layered elevation shadow under drafting stylus -->
+    <g transform="translate(620.89,482.51) rotate(-45)" opacity="0.28">
+      <path d="M 0,0 L 97.90,-45.00 L 328.10,-45.00 Q 356.00,-45.00 356.00,-17.10 L 356.00,17.10 Q 356.00,45.00 328.10,45.00 L 97.90,45.00 Z"
+            fill="#021436"/>
+    </g>
+    <g transform="translate(612.89,470.51) rotate(-45)" opacity="0.22">
+      <path d="M 0,0 L 97.90,-45.00 L 328.10,-45.00 Q 356.00,-45.00 356.00,-17.10 L 356.00,17.10 Q 356.00,45.00 328.10,45.00 L 97.90,45.00 Z"
+            fill="#021436"/>
+    </g>
+
+    <!-- High-contrast Fluent Amber-Gold Precision Drafting Stylus -->
+    <g transform="translate(606.89,458.51) rotate(-45)">
+      <!-- Tapered warm-ivory wood/metal nose cone -->
+      <polygon points="0,0 97.90,-45.00 97.90,45.00" fill="url(#coneGrad)"/>
+      <!-- Upper facet sheen on cone -->
+      <polygon points="0,0 97.90,-45.00 97.90,0" fill="#FFFFFF" fill-opacity="0.26"/>
+      <!-- Precision dark graphite tip -->
+      <polygon points="0,0 33.82,-15.55 33.82,15.55" fill="#1E293B"/>
+
+      <!-- Main faceted Fluent Gold-Amber barrel (3 longitudinal facets for crisp 3D bevel) -->
+      <rect x="96.90" y="-45.00" width="183.56" height="30.60" fill="url(#goldTop)"/>
+      <rect x="96.90" y="-15.30" width="183.56" height="31.50" fill="url(#goldMid)"/>
+      <rect x="96.90" y="15.30" width="183.56" height="29.70" fill="url(#goldBot)"/>
+
+      <!-- Brushed platinum ferrule band -->
+      <rect x="279.46" y="-45.00" width="33.82" height="90.00" fill="url(#ferruleGrad)"/>
+      <line x1="279.46" y1="-45.00" x2="279.46" y2="45.00" stroke="#0F172A" stroke-opacity="0.22" stroke-width="3"/>
+      <line x1="286.46" y1="-41.00" x2="286.46" y2="41.00" stroke="#FFFFFF" stroke-opacity="0.65" stroke-width="4"/>
+
+      <!-- Clean rounded eraser / stylus end cap -->
+      <path d="M 312.28,-45.00 L 328.10,-45.00 Q 356.00,-45.00 356.00,-17.10 L 356.00,17.10 Q 356.00,45.00 328.10,45.00 L 312.28,45.00 Z"
+            fill="url(#capGrad)"/>
+      <line x1="313.28" y1="-45.00" x2="313.28" y2="45.00" stroke="#0F172A" stroke-opacity="0.16" stroke-width="2.5"/>
+      <path d="M 318.28,-38.00 L 328.10,-38.00" stroke="#FFFFFF" stroke-opacity="0.60" stroke-width="5" stroke-linecap="round"/>
+    </g>
+
+    <!-- Subtle Fluent inner specular border rim -->
+    <rect x="68.0" y="68.0"
+          width="888.0" height="888.0"
+          rx="200.0" ry="200.0"
+          fill="none" stroke="url(#rimGrad)" stroke-width="8.0"/>
+  </g>
+</svg>

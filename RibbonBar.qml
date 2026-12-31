@@ -450,9 +450,9 @@ Rectangle {
                     radius: Theme.radiusControl
                 }
                 contentItem: Text {
-                    text: "\u2304"
+                    text: Theme.icon(0xE70D, 0xF0140)
                     color: Theme.textSecondary
-                    font { pixelSize: 12; family: Theme.fontFamily }
+                    font { pixelSize: 10; family: Theme.fontIcons }
                     horizontalAlignment: Text.AlignHCenter
                     verticalAlignment: Text.AlignVCenter
                 }
@@ -629,12 +629,13 @@ Rectangle {
                             component MiniFmtBtn: T.AbstractButton {
                                 id: mfBtn
                                 property string glyph: ""
+                                property bool isIconGlyph: false
                                 property bool activeState: false
                                 property bool boldGlyph: false
                                 property bool italicGlyph: false
                                 property bool underlineGlyph: false
                                 property string tip: ""
-                                implicitWidth: glyph.length > 1 && glyph !== "X\u2082" && glyph !== "X\u00B2" ? 24 : 22
+                                implicitWidth: (!isIconGlyph && glyph.length > 1 && glyph !== "X\u2082" && glyph !== "X\u00B2") ? 24 : 22
                                 implicitHeight: 21
                                 hoverEnabled: true
                                 focusPolicy: Qt.TabFocus
@@ -653,11 +654,11 @@ Rectangle {
                                     horizontalAlignment: Text.AlignHCenter
                                     verticalAlignment: Text.AlignVCenter
                                     font {
-                                        family: Theme.fontFamily
-                                        pixelSize: 11
-                                        bold: mfBtn.boldGlyph
-                                        italic: mfBtn.italicGlyph
-                                        underline: mfBtn.underlineGlyph
+                                        family: mfBtn.isIconGlyph ? Theme.fontIcons : Theme.fontFamily
+                                        pixelSize: mfBtn.isIconGlyph ? 13 : 11
+                                        bold: !mfBtn.isIconGlyph && mfBtn.boldGlyph
+                                        italic: !mfBtn.isIconGlyph && mfBtn.italicGlyph
+                                        underline: !mfBtn.isIconGlyph && mfBtn.underlineGlyph
                                     }
                                 }
                                 FocusRing {
@@ -838,21 +839,24 @@ Rectangle {
                                         }
                                     }
                                     MiniFmtBtn {
-                                        glyph: "L"
+                                        glyph: Theme.icon(0xE8E4, 0xF0262)
+                                        isIconGlyph: true
                                         tip: "Align left"
                                         enabled: root._hasTextTarget
                                         activeState: root._hasTextTarget && root._curAlign === "left"
                                         onClicked: if (root._activeCanvas) root._activeCanvas.applyTextStylePatch({ align: "left" })
                                     }
                                     MiniFmtBtn {
-                                        glyph: "C"
+                                        glyph: Theme.icon(0xE8E3, 0xF0260)
+                                        isIconGlyph: true
                                         tip: "Align center"
                                         enabled: root._hasTextTarget
                                         activeState: root._hasTextTarget && root._curAlign === "center"
                                         onClicked: if (root._activeCanvas) root._activeCanvas.applyTextStylePatch({ align: "center" })
                                     }
                                     MiniFmtBtn {
-                                        glyph: "R"
+                                        glyph: Theme.icon(0xE8E2, 0xF0263)
+                                        isIconGlyph: true
                                         tip: "Align right"
                                         enabled: root._hasTextTarget
                                         activeState: root._hasTextTarget && root._curAlign === "right"
@@ -1744,9 +1748,9 @@ Rectangle {
                         radius: Theme.radiusControl
                     }
                     contentItem: Text {
-                        text: "\u22EF"
+                        text: Theme.icon(0xE712, 0xF01D8)
                         color: Theme.textSecondary
-                        font { pixelSize: 13; family: Theme.fontFamily }
+                        font { pixelSize: 13; family: Theme.fontIcons }
                         horizontalAlignment: Text.AlignHCenter
                         verticalAlignment: Text.AlignVCenter
                     }
@@ -1804,9 +1808,9 @@ Rectangle {
                         radius: Theme.radiusControl
                     }
                     contentItem: Text {
-                        text: root.collapsed ? "\u2304" : "\u2303"
+                        text: root.collapsed ? Theme.icon(0xE70D, 0xF0140) : Theme.icon(0xE70E, 0xF0143)
                         color: Theme.textSecondary
-                        font { pixelSize: 13; family: Theme.fontFamily }
+                        font { pixelSize: 11; family: Theme.fontIcons }
                         horizontalAlignment: Text.AlignHCenter
                         verticalAlignment: Text.AlignVCenter
                     }

@@ -82,11 +82,13 @@ ApplicationWindow {
             anchors.fill: parent
             spacing: 0
             Image {
-                source: "icons/app_icon_32.png"
+                source: "icons/app_icon.svg"
                 Layout.leftMargin: 10
                 Layout.preferredWidth: 18
                 Layout.preferredHeight: 18
-                sourceSize: Qt.size(36, 36)
+                sourceSize: Qt.size(72, 72)
+                smooth: true
+                mipmap: true
                 Layout.alignment: Qt.AlignVCenter
             }
             // Quick Access Toolbar (Save / Undo / Redo)
@@ -2617,6 +2619,7 @@ ApplicationWindow {
                 Layout.alignment: Qt.AlignVCenter
                 implicitWidth: Theme.controlHeight
                 implicitHeight: Theme.controlHeight
+                leftPadding: 0; rightPadding: 0; topPadding: 0; bottomPadding: 0
                 text: Theme.icon(0xE710, 0xF0415)
                 font { family: Theme.fontIcons; pixelSize: Theme.iconSize }
                 Accessible.name: "New document"
@@ -3432,8 +3435,8 @@ ApplicationWindow {
 
                 Text {
                     anchors.centerIn: parent
-                    text: "◀"
-                    font.pixelSize: Theme.fontSizeCaption
+                    text: Theme.icon(0xE76B, 0xF0141)
+                    font { family: Theme.fontIcons; pixelSize: 11 }
                     color: Theme.textSecondary
                 }
 
@@ -3818,6 +3821,7 @@ ApplicationWindow {
                     // ViewAll (large cells) when compact is active, GridView
                     // (dense cells) when comfortable is — the icon shows the
                     // layout the click switches TO, matching the tooltip.
+                    leftPadding: 0; rightPadding: 0; topPadding: 0; bottomPadding: 0
                     text: Theme.icon(Theme.compactDensity ? 0xE8A9 : 0xF0E2, Theme.compactDensity ? 0xF0573 : 0xF0E6A)
                     font { family: Theme.fontIcons; pixelSize: Theme.iconSize }
                     implicitWidth: Theme.controlHeight
@@ -3846,10 +3850,10 @@ ApplicationWindow {
                 }
 
                 ToolButton {
-                    // Segoe Fluent Icons ZoomOut (U+E71F). The SVG version drew
-                    // nothing under the Fluent style even though it reserved its
-                    // space, so the glyph font is used here as it is for the
-                    // density toggle beside it.
+                    // Segoe Fluent Icons ZoomOut (U+E71F). Explicit side paddings = 0 prevent
+                    // FluentWinUI3's default 11px horizontal ToolButton padding from
+                    // shrinking contentItem below the 16px glyph width and eliding it.
+                    leftPadding: 0; rightPadding: 0; topPadding: 0; bottomPadding: 0
                     text: Theme.icon(0xE71F, 0xF06EC)
                     font { family: Theme.fontIcons; pixelSize: Theme.iconSize }
                     implicitWidth: Theme.controlHeight
@@ -3873,6 +3877,7 @@ ApplicationWindow {
 
                 ToolButton {
                     // Segoe Fluent Icons ZoomIn (U+E8A3)
+                    leftPadding: 0; rightPadding: 0; topPadding: 0; bottomPadding: 0
                     text: Theme.icon(0xE8A3, 0xF06ED)
                     font { family: Theme.fontIcons; pixelSize: Theme.iconSize }
                     implicitWidth: Theme.controlHeight

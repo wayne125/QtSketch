@@ -1,5 +1,12 @@
 <svg width="48" height="48" viewBox="0 0 48 48" fill="none" xmlns="http://www.w3.org/2000/svg">
-<path d="M8 29L30 22V33L8 29Z" fill="#1B1B1B"/>
-<path d="M14 17C18 11 26 9 34 13L31 8" stroke="#1B1B1B" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/>
-<path d="M35 35C30 40 21 41 14 37L17 42" stroke="#1B1B1B" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/>
+<!-- Top arcuate stereocenter flip arrow -->
+  <path d="M11 19C14 8.5 34 8.5 37 19" stroke="#202020" stroke-width="3.2" stroke-linecap="round"/>
+  <path d="M32.2 17.5L37.4 19.6L39.2 14.2" stroke="#202020" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/>
+  <!-- Chiral center + top bond -->
+  <path d="M24 25V16" stroke="#202020" stroke-width="3.4" stroke-linecap="round"/>
+  <circle cx="24" cy="25" r="2.6" fill="#202020"/>
+  <!-- Bottom-left solid wedge bond -->
+  <path d="M24.00 25.00L13.42 39.93L7.58 33.07Z" fill="#202020"/>
+  <!-- Bottom-right crisp 3-bar hashed wedge bond -->
+  <path d="M30.16 27.62L27.56 30.66M34.91 29.96L30.64 34.99M39.67 32.31L33.71 39.31" stroke="#202020" stroke-width="2.9" stroke-linecap="round"/>
 </svg>

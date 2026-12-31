@@ -396,7 +396,9 @@ Rectangle {
                 }
 
                 ToolButton {
-                    text: "\u2715"
+                    leftPadding: 0; rightPadding: 0; topPadding: 0; bottomPadding: 0
+                    text: Theme.icon(0xE8BB, 0xF0156)
+                    font { family: Theme.fontIcons; pixelSize: 10 }
                     implicitWidth: 26
                     implicitHeight: 26
                     Accessible.name: "Close stoichiometry panel"

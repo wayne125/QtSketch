@@ -1,5 +1,10 @@
 <svg width="48" height="48" viewBox="0 0 48 48" fill="none" xmlns="http://www.w3.org/2000/svg">
-<path d="M7 24L22 9H39C40.1 9 41 9.9 41 11V26L26 41L7 24Z" stroke="#1B1B1B" stroke-width="3" stroke-linejoin="round"/>
-<circle cx="33" cy="17" r="2.5" fill="#1B1B1B"/>
-<path d="M18.5 31L22.5 21L26.5 31M19.8 27.8H25.2" stroke="#1B1B1B" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+<!-- Source chemical ring (upper-left) -->
+  <path d="M15.50 6.40L23.81 11.20L23.81 20.80L15.50 25.60L7.19 20.80L7.19 11.20Z" stroke="#202020" stroke-width="3.4" stroke-linejoin="round"/>
+  <circle cx="15.5" cy="16.0" r="3.8" stroke="#202020" stroke-width="2.3"/>
+  <!-- Conversion arrow (upper-right) -->
+  <path d="M29 13H34.5C36.7 13 38.5 14.8 38.5 17V21.5M34.8 18.2L38.5 22L42.2 18.2" stroke="#202020" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/>
+  <!-- Output IUPAC nomenclature text block (bottom) -->
+  <path d="M7.5 40.5L12.5 28.5L17.5 40.5M9.2 37H15.8" stroke="#202020" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M22.5 32.5H41M22.5 39H35.5" stroke="#202020" stroke-width="3.4" stroke-linecap="round"/>
 </svg>

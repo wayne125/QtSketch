@@ -1,6 +1,12 @@
 <svg width="48" height="48" viewBox="0 0 48 48" fill="none" xmlns="http://www.w3.org/2000/svg">
-<path d="M24 8L30 11.5V18.5L24 22L18 18.5V11.5L24 8Z" stroke="#1B1B1B" stroke-width="2.8" stroke-linejoin="round"/>
-<path d="M24 22V26H13V30M24 26H35V30" stroke="#1B1B1B" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/>
-<path d="M13 30L19 33.5V40.5L13 44L7 40.5V33.5L13 30Z" fill="#1B1B1B"/>
-<path d="M35 30L41 33.5V40.5L35 44L29 40.5V33.5L35 30Z" stroke="#1B1B1B" stroke-width="2.8" stroke-linejoin="round"/>
+<!-- Vertical dashed mirror plane -->
+  <path d="M24 7V12M24 17V22M24 26V31M24 36V41" stroke="#202020" stroke-width="2.8" stroke-linecap="round"/>
+  <!-- Left enantiomer -->
+  <path d="M16.5 24L9.5 13M16.5 24H19.5" stroke="#202020" stroke-width="3.3" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="16.5" cy="24" r="2.4" fill="#202020"/>
+  <path d="M16.50 24.00L11.14 38.58L4.46 33.82Z" fill="#202020"/>
+  <!-- Right mirror enantiomer -->
+  <path d="M31.5 24L38.5 13M31.5 24H28.5" stroke="#202020" stroke-width="3.3" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="31.5" cy="24" r="2.4" fill="#202020"/>
+  <path d="M36.10 27.35L33.17 29.44M39.60 30.19L34.71 33.67M43.10 33.03L36.26 37.91" stroke="#202020" stroke-width="2.8" stroke-linecap="round"/>
 </svg>

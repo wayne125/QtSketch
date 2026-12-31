@@ -125,7 +125,9 @@ int main(int argc, char *argv[])
     appIcon.addFile(":/qt/qml/Sketch/App/icons/app_icon_16.png", QSize(16, 16));
     appIcon.addFile(":/qt/qml/Sketch/App/icons/app_icon_32.png", QSize(32, 32));
     appIcon.addFile(":/qt/qml/Sketch/App/icons/app_icon_48.png", QSize(48, 48));
-    appIcon.addFile(":/qt/qml/Sketch/App/icons/app_icon.png", QSize(256, 256));
+    appIcon.addFile(":/qt/qml/Sketch/App/icons/app_icon_64.png", QSize(64, 64));
+    appIcon.addFile(":/qt/qml/Sketch/App/icons/app_icon_256.png", QSize(256, 256));
+    appIcon.addFile(":/qt/qml/Sketch/App/icons/app_icon.png", QSize(1024, 1024));
     app.setWindowIcon(appIcon);
 
     // AppDataLocation depends on organizationName/applicationName above, so this

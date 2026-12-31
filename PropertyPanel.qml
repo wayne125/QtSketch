@@ -288,15 +288,13 @@ Rectangle {
             // Re-expand happens via the slim tab MainWindow shows in its place
             // (Step 3) or the bottom bar's issue badge (Task 2).
             ToolButton {
-                // Theme.fontIcons (Segoe Fluent Icons) private-use-area glyphs
-                // do not reliably survive every editing path -- confirmed by
-                // screenshot that this exact pattern renders empty elsewhere
-                // in this codebase (MainWindow.qml's density toggle, same
-                // issue, pre-existing). Plain font + a standard BMP arrow
-                // avoids the whole class of bug; matches the re-expand tab's
-                // "◀" below, which is already proven to render correctly.
-                text: "▶"
-                font { family: Theme.fontFamily; pixelSize: Theme.iconSize }
+                // FluentWinUI3 ToolButton sets explicit 11px/8px side paddings,
+                // which override padding: 0 and shrink a 28-32px square button's
+                // IconLabel below the glyph advance width so Text.ElideRight blanks it.
+                // Zeroing all four side paddings restores crisp Theme.fontIcons glyphs.
+                leftPadding: 0; rightPadding: 0; topPadding: 0; bottomPadding: 0
+                text: Theme.icon(0xE76C, 0xF0142)
+                font { family: Theme.fontIcons; pixelSize: 12 }
                 implicitWidth: Theme.controlHeight
                 implicitHeight: Theme.controlHeight
                 Accessible.name: "Collapse properties panel"
@@ -313,10 +311,9 @@ Rectangle {
             // (set by MainWindow when instantiating the floating instance)
             // tells each instance which state to toggle TO on click.
             ToolButton {
-                // Same private-use-glyph issue as the collapse button above --
-                // plain font + standard arrows instead.
-                text: root.isFloating ? "↙" : "↗"
-                font { family: Theme.fontFamily; pixelSize: Theme.iconSize }
+                leftPadding: 0; rightPadding: 0; topPadding: 0; bottomPadding: 0
+                text: root.isFloating ? Theme.icon(0xE744, 0xF006D) : Theme.icon(0xE8A7, 0xF03CC)
+                font { family: Theme.fontIcons; pixelSize: 13 }
                 implicitWidth: Theme.controlHeight
                 implicitHeight: Theme.controlHeight
                 Accessible.name: root.isFloating ? "Dock properties panel" : "Float properties panel"

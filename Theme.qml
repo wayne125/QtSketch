@@ -89,14 +89,22 @@ QtObject {
         if (!isMac || !seq) return seq
         return seq.replace(/Ctrl\+Shift\+/g, "\u21E7\u2318").replace(/Ctrl\+/g, "\u2318")
     }
-    // Segoe Fluent Icons is the Windows 11 system icon font. All codepoints
-    // used here are shared with Segoe MDL2 Assets (Windows 10), so the glyphs
-    // survive on older Windows even though the family name differs.
-    readonly property string fontIcons: isWindows ? "Segoe Fluent Icons" : "Material Design Icons"
+    // Prefer Windows 11 Segoe Fluent Icons, fall back to Windows 10 Segoe MDL2
+    // Assets (which shares every Segoe codepoint used below), and finally to
+    // the bundled Material Design Icons font on Linux/macOS or stripped Windows.
     readonly property FontLoader _mdiFont: FontLoader { source: "fonts/materialdesignicons-webfont.ttf" }
-    // Icon glyph for Theme.fontIcons: the Segoe codepoint on Windows, the MDI one elsewhere.
+    readonly property string _winSegoeIconFont: {
+        if (!isWindows) return ""
+        const fams = Qt.fontFamilies()
+        if (fams.indexOf("Segoe Fluent Icons") >= 0) return "Segoe Fluent Icons"
+        if (fams.indexOf("Segoe MDL2 Assets") >= 0) return "Segoe MDL2 Assets"
+        return ""
+    }
+    readonly property bool _useSegoeIcons: _winSegoeIconFont !== ""
+    readonly property string fontIcons: _useSegoeIcons ? _winSegoeIconFont : (_mdiFont.name || "Material Design Icons")
+    // Icon glyph for Theme.fontIcons: the Segoe codepoint when a Segoe icon font is installed, MDI otherwise.
     function icon(segoeCode, mdiCode) {
-        return String.fromCodePoint(isWindows ? segoeCode : mdiCode)
+        return String.fromCodePoint(_useSegoeIcons ? segoeCode : mdiCode)
     }
 
     // Canvas2D's ctx.font takes a CSS font shorthand string, which requires quoting

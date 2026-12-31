@@ -1,6 +1,10 @@
 <svg width="48" height="48" viewBox="0 0 48 48" fill="none" xmlns="http://www.w3.org/2000/svg">
-<path d="M5 31L9.5 17L14 31M6.6 26.5H12.4" stroke="#1B1B1B" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/>
-<path d="M17.5 24H25.5M22 20.5L25.5 24L22 27.5" stroke="#1B1B1B" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/>
-<path d="M36 14L44 18.6V29.4L36 34L28 29.4V18.6L36 14Z" stroke="#1B1B1B" stroke-width="2.8" stroke-linejoin="round"/>
-<path d="M36 19.2L40 21.5M40 26.5L36 28.8M32 26.5V21.5" stroke="#1B1B1B" stroke-width="2" stroke-linecap="round"/>
+<!-- Source name text (upper-left) -->
+  <path d="M7 20L12 8L17 20M8.8 16.4H15.2" stroke="#202020" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M7.5 26H18.5" stroke="#202020" stroke-width="3.2" stroke-linecap="round"/>
+  <!-- Conversion arrow -->
+  <path d="M22 13H29C31.2 13 33 14.8 33 17V18.5M29.4 15.6L33 19.2L36.6 15.6" stroke="#202020" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/>
+  <!-- Generated chemical ring (lower-right) -->
+  <path d="M33.00 22.00L41.66 27.00L41.66 37.00L33.00 42.00L24.34 37.00L24.34 27.00Z" stroke="#202020" stroke-width="3.4" stroke-linejoin="round"/>
+  <circle cx="33.0" cy="32.0" r="4.0" stroke="#202020" stroke-width="2.3"/>
 </svg>

@@ -101,7 +101,9 @@ Rectangle {
                 }
 
                 ToolButton {
-                    text: "◀"
+                    leftPadding: 0; rightPadding: 0; topPadding: 0; bottomPadding: 0
+                    text: Theme.icon(0xE76B, 0xF0141)
+                    font { family: Theme.fontIcons; pixelSize: 11 }
                     implicitWidth: 26
                     implicitHeight: 26
                     enabled: !!(root.ms && root.ms.hasExperiment && root.ms.activeScanIndex > 0)
@@ -128,7 +130,9 @@ Rectangle {
                 }
 
                 ToolButton {
-                    text: "▶"
+                    leftPadding: 0; rightPadding: 0; topPadding: 0; bottomPadding: 0
+                    text: Theme.icon(0xE76C, 0xF0142)
+                    font { family: Theme.fontIcons; pixelSize: 11 }
                     implicitWidth: 26
                     implicitHeight: 26
                     enabled: !!(root.ms && root.ms.hasExperiment && root.ms.activeScanIndex + 1 < root.ms.scanList.length)
@@ -177,7 +181,9 @@ Rectangle {
                 }
 
                 ToolButton {
-                    text: "✕"
+                    leftPadding: 0; rightPadding: 0; topPadding: 0; bottomPadding: 0
+                    text: Theme.icon(0xE8BB, 0xF0156)
+                    font { family: Theme.fontIcons; pixelSize: 10 }
                     implicitWidth: 26
                     implicitHeight: 26
                     Accessible.name: "Close Mass Spectrometry panel"

@@ -1,5 +1,8 @@
 <svg width="48" height="48" viewBox="0 0 48 48" fill="none" xmlns="http://www.w3.org/2000/svg">
-<rect x="7" y="9" width="34" height="30" rx="3" stroke="#1B1B1B" stroke-width="3"/>
-<path d="M7 18H41M7 28H41M19 18V39M30 18V39" stroke="#1B1B1B" stroke-width="2.6" stroke-linecap="round"/>
-<rect x="9" y="11" width="30" height="6" fill="#1B1B1B"/>
+<!-- Outer rounded table frame -->
+  <rect x="7" y="8" width="34" height="32" rx="4" stroke="#202020" stroke-width="3.4"/>
+  <!-- Cleanly integrated solid top header band -->
+  <path d="M7 12C7 9.8 8.8 8 11 8H37C39.2 8 41 9.8 41 12V18H7V12Z" fill="#202020"/>
+  <!-- Balanced 2x3 interior data grid -->
+  <path d="M7 29H41M18.5 18V40M29.5 18V40" stroke="#202020" stroke-width="2.8" stroke-linecap="round"/>
 </svg>
