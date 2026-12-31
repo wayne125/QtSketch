@@ -590,8 +590,7 @@ Item {
             }
             if (resolved.kind === "atom_charge") {
                 const targetId = resolveHitAtom(sketch.overlayState.hoverAtomId)
-                const atomObj = sketch.primitives.atomsById ? sketch.primitives.atomsById[String(targetId)] : null
-                const curCharge = atomObj ? (atomObj.charge || 0) : 0
+                const curCharge = sketch.atomCharge(targetId)
                 const delta = parseInt(resolved.payload, 10) || 0
                 applyPropertyChange("atomCharge", targetId, String(curCharge + delta))
                 refresh()
@@ -599,8 +598,11 @@ Item {
                 return
             }
             if (resolved.kind === "atom_fg") {
-                const targetId = resolveHitAtom(sketch.overlayState.hoverAtomId)
-                const atomObj = sketch.primitives.atomsById ? sketch.primitives.atomsById[String(targetId)] : null
+                const rawHoverId = sketch.overlayState.hoverAtomId
+                const targetId = resolveHitAtom(rawHoverId)
+                const atomObj = sketch.primitives.atomsById
+                    ? (sketch.primitives.atomsById[String(targetId)] || sketch.primitives.atomsById[String(rawHoverId)])
+                    : null
                 const ax = atomObj ? atomObj.x : 0
                 const ay = atomObj ? atomObj.y : 0
                 sketch.insertFunctionalGroup("FG_" + resolved.payload, ax, ay, targetId, AppController.fgFullStructure)

@@ -44,6 +44,7 @@ struct StereoCompareOpts {
     const std::map<std::pair<int, int>, QChar> *bondCip = nullptr;
 };
 
+bool exceedsSafeSssrRank(int mol, int maxBlockRank = 8);
 bool extractCipMolGraph(int mol, CipMolGraph &out);
 int compareLigandsCIP(
     const CipMolGraph &cg,

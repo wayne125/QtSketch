@@ -407,6 +407,7 @@ public:
         QList<AtomId> atoms;
         QList<BondId> bonds;
     };
+    bool hasHighCyclomaticCage(int maxBlockRank = 8) const;
     QList<RingMembership> ringMembership() const;
 
     // Live fragment (connected-component) index for an atom -- wraps indigoComponentIndex.

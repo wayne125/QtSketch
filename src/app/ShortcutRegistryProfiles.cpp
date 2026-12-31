@@ -2,7 +2,9 @@
 #include "ShortcutRegistry.h"
 #include <QJsonObject>
 #include <QJsonValue>
+#include <QKeyCombination>
 #include <QKeySequence>
+#include <QSet>
 
 const QList<ShortcutActionDef>& ShortcutRegistry::actionCatalog() {
     static const QList<ShortcutActionDef> kCatalog = {
@@ -161,18 +163,55 @@ bool ShortcutRegistry::scopesOverlap(const ShortcutActionDef& a, const ShortcutA
     return (isWindowLevelAction(a) && isHoverB) || (isHoverA && isWindowLevelAction(b));
 }
 
+QString ShortcutRegistry::stripKeypadModifiers(const QString& normSeq) {
+    if (normSeq.isEmpty()) return QString();
+    const QStringList rawStrokes = normSeq.split(QLatin1String(", "), Qt::SkipEmptyParts);
+    QStringList outStrokes;
+    outStrokes.reserve(rawStrokes.size());
+    for (const QString& rawStroke : rawStrokes) {
+        QString s = rawStroke.trimmed();
+        if (s.isEmpty()) continue;
+        // Strip literal "Num+" prefix or "+Num+" infix while preserving trailing '+'/'-' keys
+        // (e.g. "Num++" -> "+", "Num+-" -> "-", "Ctrl+Num+2" -> "Ctrl+2").
+        while (s.startsWith(QLatin1String("Num+"), Qt::CaseInsensitive)) {
+            s = s.mid(4);
+        }
+        for (;;) {
+            const qsizetype idx = s.indexOf(QLatin1String("+Num+"), 0, Qt::CaseInsensitive);
+            if (idx < 0) break;
+            s.replace(idx, 5, QLatin1String("+"));
+        }
+        if (s == QLatin1String("+") || s == QLatin1String("-")) {
+            outStrokes.append(s);
+            continue;
+        }
+        const QKeySequence ks = QKeySequence::fromString(s, QKeySequence::PortableText);
+        if (ks.count() == 1) {
+            const QKeyCombination combo(ks[0].keyboardModifiers() & ~Qt::KeypadModifier, ks[0].key());
+            const QString cleaned = QKeySequence(combo).toString(QKeySequence::PortableText);
+            outStrokes.append(cleaned.isEmpty() ? s : cleaned);
+        } else {
+            outStrokes.append(s);
+        }
+    }
+    return outStrokes.join(QLatin1String(", "));
+}
+
 bool ShortcutRegistry::sequencesConflict(const QString& seqA, const QString& seqB) {
     if (seqA.isEmpty() || seqB.isEmpty()) return false;
-    if (seqA.compare(seqB, Qt::CaseInsensitive) == 0) return true;
-    const QKeySequence ksA = QKeySequence::fromString(seqA, QKeySequence::PortableText);
-    const QKeySequence ksB = QKeySequence::fromString(seqB, QKeySequence::PortableText);
+    const QString effA = stripKeypadModifiers(seqA);
+    const QString effB = stripKeypadModifiers(seqB);
+    if (effA.isEmpty() || effB.isEmpty()) return false;
+    if (effA.compare(effB, Qt::CaseInsensitive) == 0) return true;
+    const QKeySequence ksA = QKeySequence::fromString(effA, QKeySequence::PortableText);
+    const QKeySequence ksB = QKeySequence::fromString(effB, QKeySequence::PortableText);
     if (!ksA.isEmpty() && !ksB.isEmpty()) {
         if (ksA.matches(ksB) != QKeySequence::NoMatch || ksB.matches(ksA) != QKeySequence::NoMatch) {
             return true;
         }
     }
-    const QString loA = seqA.toLower();
-    const QString loB = seqB.toLower();
+    const QString loA = effA.toLower();
+    const QString loB = effB.toLower();
     return loB.startsWith(loA + QLatin1String(", ")) || loA.startsWith(loB + QLatin1String(", "));
 }
 
@@ -258,12 +297,18 @@ bool ShortcutRegistry::validateProfileConflicts(const QString& pName,
 bool ShortcutRegistry::validateKeymapJson(const QJsonObject& obj, QString* outError) {
     if (!validateKeymapHeader(obj, outError)) return false;
     const QJsonObject profilesObj = obj.value(QStringLiteral("profiles")).toObject();
+    QSet<QString> seenProfiles;
     for (auto pit = profilesObj.constBegin(); pit != profilesObj.constEnd(); ++pit) {
         const QString pName = pit.key().trimmed().toLower();
         if (pName != QLatin1String("default") && pName != QLatin1String("chemdraw") && pName != QLatin1String("marvin")) {
             if (outError) *outError = QStringLiteral("Unknown profile '%1' in keymap JSON.").arg(pit.key());
             return false;
         }
+        if (seenProfiles.contains(pName)) {
+            if (outError) *outError = QStringLiteral("Duplicate profile '%1' in keymap JSON.").arg(pit.key());
+            return false;
+        }
+        seenProfiles.insert(pName);
         if (!pit.value().isObject()) {
             if (outError) *outError = QStringLiteral("Profile '%1' entries must be a JSON object.").arg(pit.key());
             return false;

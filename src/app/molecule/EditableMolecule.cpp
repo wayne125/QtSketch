@@ -5,7 +5,10 @@
 #include "indigo.h"
 #include <algorithm>
 #include <limits>
+#include <queue>
+#include <set>
 #include <utility>
+#include <vector>
 #include <cmath>
 #include <QColor>
 #include <QJsonArray>
@@ -32,10 +35,322 @@ EditableMolecule::EditableMolecule(const QString& initialStructure) {
     captureEzIntent({});
 }
 
+namespace {
+
+struct RingBlockEdge {
+    int u = -1;
+    int v = -1;
+    BondId bondId = -1;
+};
+
+struct RingBlockInfo {
+    std::vector<int> verts;
+    std::vector<int> edges; // indices into RingBlockGraph::edges
+    int rank = 0;           // |E| - |V| + 1
+};
+
+struct RingBlockGraph {
+    std::vector<AtomId> denseToAtomId;
+    std::vector<int> denseToIndigoIdx;
+    std::vector<RingBlockEdge> edges;
+    std::vector<std::vector<std::pair<int, int>>> adj; // vertex -> (neighbor, edgeIdx)
+    std::vector<char> isBridge;
+    std::vector<RingBlockInfo> blocks;
+};
+
+// Decomposes `rawMol` into 2-edge-connected ring blocks in O(V + E) using iterative Tarjan
+// bridge finding. Acyclic bridges and pendant chains (including explicit hydrogens) are excluded,
+// so a multi-ring polymer has small per-block ranks while a polycyclic cage (C20H20 rank=11,
+// C60 rank=31) produces a single high-rank block.
+RingBlockGraph decomposeRingBlocks(int rawMol,
+                                   const QHash<int, AtomId>& idxToAtom,
+                                   const QHash<int, BondId>& idxToBond) {
+    RingBlockGraph g;
+    if (rawMol < 0) return g;
+
+    QHash<int, int> indigoToDense;
+    int aIter = indigoIterateAtoms(rawMol);
+    if (aIter >= 0) {
+        int a;
+        while ((a = indigoNext(aIter)) > 0) {
+            const int idx = indigoIndex(a);
+            const AtomId aid = idxToAtom.value(idx, -1);
+            if (aid != -1) {
+                const int d = static_cast<int>(g.denseToAtomId.size());
+                indigoToDense.insert(idx, d);
+                g.denseToAtomId.push_back(aid);
+                g.denseToIndigoIdx.push_back(idx);
+            }
+            indigoFree(a);
+        }
+        indigoFree(aIter);
+    }
+
+    const int n = static_cast<int>(g.denseToAtomId.size());
+    if (n < 3) return g;
+    g.adj.resize(n);
+
+    int bIter = indigoIterateBonds(rawMol);
+    if (bIter >= 0) {
+        int b;
+        while ((b = indigoNext(bIter)) > 0) {
+            const int bIdx = indigoIndex(b);
+            const BondId bid = idxToBond.value(bIdx, -1);
+            const int src = indigoSource(b);
+            const int dst = indigoDestination(b);
+            const int u = (src >= 0) ? indigoToDense.value(indigoIndex(src), -1) : -1;
+            const int v = (dst >= 0) ? indigoToDense.value(indigoIndex(dst), -1) : -1;
+            if (src >= 0) indigoFree(src);
+            if (dst >= 0) indigoFree(dst);
+            indigoFree(b);
+            if (bid != -1 && u >= 0 && v >= 0 && u != v) {
+                const int eIdx = static_cast<int>(g.edges.size());
+                g.edges.push_back({u, v, bid});
+                g.adj[u].push_back({v, eIdx});
+                g.adj[v].push_back({u, eIdx});
+            }
+        }
+        indigoFree(bIter);
+    }
+
+    const int m = static_cast<int>(g.edges.size());
+    if (m < 3) return g;
+
+    // Iterative Tarjan bridge finding.
+    std::vector<int> disc(n, -1);
+    std::vector<int> low(n, 0);
+    g.isBridge.assign(m, 0);
+    int timer = 0;
+
+    struct Frame {
+        int v;
+        int parentEdge;
+        size_t nextAdj;
+    };
+    std::vector<Frame> stack;
+    stack.reserve(n);
+
+    for (int start = 0; start < n; ++start) {
+        if (disc[start] != -1) continue;
+        disc[start] = low[start] = timer++;
+        stack.push_back({start, -1, 0});
+        while (!stack.empty()) {
+            Frame& top = stack.back();
+            if (top.nextAdj < g.adj[top.v].size()) {
+                const auto [to, eIdx] = g.adj[top.v][top.nextAdj++];
+                if (eIdx == top.parentEdge) continue;
+                if (disc[to] == -1) {
+                    disc[to] = low[to] = timer++;
+                    stack.push_back({to, eIdx, 0});
+                } else {
+                    low[top.v] = std::min(low[top.v], disc[to]);
+                }
+            } else {
+                const int v = top.v;
+                const int pe = top.parentEdge;
+                stack.pop_back();
+                if (!stack.empty()) {
+                    const int p = stack.back().v;
+                    low[p] = std::min(low[p], low[v]);
+                    if (low[v] > disc[p] && pe >= 0) {
+                        g.isBridge[pe] = 1;
+                    }
+                }
+            }
+        }
+    }
+
+    // Collect 2-edge-connected components formed by non-bridge edges.
+    std::vector<char> vertVisited(n, 0);
+    std::vector<char> edgeVisited(m, 0);
+    std::vector<int> q;
+    for (int s = 0; s < n; ++s) {
+        if (vertVisited[s]) continue;
+        bool hasNonBridge = false;
+        for (const auto& [to, eIdx] : g.adj[s]) {
+            if (!g.isBridge[eIdx]) { hasNonBridge = true; break; }
+        }
+        if (!hasNonBridge) continue;
+
+        RingBlockInfo blk;
+        q.clear();
+        q.push_back(s);
+        vertVisited[s] = 1;
+        for (size_t qi = 0; qi < q.size(); ++qi) {
+            const int u = q[qi];
+            blk.verts.push_back(u);
+            for (const auto& [to, eIdx] : g.adj[u]) {
+                if (g.isBridge[eIdx]) continue;
+                if (!edgeVisited[eIdx]) {
+                    edgeVisited[eIdx] = 1;
+                    blk.edges.push_back(eIdx);
+                }
+                if (!vertVisited[to]) {
+                    vertVisited[to] = 1;
+                    q.push_back(to);
+                }
+            }
+        }
+        if (!blk.edges.empty()) {
+            blk.rank = static_cast<int>(blk.edges.size()) - static_cast<int>(blk.verts.size()) + 1;
+            if (blk.rank > 0) g.blocks.push_back(std::move(blk));
+        }
+    }
+    return g;
+}
+
+// Bounded pure-C++ 2D layout for coordinate-free high-cyclomatic polycyclic cages so we never
+// invoke Indigo's unbounded SSSR inside indigoLayout().
+void layoutHighCyclomaticCage2d(int rawMol, const RingBlockGraph& g) {
+    const int n = static_cast<int>(g.denseToIndigoIdx.size());
+    if (n <= 0) return;
+
+    // BFS ordering places adjacent cage vertices near each other on the initial circle.
+    std::vector<int> order;
+    order.reserve(n);
+    std::vector<char> vis(n, 0);
+    std::queue<int> q;
+    for (int s = 0; s < n; ++s) {
+        if (vis[s]) continue;
+        vis[s] = 1;
+        q.push(s);
+        while (!q.empty()) {
+            const int u = q.front();
+            q.pop();
+            order.push_back(u);
+            for (const auto& [to, eIdx] : g.adj[u]) {
+                Q_UNUSED(eIdx);
+                if (!vis[to]) {
+                    vis[to] = 1;
+                    q.push(to);
+                }
+            }
+        }
+    }
+
+    constexpr double kIdealLen = 1.5;
+    const double radius = std::max(kIdealLen, kIdealLen * std::sqrt(static_cast<double>(n)) * 0.65);
+    const double twoPi = 6.28318530717958647692;
+    std::vector<double> px(n, 0.0), py(n, 0.0);
+    for (int pos = 0; pos < n; ++pos) {
+        const int v = order[pos];
+        const double ang = twoPi * static_cast<double>(pos) / static_cast<double>(n);
+        const double r = radius * (1.0 + 0.12 * static_cast<double>((pos % 3) - 1));
+        px[v] = r * std::cos(ang);
+        py[v] = r * std::sin(ang);
+    }
+
+    // Bounded spring-force relaxation (40 iterations; pairwise repulsion capped for very large N).
+    const int iters = 40;
+    const bool useAllPairs = (n <= 256);
+    std::vector<double> fx(n, 0.0), fy(n, 0.0);
+    for (int it = 0; it < iters; ++it) {
+        std::fill(fx.begin(), fx.end(), 0.0);
+        std::fill(fy.begin(), fy.end(), 0.0);
+        if (useAllPairs) {
+            for (int i = 0; i < n; ++i) {
+                for (int j = i + 1; j < n; ++j) {
+                    const double dx = px[i] - px[j];
+                    const double dy = py[i] - py[j];
+                    const double d2 = dx * dx + dy * dy + 0.04;
+                    const double d = std::sqrt(d2);
+                    const double rep = (kIdealLen * kIdealLen) / d2;
+                    const double rx = (dx / d) * rep;
+                    const double ry = (dy / d) * rep;
+                    fx[i] += rx; fy[i] += ry;
+                    fx[j] -= rx; fy[j] -= ry;
+                }
+            }
+        }
+        for (const RingBlockEdge& e : g.edges) {
+            const double dx = px[e.v] - px[e.u];
+            const double dy = py[e.v] - py[e.u];
+            const double d = std::sqrt(dx * dx + dy * dy + 1e-6);
+            const double att = (d * d) / kIdealLen;
+            const double ax = (dx / d) * att;
+            const double ay = (dy / d) * att;
+            fx[e.u] += ax; fy[e.u] += ay;
+            fx[e.v] -= ax; fy[e.v] -= ay;
+        }
+        const double maxStep = 0.45 * (1.0 - static_cast<double>(it) / static_cast<double>(iters + 1));
+        for (int i = 0; i < n; ++i) {
+            const double mag = std::hypot(fx[i], fy[i]);
+            if (mag > 1e-9) {
+                const double step = std::min(mag, maxStep);
+                px[i] += (fx[i] / mag) * step;
+                py[i] += (fy[i] / mag) * step;
+            }
+        }
+    }
+
+    // Rescale median bond length to 1.5 model units.
+    std::vector<double> lens;
+    lens.reserve(g.edges.size());
+    for (const RingBlockEdge& e : g.edges) {
+        const double d = std::hypot(px[e.v] - px[e.u], py[e.v] - py[e.u]);
+        if (std::isfinite(d) && d > 1e-5) lens.push_back(d);
+    }
+    double scale = 1.0;
+    if (!lens.empty()) {
+        std::sort(lens.begin(), lens.end());
+        const double med = lens[lens.size() / 2];
+        if (med > 1e-5) scale = kIdealLen / med;
+    }
+
+    for (int i = 0; i < n; ++i) {
+        const int a = indigoGetAtom(rawMol, g.denseToIndigoIdx[i]);
+        if (a >= 0) {
+            indigoSetXYZ(a, static_cast<float>(px[i] * scale), static_cast<float>(py[i] * scale), 0.0f);
+            indigoFree(a);
+        }
+    }
+}
+
+} // namespace
+
 bool EditableMolecule::ensure2dCoordinates() {
     activateSession();
     if (m_mol < 0) return false;
     if (!needs2dLayout(m_mol)) return true;
+
+    if (hasHighCyclomaticCage(8)) {
+        // Check whether existing 2D (x, y) coordinates already span a real 2D projection
+        // (e.g. curated 3D perspective templates like C20H20 in library.sdf): flatten Z
+        // without calling indigoLayout(), which invokes Indigo's unbounded SSSR on cages.
+        double minX = 0.0, maxX = 0.0, minY = 0.0, maxY = 0.0;
+        bool haveCoords = false;
+        const QList<AtomId> ids = atomIds();
+        for (AtomId aid : ids) {
+            double x = 0.0, y = 0.0;
+            if (!atomPos(aid, x, y) || !std::isfinite(x) || !std::isfinite(y)) continue;
+            if (!haveCoords) {
+                minX = maxX = x;
+                minY = maxY = y;
+                haveCoords = true;
+            } else {
+                minX = std::min(minX, x);
+                maxX = std::max(maxX, x);
+                minY = std::min(minY, y);
+                maxY = std::max(maxY, y);
+            }
+        }
+        if (haveCoords && ((maxX - minX) > 1e-3 || (maxY - minY) > 1e-3)) {
+            for (AtomId aid : ids) {
+                double x = 0.0, y = 0.0;
+                if (!atomPos(aid, x, y)) continue;
+                const int a = indigoGetAtom(m_mol, m_atomIdx.value(aid));
+                if (a >= 0) {
+                    indigoSetXYZ(a, static_cast<float>(x), static_cast<float>(y), 0.0f);
+                    indigoFree(a);
+                }
+            }
+            return true;
+        }
+        const RingBlockGraph g = decomposeRingBlocks(m_mol, m_idxToAtom, m_idxToBond);
+        layoutHighCyclomaticCage2d(m_mol, g);
+        return true;
+    }
+
     return indigoLayout(m_mol) >= 0;
 }
 
@@ -2560,39 +2875,197 @@ QList<AtomId> EditableMolecule::neighborAtomIds(AtomId id) const {
     return result;
 }
 
+bool EditableMolecule::hasHighCyclomaticCage(int maxBlockRank) const {
+    if (m_mol < 0) return false;
+    activateSession();
+    const RingBlockGraph g = decomposeRingBlocks(m_mol, m_idxToAtom, m_idxToBond);
+    for (const RingBlockInfo& blk : g.blocks) {
+        if (blk.rank > maxBlockRank) return true;
+    }
+    return false;
+}
+
 QList<EditableMolecule::RingMembership> EditableMolecule::ringMembership() const {
     QList<RingMembership> result;
     if (m_mol < 0) return result;
     activateSession();
-    int sssr = indigoIterateSSSR(m_mol);
-    if (sssr < 0) return result;
-    int ring;
-    while ((ring = indigoNext(sssr)) > 0) {
-        RingMembership rm;
-        int aIter = indigoIterateAtoms(ring);
-        if (aIter >= 0) {
-            int a;
-            while ((a = indigoNext(aIter)) > 0) {
-                int idx = indigoIndex(a);
-                AtomId aid = m_idxToAtom.value(idx, -1); if (aid != -1) rm.atoms.append(aid);
-                indigoFree(a);
-            }
-            indigoFree(aIter);
+
+    constexpr int kMaxSafeSssrBlockRank = 8;
+    const RingBlockGraph g = decomposeRingBlocks(m_mol, m_idxToAtom, m_idxToBond);
+    if (g.blocks.empty()) return result;
+
+    bool anyHighRank = false;
+    for (const RingBlockInfo& blk : g.blocks) {
+        if (blk.rank > kMaxSafeSssrBlockRank) {
+            anyHighRank = true;
+            break;
         }
-        int bIter = indigoIterateBonds(ring);
-        if (bIter >= 0) {
-            int b;
-            while ((b = indigoNext(bIter)) > 0) {
-                int idx = indigoIndex(b);
-                BondId bid = m_idxToBond.value(idx, -1); if (bid != -1) rm.bonds.append(bid);
-                indigoFree(b);
-            }
-            indigoFree(bIter);
-        }
-        indigoFree(ring);
-        result.append(rm);
     }
-    indigoFree(sssr);
+
+    if (!anyHighRank) {
+        int sssr = indigoIterateSSSR(m_mol);
+        if (sssr < 0) return result;
+        int ring;
+        while ((ring = indigoNext(sssr)) > 0) {
+            RingMembership rm;
+            int aIter = indigoIterateAtoms(ring);
+            if (aIter >= 0) {
+                int a;
+                while ((a = indigoNext(aIter)) > 0) {
+                    int idx = indigoIndex(a);
+                    AtomId aid = m_idxToAtom.value(idx, -1); if (aid != -1) rm.atoms.append(aid);
+                    indigoFree(a);
+                }
+                indigoFree(aIter);
+            }
+            int bIter = indigoIterateBonds(ring);
+            if (bIter >= 0) {
+                int b;
+                while ((b = indigoNext(bIter)) > 0) {
+                    int idx = indigoIndex(b);
+                    BondId bid = m_idxToBond.value(idx, -1); if (bid != -1) rm.bonds.append(bid);
+                    indigoFree(b);
+                }
+                indigoFree(bIter);
+            }
+            indigoFree(ring);
+            result.append(rm);
+        }
+        indigoFree(sssr);
+        return result;
+    }
+
+    // Mixed or high-cyclomatic polycyclic cage: run Indigo SSSR only on safe blocks (rank <= 8)
+    // and bounded per-edge shortest-cycle BFS (length <= 12) on cage blocks so symmetric cages
+    // such as C20H20 / C60 / C80 never hang in Indigo's SimpleCycleBasis.
+    std::set<std::vector<BondId>> seenCageCycles;
+    const int n = static_cast<int>(g.denseToAtomId.size());
+    std::vector<int> dist(n, -1);
+    std::vector<int> parentV(n, -1);
+    std::vector<int> parentE(n, -1);
+    std::vector<int> touched;
+    std::queue<int> bfsQ;
+
+    for (const RingBlockInfo& blk : g.blocks) {
+        if (blk.rank <= kMaxSafeSssrBlockRank) {
+            std::vector<int> subAtomIndices;
+            subAtomIndices.reserve(blk.verts.size());
+            for (int v : blk.verts) subAtomIndices.push_back(g.denseToIndigoIdx[v]);
+            std::sort(subAtomIndices.begin(), subAtomIndices.end());
+            const int sub = indigoCreateSubmolecule(
+                m_mol, static_cast<int>(subAtomIndices.size()), subAtomIndices.data());
+            if (sub < 0) continue;
+            const int sssr = indigoIterateSSSR(sub);
+            if (sssr >= 0) {
+                int ring;
+                while ((ring = indigoNext(sssr)) > 0) {
+                    RingMembership rm;
+                    const int aIter = indigoIterateAtoms(ring);
+                    if (aIter >= 0) {
+                        int a;
+                        while ((a = indigoNext(aIter)) > 0) {
+                            const int subIdx = indigoIndex(a);
+                            if (subIdx >= 0 && subIdx < static_cast<int>(subAtomIndices.size())) {
+                                const AtomId aid = m_idxToAtom.value(subAtomIndices[subIdx], -1);
+                                if (aid != -1) rm.atoms.append(aid);
+                            }
+                            indigoFree(a);
+                        }
+                        indigoFree(aIter);
+                    }
+                    const int bIter = indigoIterateBonds(ring);
+                    if (bIter >= 0) {
+                        int b;
+                        while ((b = indigoNext(bIter)) > 0) {
+                            const int sH = indigoSource(b);
+                            const int dH = indigoDestination(b);
+                            const int sSub = (sH >= 0) ? indigoIndex(sH) : -1;
+                            const int dSub = (dH >= 0) ? indigoIndex(dH) : -1;
+                            if (sH >= 0) indigoFree(sH);
+                            if (dH >= 0) indigoFree(dH);
+                            if (sSub >= 0 && sSub < static_cast<int>(subAtomIndices.size()) &&
+                                dSub >= 0 && dSub < static_cast<int>(subAtomIndices.size())) {
+                                const AtomId a1 = m_idxToAtom.value(subAtomIndices[sSub], -1);
+                                const AtomId a2 = m_idxToAtom.value(subAtomIndices[dSub], -1);
+                                const BondId bid = findBond(a1, a2);
+                                if (bid != -1) rm.bonds.append(bid);
+                            }
+                            indigoFree(b);
+                        }
+                        indigoFree(bIter);
+                    }
+                    indigoFree(ring);
+                    if (!rm.atoms.isEmpty() && !rm.bonds.isEmpty()) result.append(rm);
+                }
+                indigoFree(sssr);
+            }
+            indigoFree(sub);
+            continue;
+        }
+
+        constexpr int kMaxCageCycleLen = 12;
+        for (int eIdx : blk.edges) {
+            const int u = g.edges[eIdx].u;
+            const int v = g.edges[eIdx].v;
+            while (!bfsQ.empty()) bfsQ.pop();
+            touched.clear();
+
+            dist[u] = 0;
+            parentV[u] = -1;
+            parentE[u] = -1;
+            touched.push_back(u);
+            bfsQ.push(u);
+
+            bool found = false;
+            while (!bfsQ.empty() && !found) {
+                const int cur = bfsQ.front();
+                bfsQ.pop();
+                if (dist[cur] >= kMaxCageCycleLen - 1) continue;
+                for (const auto& [nxt, ne] : g.adj[cur]) {
+                    if (ne == eIdx || g.isBridge[ne]) continue;
+                    if (dist[nxt] != -1) continue;
+                    dist[nxt] = dist[cur] + 1;
+                    parentV[nxt] = cur;
+                    parentE[nxt] = ne;
+                    touched.push_back(nxt);
+                    if (nxt == v) {
+                        found = true;
+                        break;
+                    }
+                    bfsQ.push(nxt);
+                }
+            }
+
+            if (found) {
+                RingMembership rm;
+                std::vector<BondId> key;
+                key.reserve(static_cast<size_t>(dist[v] + 1));
+                rm.bonds.append(g.edges[eIdx].bondId);
+                key.push_back(g.edges[eIdx].bondId);
+                int cur = v;
+                while (cur != -1) {
+                    rm.atoms.append(g.denseToAtomId[cur]);
+                    const int pe = parentE[cur];
+                    if (pe >= 0) {
+                        rm.bonds.append(g.edges[pe].bondId);
+                        key.push_back(g.edges[pe].bondId);
+                    }
+                    cur = parentV[cur];
+                }
+                std::sort(key.begin(), key.end());
+                if (seenCageCycles.insert(key).second) {
+                    result.append(std::move(rm));
+                }
+            }
+
+            for (int tv : touched) {
+                dist[tv] = -1;
+                parentV[tv] = -1;
+                parentE[tv] = -1;
+            }
+        }
+    }
+
     return result;
 }
 

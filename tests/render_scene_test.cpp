@@ -19,9 +19,13 @@
 #include <QTemporaryDir>
 #include <QFile>
 #include <QFileInfo>
+#include <memory>
 #include <QSvgRenderer>
 #include <QBuffer>
 #include <QRegularExpression>
+#include <QEventLoop>
+#include <QTimer>
+#include <QQuickImageResponse>
 
 static int g_pass = 0, g_fail = 0;
 #define CHECK(cond, name) do { \
@@ -1386,6 +1390,92 @@ int main(int argc, char** argv) {
                 ChemImageProvider::releaseBatchStructures({kBatch1, kBatchShared});
                 CHECK(ChemImageProvider::storedStructureCount() == baseCount + 1,
                       "releaseBatchStructures evicts unpinned batch entry while keeping pinned template");
+            }
+
+            // PR #35 Major: 3 uncached polycyclic cage depictions (C20H20) must not starve an
+            // ethanol depiction queued right behind them in ChemImageProvider.
+            {
+                QString cageLibMol;
+                const QStringList libCandidates = {
+                    QStringLiteral("templates/library.sdf"),
+                    QStringLiteral("../templates/library.sdf")
+                };
+                for (const QString& p : libCandidates) {
+                    QFile lf(p);
+                    if (!lf.open(QIODevice::ReadOnly)) continue;
+                    const QString all = QString::fromUtf8(lf.readAll());
+                    lf.close();
+                    const int pos = all.indexOf(QLatin1String("\nC20H20\n"));
+                    if (pos >= 0) {
+                        const int endPos = all.indexOf(QLatin1String("M  END"), pos);
+                        if (endPos > pos) {
+                            cageLibMol = all.mid(pos + 1, endPos - (pos + 1) + 6) + QLatin1Char('\n');
+                            break;
+                        }
+                    }
+                }
+                const QString cageSmiles = QStringLiteral("C12C3C4C5C1C6C7C2C8C3C9C4C%10C5C6C%11C7C8C9C%10%11");
+                const QString cageSmilesF = QStringLiteral("C12C3C4C5C1C6C7C2C8C3C9C4C%10C5C6C%11C7C8C9[C@]%10%11F");
+                const QString cage1 = cageLibMol.isEmpty() ? cageSmilesF : cageLibMol;
+                QString cage2 = cage1;
+                if (cage2.startsWith(QLatin1String("C20H20\n"))) {
+                    cage2.replace(0, 6, QStringLiteral("C20H20_v2"));
+                } else {
+                    cage2 = QStringLiteral("FC12C3C4C5C1C6C7C2C8C3C9C4C%10C5C6C%11C7C8C9C%10%11");
+                }
+                const QString cage3 = cageSmiles;
+                const QString kCage1 = ChemImageProvider::retainBatchStructure(cage1);
+                const QString kCage2 = ChemImageProvider::retainBatchStructure(cage2);
+                const QString kCage3 = ChemImageProvider::retainBatchStructure(cage3);
+                const QString kEthanol = ChemImageProvider::retainBatchStructure(QStringLiteral("CCO"));
+                CHECK(kCage1 != kCage2 && kCage1 != kCage3 && kCage2 != kCage3,
+                      "3 cage fixtures have distinct uncached depiction keys");
+
+                ChemImageProvider provider;
+                const QSize testSz(240, 148); // distinct from 288x176 so all 4 miss image cache
+                QEventLoop loop;
+                bool ethDone = false;
+                int cagesDone = 0;
+                bool timedOut = false;
+                auto maybeQuit = [&]() {
+                    if (ethDone && cagesDone == 3) loop.quit();
+                };
+                QQuickImageResponse* rC1 = provider.requestImageResponse(kCage1, testSz);
+                QObject::connect(rC1, &QQuickImageResponse::finished, &loop, [&]() { ++cagesDone; maybeQuit(); });
+                QQuickImageResponse* rC2 = provider.requestImageResponse(kCage2, testSz);
+                QObject::connect(rC2, &QQuickImageResponse::finished, &loop, [&]() { ++cagesDone; maybeQuit(); });
+                QQuickImageResponse* rC3 = provider.requestImageResponse(kCage3, testSz);
+                QObject::connect(rC3, &QQuickImageResponse::finished, &loop, [&]() { ++cagesDone; maybeQuit(); });
+                QQuickImageResponse* rEth = provider.requestImageResponse(kEthanol, testSz);
+                QObject::connect(rEth, &QQuickImageResponse::finished, &loop, [&]() { ethDone = true; maybeQuit(); });
+                QTimer::singleShot(3000, &loop, [&]() {
+                    timedOut = true;
+                    loop.quit();
+                });
+                loop.exec();
+
+                auto hasInk = [](QQuickImageResponse* resp) {
+                    std::unique_ptr<QQuickTextureFactory> tf(resp->textureFactory());
+                    if (!tf) return false;
+                    const QImage im = tf->image();
+                    if (im.isNull()) return false;
+                    for (int y = 0; y < im.height(); ++y) {
+                        for (int x = 0; x < im.width(); ++x) {
+                            if (qAlpha(im.pixel(x, y)) > 32) return true;
+                        }
+                    }
+                    return false;
+                };
+                CHECK(!timedOut && ethDone && hasInk(rEth),
+                      "ethanol depiction finishes quickly without starving behind 3 uncached C20H20 cages");
+                CHECK(!timedOut && cagesDone == 3 && hasInk(rC1) && hasInk(rC2) && hasInk(rC3),
+                      "all 3 uncached C20H20 cage depictions finish bounded within timeout with valid ink");
+
+                delete rEth;
+                delete rC1;
+                delete rC2;
+                delete rC3;
+                ChemImageProvider::releaseBatchStructures({kCage1, kCage2, kCage3, kEthanol});
             }
         }
     }

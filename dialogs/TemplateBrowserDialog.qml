@@ -63,7 +63,7 @@ TaskDialog {
         const salts = cat.saltsAndSolvents || []
         const saved = (root.win && root.win._userTemplates) ? root.win._userTemplates : []
 
-        const groupCounts = {}
+        const groupCounts = Object.create(null)
         for (let i = 0; i < libs.length; ++i) {
             const g = libs[i].category || "Other"
             groupCounts[g] = (groupCounts[g] || 0) + 1

@@ -299,6 +299,53 @@ static void testConflictsPersistenceAndIO() {
               "importKeymapJson rejects Num+4 keypad binding for canvas action");
         CHECK(cf.assignBinding(QStringLiteral("app.clean_2d"), QStringLiteral("Ctrl+Num+2"), true),
               "window_app action still accepts Ctrl+Num+2 binding");
+
+        // Keypad alias conflict detection: Num+2 on window_app conflicts with hover_bond "2" (bond.double)
+        const QVariantMap numConflict = cf.checkConflict(QStringLiteral("app.clean_2d"), QStringLiteral("Num+2"));
+        CHECK(numConflict.value(QStringLiteral("hasConflict")).toBool() &&
+                  numConflict.value(QStringLiteral("conflictId")).toString() == QLatin1String("bond.double"),
+              "Num+2 on app.clean_2d detects keypad-alias conflict with bond.double ('2')");
+        CHECK(!cf.assignBinding(QStringLiteral("app.clean_2d"), QStringLiteral("Num+2"), false),
+              "assignBinding rejects Num+2 without reassignOnConflict due to bond.double conflict");
+
+        // Duplicate normalized profile names ("Default" and "default") are rejected on import
+        const QString dupProfPath = cfTmp.filePath(QStringLiteral("dup_profiles.json"));
+        {
+            const QByteArray payload = "{\"schemaVersion\":1,\"activeProfile\":\"default\",\"profiles\":{\"Default\":{\"app.save\":\"F8\"},\"default\":{\"app.open\":\"F9\"}}}";
+            QFile df(dupProfPath);
+            CHECK(df.open(QIODevice::WriteOnly), "open dup_profiles.json fixture");
+            CHECK(df.write(payload) == payload.size(), "write dup_profiles.json fixture");
+            df.close();
+        }
+        CHECK(!cf.importKeymapJson(dupProfPath) &&
+                  cf.lastError().contains(QLatin1String("Duplicate profile")),
+              "importKeymapJson rejects duplicate normalized profile names ('Default' + 'default')");
+
+        // Unbacked-up corrupt shortcuts.json blocks automatic overwrites while preserving export
+        const QString blockedPath = cfTmp.filePath(QStringLiteral("blocked/shortcuts.json"));
+        QDir().mkpath(blockedPath + QStringLiteral(".corrupt")); // directory blocks QFile::copy()
+        const QByteArray rawCorrupt("{bad-shortcuts-json");
+        {
+            QFile bf(blockedPath);
+            CHECK(bf.open(QIODevice::WriteOnly), "open blocked shortcuts.json fixture");
+            CHECK(bf.write(rawCorrupt) == rawCorrupt.size(), "write blocked shortcuts.json fixture");
+            bf.close();
+        }
+        ShortcutRegistry blockedReg(blockedPath);
+        CHECK(!blockedReg.lastError().isEmpty(),
+              "blocked shortcuts load records backup failure error");
+        CHECK(!blockedReg.assignBinding(QStringLiteral("app.clean_2d"), QStringLiteral("Ctrl+Alt+K"), true),
+              "assignBinding refuses to overwrite unbacked-up shortcuts.json");
+        CHECK(!blockedReg.selectProfile(QStringLiteral("chemdraw")),
+              "selectProfile refuses to overwrite unbacked-up shortcuts.json");
+        {
+            QFile check(blockedPath);
+            CHECK(check.open(QIODevice::ReadOnly) && check.readAll() == rawCorrupt,
+                  "original unbacked-up shortcuts.json remains untouched byte-for-byte");
+        }
+        const QString sideExport = cfTmp.filePath(QStringLiteral("blocked_export.json"));
+        CHECK(blockedReg.exportKeymapJson(sideExport),
+              "explicit exportKeymapJson to a separate path still works while persistence is blocked");
     }
 }
 

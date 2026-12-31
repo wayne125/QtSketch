@@ -90,6 +90,7 @@ private:
     static bool isValidSequenceString(const QString& raw);
     static bool isWindowLevelAction(const ShortcutActionDef& def);
     static bool scopesOverlap(const ShortcutActionDef& a, const ShortcutActionDef& b);
+    static QString stripKeypadModifiers(const QString& normSeq);
     static bool sequencesConflict(const QString& seqA, const QString& seqB);
     static bool isReservedCanvasSequence(const QString& normSeq);
     static bool hasKeypadStroke(const QString& normSeq);
@@ -105,6 +106,7 @@ private:
     QHash<QString, QHash<QString, QString>> m_profileOverrides;
     int m_revision = 0;
     QString m_lastError;
+    bool m_persistenceBlocked = false;
 };
 
 #endif // SHORTCUTREGISTRY_H

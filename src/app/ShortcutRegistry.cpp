@@ -304,11 +304,14 @@ bool ShortcutRegistry::resetProfile() {
 bool ShortcutRegistry::resetAllToDefaultProfile() {
     const QString prevProfile = m_activeProfile;
     const auto prevOverrides = m_profileOverrides;
+    const bool prevBlocked = m_persistenceBlocked;
     m_activeProfile = QStringLiteral("default");
     m_profileOverrides.clear();
+    m_persistenceBlocked = false;
     if (!m_filePath.isEmpty() && !saveToDisk(m_filePath, true)) {
         m_activeProfile = prevProfile;
         m_profileOverrides = prevOverrides;
+        m_persistenceBlocked = prevBlocked;
         return false;
     }
     setLastError(QString());
@@ -401,11 +404,13 @@ void ShortcutRegistry::applyJsonObject(const QJsonObject& obj) {
 void ShortcutRegistry::loadFromDisk() {
     m_activeProfile = QStringLiteral("default");
     m_profileOverrides.clear();
+    m_persistenceBlocked = false;
     if (m_filePath.isEmpty() || !QFile::exists(m_filePath)) return;
 
     QFile f(m_filePath);
     if (!f.open(QIODevice::ReadOnly)) {
-        setLastError(QStringLiteral("Could not read shortcuts file: %1").arg(m_filePath));
+        m_persistenceBlocked = true;
+        setLastError(QStringLiteral("Could not read shortcuts file: %1. Changes will not overwrite the existing file.").arg(m_filePath));
         return;
     }
     QJsonParseError pe;
@@ -418,7 +423,8 @@ void ShortcutRegistry::loadFromDisk() {
     const QString corruptPath = m_filePath + QStringLiteral(".corrupt");
     QFile::remove(corruptPath);
     if (!QFile::copy(m_filePath, corruptPath)) {
-        setLastError(QStringLiteral("Corrupt shortcuts file could not be backed up to %1").arg(corruptPath));
+        m_persistenceBlocked = true;
+        setLastError(QStringLiteral("Corrupt shortcuts file could not be backed up to %1; original preserved.").arg(corruptPath));
         return;
     }
     setLastError(QStringLiteral("Corrupt shortcuts file backed up to %1").arg(corruptPath));
@@ -427,6 +433,12 @@ void ShortcutRegistry::loadFromDisk() {
 
 bool ShortcutRegistry::saveToDisk(const QString& path, bool recordError) {
     if (path.isEmpty()) return false;
+    if (m_persistenceBlocked && path == m_filePath) {
+        if (recordError) {
+            setLastError(QStringLiteral("Shortcuts not saved: existing file %1 could not be read or backed up and was left untouched.").arg(path));
+        }
+        return false;
+    }
     QDir().mkpath(QFileInfo(path).absolutePath());
     QSaveFile out(path);
     const QByteArray payload = QJsonDocument(toJsonObject()).toJson(QJsonDocument::Indented);
@@ -477,8 +489,11 @@ bool ShortcutRegistry::importKeymapJson(const QString& filePath) {
         return false;
     }
     const QJsonObject prev = toJsonObject();
+    const bool prevBlocked = m_persistenceBlocked;
+    m_persistenceBlocked = false;
     applyJsonObject(doc.object());
     if (!m_filePath.isEmpty() && !saveToDisk(m_filePath, false)) {
+        m_persistenceBlocked = prevBlocked;
         applyJsonObject(prev);
         setLastError(QStringLiteral("Could not save imported keymap to %1; previous bindings restored.").arg(m_filePath));
         return false;

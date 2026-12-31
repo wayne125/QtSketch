@@ -8136,9 +8136,10 @@ static void test_phase3SnapshotLeakAndCommitMoveBytes() {
         (void)dst.takePendingSnapshotBytes();
         (void)dst.takePendingSnapshotPayloads();
         const bool ok = ProjectFile::fromJson(badJson, dst, style, page);
+        const RetainedPayloads leakedPayloads = dst.takePendingSnapshotPayloads();
+        const size_t leakedBytes = dst.takePendingSnapshotBytes();
         CHECK(!ok && dst.atomCount() == 1 && dst.imageCount() == 1 &&
-                  dst.takePendingSnapshotBytes() == 0 &&
-                  dst.takePendingSnapshotPayloads().isEmpty(),
+                  leakedPayloads.isEmpty() && leakedBytes == 0,
               "snapshotLeak: failed ProjectFile::fromJson rollback leaves zero pending snapshot bytes/payloads");
     }
     // A refused label change must not leave its snapshot bytes pending for the next command.
@@ -8151,8 +8152,9 @@ static void test_phase3SnapshotLeakAndCommitMoveBytes() {
         doc.changeAtomLabel(a, QStringLiteral("Xyz"));
         CHECK(!doc.canUndo() && doc.molecule().atomSymbol(a) == QLatin1String("C"),
               "snapshotLeak: pseudo-atom label is refused without an undo step");
-        CHECK(doc.molecule().takePendingSnapshotBytes() == 0 &&
-                  doc.molecule().takePendingSnapshotPayloads().isEmpty(),
+        const RetainedPayloads refusedPayloads = doc.molecule().takePendingSnapshotPayloads();
+        const size_t refusedBytes = doc.molecule().takePendingSnapshotBytes();
+        CHECK(refusedPayloads.isEmpty() && refusedBytes == 0,
               "snapshotLeak: refused changeAtomLabel leaves no pending snapshot bytes or payloads");
     }
     // A paste during a live drag keeps its own snapshot bytes; the nested move commit does not take them.

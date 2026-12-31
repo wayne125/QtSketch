@@ -140,6 +140,7 @@ public:
     Q_INVOKABLE void changeAtomLabel(int id, const QString& label);
     Q_INVOKABLE void setAtomMapping(int id, int mapping);
     Q_INVOKABLE void changeBondType(int id, int type, int stereo = 0);
+    Q_INVOKABLE int atomCharge(int id) const;
     Q_INVOKABLE void changeAtomCharge(int id, int charge);
     Q_INVOKABLE void setAttachmentPoint(int id, int order);
     Q_INVOKABLE void changeAtomIsotope(int id, int isotope);

@@ -116,7 +116,10 @@ Canvas {
 
         const colorMode = ds && ds.colorMode ? ds.colorMode : (draftMonochrome ? "monochrome" : "cpk")
         const defaultStroke = Theme.canvasStrokeColor.toString()
-        const fgColor = (colorMode === "custom" && ds && ds.customForegroundHex) ? ds.customForegroundHex : defaultStroke
+        const rawCustomFg = (colorMode === "custom" && ds && ds.customForegroundHex) ? String(ds.customForegroundHex) : ""
+        const fgColor = (rawCustomFg && !(Theme.darkCanvasActive && Theme.isDefaultBlackColor(rawCustomFg)))
+            ? rawCustomFg
+            : defaultStroke
         const lineW = Math.max(0.4, (ds && ds.lineWidthPt > 0 ? ds.lineWidthPt : draftLineWidth) * ptPx)
         const boldHalfW = Math.max(1.0, (ds && ds.boldWidthPt > 0 ? ds.boldWidthPt : 2.0) * ptPx)
         const spacingPct = (ds && ds.bondSpacingPct > 0) ? ds.bondSpacingPct : 18.0
@@ -345,7 +348,11 @@ Canvas {
                 const px = Math.max(6, pt * ptPx)
                 const isB = (t.bold !== undefined) ? !!t.bold : capBold
                 ctx.font = (t.italic ? "italic " : "") + (isB ? "bold " : "") + px + "px " + fam
-                const col = (colorMode === "cpk" && t.color) ? t.color : fgColor
+                const rawTextCol = (t.color && String(t.color).length > 0) ? String(t.color) : ""
+                const cpkTextCol = (!rawTextCol || (Theme.darkCanvasActive && Theme.isDefaultBlackColor(rawTextCol)))
+                    ? defaultStroke
+                    : rawTextCol
+                const col = (colorMode === "cpk") ? cpkTextCol : fgColor
                 ctx.fillStyle = col
                 ctx.strokeStyle = col
                 ctx.textAlign = "left"

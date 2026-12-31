@@ -64,6 +64,58 @@ QThreadPool& providerThreadPool() {
     return pool;
 }
 
+// Separate 1-thread lane for high-cyclomatic polycyclic cages or very large payloads so
+// expensive depictions can never occupy all 3 threads of providerThreadPool().
+QThreadPool& heavyDepictionThreadPool() {
+    static QThreadPool pool;
+    static const bool configured = []() {
+        pool.setMaxThreadCount(1);
+        pool.setExpiryTimeout(15000);
+        return true;
+    }();
+    (void)configured;
+    return pool;
+}
+
+bool looksLikeHeavyOrCagePayload(const QString& data) {
+    if (data.size() > 8192) return true;
+    const QString trimmed = data.trimmed();
+    if (trimmed.isEmpty()) return false;
+    if (!trimmed.contains(QLatin1Char('\n'))) {
+        // Single-line SMILES: count ring-closure tokens outside bracket atoms.
+        int ringTokens = 0;
+        bool inBracket = false;
+        for (int i = 0; i < trimmed.size(); ++i) {
+            const QChar ch = trimmed[i];
+            if (ch == QLatin1Char('[')) { inBracket = true; continue; }
+            if (ch == QLatin1Char(']')) { inBracket = false; continue; }
+            if (inBracket) continue;
+            if (ch == QLatin1Char('%') && i + 2 < trimmed.size() &&
+                trimmed[i + 1].isDigit() && trimmed[i + 2].isDigit()) {
+                ++ringTokens;
+                i += 2;
+            } else if (ch.isDigit()) {
+                ++ringTokens;
+            }
+        }
+        return (ringTokens / 2) > 8;
+    }
+    // V2000 MOL/SDF counts line (4th line, 0-based index 3): "aaabbb..."
+    const QStringList lines = data.split(QLatin1Char('\n'));
+    if (lines.size() > 3) {
+        const QString& counts = lines[3];
+        if (counts.size() >= 6) {
+            bool okA = false, okB = false;
+            const int atoms = counts.left(3).trimmed().toInt(&okA);
+            const int bonds = counts.mid(3, 3).trimmed().toInt(&okB);
+            if (okA && okB && atoms > 0 && (bonds - atoms + 1) > 8) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
 struct ScopedIndigoSession {
     unsigned long long id = 0;
     ScopedIndigoSession() : id(indigoAllocSessionId()) {
@@ -443,7 +495,24 @@ ChemImageProvider::ChemImageProvider() = default;
 QQuickImageResponse* ChemImageProvider::requestImageResponse(const QString& id,
                                                              const QSize& requestedSize) {
     auto* response = new ChemAsyncImageResponse(id, requestedSize);
-    providerThreadPool().start(response);
+
+    QString key = id;
+    const int qIdx = key.indexOf(QLatin1Char('?'));
+    if (qIdx >= 0) key = key.left(qIdx);
+
+    bool routeToHeavy = false;
+    {
+        QMutexLocker lock(&g_storeMutex);
+        const auto it = g_structureStore.constFind(key);
+        if (it != g_structureStore.constEnd()) {
+            routeToHeavy = looksLikeHeavyOrCagePayload(it->data);
+        }
+    }
+    if (routeToHeavy) {
+        heavyDepictionThreadPool().start(response);
+    } else {
+        providerThreadPool().start(response);
+    }
     return response;
 }
 

@@ -21,6 +21,7 @@ struct Ring6Graph {
 };
 
 static void collectRings6Graph(int mol, const std::set<int> &absIndices, Ring6Graph &out) {
+    if (exceedsSafeSssrRank(mol)) return;
     int sIter = indigoIterateSSSR(mol);
     if (sIter >= 0) {
         int rSub = 0;

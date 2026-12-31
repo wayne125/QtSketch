@@ -1367,6 +1367,9 @@ void V8Process::setAtomMapping(int id, int mapping) {
 void V8Process::changeBondType(int id, int type, int stereo) {
     m_docState->changeBondTypeAndStereo(id, type, stereo); applyLocalState(); return;
 }
+int V8Process::atomCharge(int id) const {
+    return m_docState ? m_docState->molecule().atomCharge(id) : 0;
+}
 void V8Process::changeAtomCharge(int id, int charge) {
     m_docState->changeAtomCharge(id, charge); applyLocalState(); return;
 }
