@@ -3,6 +3,7 @@
 #include "app/molecule/BiopolymerWorkspace.h"
 #include "app/molecule/ProjectFile.h"
 #include "app/molecule/SettingsService.h"
+#include "app/render/ChemImageProvider.h"
 #include <QCoreApplication>
 #include <QCryptographicHash>
 #include <QDebug>
@@ -288,6 +289,14 @@ QObject* DocumentManager::documentFor(int docId) const {
 
 QString DocumentManager::recoveryIdFor(int docId) const {
     return m_recoveryIds.value(docId, QString::number(docId));
+}
+
+QString DocumentManager::retainTransientDepiction(const QString& data) const {
+    return ChemImageProvider::retainBatchStructure(data);
+}
+
+void DocumentManager::releaseTransientDepictions(const QStringList& keys) const {
+    ChemImageProvider::releaseBatchStructures(keys);
 }
 
 int DocumentManager::activeTabId() const {

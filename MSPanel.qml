@@ -106,6 +106,7 @@ Rectangle {
                     font { family: Theme.fontIcons; pixelSize: 11 }
                     implicitWidth: 26
                     implicitHeight: 26
+                    Accessible.name: "Previous scan"
                     enabled: !!(root.ms && root.ms.hasExperiment && root.ms.activeScanIndex > 0)
                     onClicked: if (root.ms) root.ms.activeScanIndex = root.ms.activeScanIndex - 1
                     ToolTip.visible: hovered
@@ -135,6 +136,7 @@ Rectangle {
                     font { family: Theme.fontIcons; pixelSize: 11 }
                     implicitWidth: 26
                     implicitHeight: 26
+                    Accessible.name: "Next scan"
                     enabled: !!(root.ms && root.ms.hasExperiment && root.ms.activeScanIndex + 1 < root.ms.scanList.length)
                     onClicked: if (root.ms) root.ms.activeScanIndex = root.ms.activeScanIndex + 1
                     ToolTip.visible: hovered

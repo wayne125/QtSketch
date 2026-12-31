@@ -1,5 +1,6 @@
 #include "BondStereoPerception.h"
 #include "BondStereoPerceptionInternal.h"
+#include "CageRingBlocks.h"
 #include "indigo.h"
 #include <algorithm>
 #include <functional>
@@ -21,28 +22,7 @@ struct Ring6Graph {
 };
 
 static void collectRings6Graph(int mol, const std::set<int> &absIndices, Ring6Graph &out) {
-    if (exceedsSafeSssrRank(mol)) return;
-    int sIter = indigoIterateSSSR(mol);
-    if (sIter >= 0) {
-        int rSub = 0;
-        while ((rSub = indigoNext(sIter)) > 0) {
-            if (indigoCountAtoms(rSub) == 6) {
-                std::set<int> rSet;
-                int aIt = indigoIterateAtoms(rSub);
-                if (aIt >= 0) {
-                    int ra = 0;
-                    while ((ra = indigoNext(aIt)) > 0) {
-                        rSet.insert(indigoIndex(ra));
-                        indigoFree(ra);
-                    }
-                    indigoFree(aIt);
-                }
-                if (rSet.size() == 6) out.rings6.push_back(std::move(rSet));
-            }
-            indigoFree(rSub);
-        }
-        indigoFree(sIter);
-    }
+    out.rings6 = cage_ring_blocks::collectRingsPerBlock(mol, 6, 6, 8);
     if (out.rings6.empty()) return;
 
     int maxAtomId = indigoCountAtoms(mol) - 1;

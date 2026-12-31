@@ -1471,11 +1471,38 @@ int main(int argc, char** argv) {
                 CHECK(!timedOut && cagesDone == 3 && hasInk(rC1) && hasInk(rC2) && hasInk(rC3),
                       "all 3 uncached C20H20 cage depictions finish bounded within timeout with valid ink");
 
+                rEth->cancel();
+                rC1->cancel();
+                rC2->cancel();
+                rC3->cancel();
                 delete rEth;
                 delete rC1;
                 delete rC2;
                 delete rC3;
                 ChemImageProvider::releaseBatchStructures({kCage1, kCage2, kCage3, kEthanol});
+            }
+
+            // Scoped saved-template retention: retain-new-then-release-old evicts deleted
+            // user templates while keeping surviving user templates and pinned bundled entries.
+            {
+                const QString kPinned = ChemImageProvider::internStructure(QStringLiteral("c1ccccc1"), false);
+                const int baseline = ChemImageProvider::storedStructureCount();
+                const QString kSaved1 = ChemImageProvider::retainBatchStructure(QStringLiteral("CC(=O)O"));
+                const QString kSaved2 = ChemImageProvider::retainBatchStructure(QStringLiteral("CCN"));
+                CHECK(!kPinned.isEmpty() && !kSaved1.isEmpty() && !kSaved2.isEmpty() &&
+                          ChemImageProvider::storedStructureCount() == baseline + 2,
+                      "saved user templates retained as releasable transient depictions");
+
+                // Retain survivor before releasing previous set (simulates deleting kSaved2)
+                const QString kSaved1Keep = ChemImageProvider::retainBatchStructure(QStringLiteral("CC(=O)O"));
+                ChemImageProvider::releaseBatchStructures({kSaved1, kSaved2});
+                CHECK(kSaved1Keep == kSaved1 && ChemImageProvider::storedStructureCount() == baseline + 1,
+                      "deleting a saved template evicts its payload while keeping survivor and pinned templates");
+
+                // Closing dialog releases remaining saved keys; pinned bundled template remains
+                ChemImageProvider::releaseBatchStructures({kSaved1Keep});
+                CHECK(ChemImageProvider::storedStructureCount() == baseline,
+                      "releasing remaining saved templates restores store count without evicting pinned templates");
             }
         }
     }

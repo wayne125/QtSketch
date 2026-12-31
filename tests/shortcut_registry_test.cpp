@@ -346,6 +346,38 @@ static void testConflictsPersistenceAndIO() {
         const QString sideExport = cfTmp.filePath(QStringLiteral("blocked_export.json"));
         CHECK(blockedReg.exportKeymapJson(sideExport),
               "explicit exportKeymapJson to a separate path still works while persistence is blocked");
+
+        // Layout-consumed Shift on shifted ASCII symbols normalizes consistently across
+        // recording, assignment, conflict checks, and canvas dispatch while preserving Shift+letter.
+        CHECK(cf.formatKeyEvent(Qt::Key_At, Qt::ShiftModifier) == QLatin1String("@"),
+              "formatKeyEvent normalizes Shift+2 (Key_At + ShiftModifier) to '@'");
+        CHECK(cf.formatKeyEvent(Qt::Key_Question, Qt::ShiftModifier) == QLatin1String("?"),
+              "formatKeyEvent normalizes Shift+/ (Key_Question + ShiftModifier) to '?'");
+        CHECK(cf.formatKeyEvent(Qt::Key_Slash, Qt::ShiftModifier) == QLatin1String("/"),
+              "formatKeyEvent normalizes non-US shifted Key_Slash + ShiftModifier to '/'");
+        CHECK(cf.formatKeyEvent(Qt::Key_At, Qt::ControlModifier | Qt::ShiftModifier) == QLatin1String("Ctrl+@"),
+              "formatKeyEvent normalizes Ctrl+Shift+2 (Key_At) to 'Ctrl+@'");
+        CHECK(cf.formatKeyEvent(Qt::Key_S, Qt::ShiftModifier) == QLatin1String("Shift+S"),
+              "formatKeyEvent preserves Shift+S on letters");
+        CHECK(cf.formatKeyEvent(Qt::Key_S, Qt::ControlModifier | Qt::ShiftModifier) == QLatin1String("Ctrl+Shift+S"),
+              "formatKeyEvent preserves Ctrl+Shift+S on letters");
+        CHECK(cf.formatKeyEvent(Qt::Key_Space, Qt::ShiftModifier) == QLatin1String("Shift+Space"),
+              "formatKeyEvent preserves Shift+Space");
+
+        CHECK(cf.assignBinding(QStringLiteral("app.save"), QStringLiteral("Shift+@"), true) &&
+                  cf.sequenceFor(QStringLiteral("app.save")) == QLatin1String("@"),
+              "assignBinding normalizes 'Shift+@' to '@' for window shortcuts");
+        const QVariantMap shiftedConflict = cf.checkConflict(QStringLiteral("app.open"), QStringLiteral("Shift+@"));
+        CHECK(shiftedConflict.value(QStringLiteral("hasConflict")).toBool() &&
+                  shiftedConflict.value(QStringLiteral("conflictId")).toString() == QLatin1String("app.save"),
+              "checkConflict detects 'Shift+@' conflict against normalized '@' binding");
+        CHECK(cf.assignBinding(QStringLiteral("app.save"), QStringLiteral("Ctrl+S"), true) &&
+                  cf.assignBinding(QStringLiteral("tool.lasso"), QStringLiteral("@"), true),
+              "rebind tool.lasso to '@'");
+        const QVariantMap canvasAt = cf.resolveCanvasKey(Qt::Key_At, Qt::ShiftModifier, false, false);
+        CHECK(canvasAt.value(QStringLiteral("matched")).toBool() &&
+                  canvasAt.value(QStringLiteral("id")).toString() == QLatin1String("tool.lasso"),
+              "resolveCanvasKey dispatches Shift+2 (Key_At + ShiftModifier) to '@' binding");
     }
 }
 

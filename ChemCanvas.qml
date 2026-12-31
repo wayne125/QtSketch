@@ -1342,6 +1342,9 @@ Item {
             function onCurrentToolChanged() { mouse.refreshCursorShape() }
             function onSelectedImageIdChanged() { mouse.refreshCursorShape() }
             function onSelectedTextIdChanged() { mouse.refreshCursorShape() }
+            function onScaleChanged() { Qt.callLater(mouse.refreshCursorShape) }
+            function onOffsetXChanged() { Qt.callLater(mouse.refreshCursorShape) }
+            function onOffsetYChanged() { Qt.callLater(mouse.refreshCursorShape) }
             function on_RenderVersionChanged() { Qt.callLater(mouse.refreshCursorShape) }
         }
 

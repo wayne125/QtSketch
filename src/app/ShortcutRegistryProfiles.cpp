@@ -197,10 +197,69 @@ QString ShortcutRegistry::stripKeypadModifiers(const QString& normSeq) {
     return outStrokes.join(QLatin1String(", "));
 }
 
+namespace {
+
+bool isAsciiSymbolKey(int key) {
+    if (key < 0x21 || key > 0x7E) return false;
+    if (key >= Qt::Key_0 && key <= Qt::Key_9) return false;
+    if (key >= Qt::Key_A && key <= Qt::Key_Z) return false;
+    return true;
+}
+
+bool isShiftedAsciiSymbolKey(int key) {
+    switch (key) {
+        case Qt::Key_Exclam: case Qt::Key_QuoteDbl: case Qt::Key_NumberSign:
+        case Qt::Key_Dollar: case Qt::Key_Percent: case Qt::Key_Ampersand:
+        case Qt::Key_ParenLeft: case Qt::Key_ParenRight: case Qt::Key_Asterisk:
+        case Qt::Key_Plus: case Qt::Key_Colon: case Qt::Key_Less:
+        case Qt::Key_Greater: case Qt::Key_Question: case Qt::Key_At:
+        case Qt::Key_AsciiCircum: case Qt::Key_Underscore: case Qt::Key_BraceLeft:
+        case Qt::Key_Bar: case Qt::Key_BraceRight: case Qt::Key_AsciiTilde:
+            return true;
+        default:
+            return false;
+    }
+}
+
+} // namespace
+
+QString ShortcutRegistry::formatNormalizedCombo(int key, int modifiers) {
+    int cleanMods = modifiers & (Qt::ControlModifier | Qt::AltModifier | Qt::ShiftModifier |
+                                 Qt::MetaModifier | Qt::KeypadModifier);
+    const bool hasCtrlAltMeta = (cleanMods & (Qt::ControlModifier | Qt::AltModifier | Qt::MetaModifier)) != 0;
+    const bool hasShift = (cleanMods & Qt::ShiftModifier) != 0;
+    const bool hasKeypad = (cleanMods & Qt::KeypadModifier) != 0;
+
+    if (!hasCtrlAltMeta && !hasKeypad) {
+        if (key == Qt::Key_Plus || (key == Qt::Key_Equal && hasShift)) return QStringLiteral("+");
+        if (key == Qt::Key_Minus && !hasShift) return QStringLiteral("-");
+        if (key >= Qt::Key_A && key <= Qt::Key_Z) {
+            const QChar ch(QLatin1Char('A').unicode() + (key - Qt::Key_A));
+            return hasShift ? (QStringLiteral("Shift+") + ch) : QString(ch);
+        }
+        if (key >= Qt::Key_0 && key <= Qt::Key_9 && !hasShift) {
+            return QString(QChar(QLatin1Char('0').unicode() + (key - Qt::Key_0)));
+        }
+        // Layout-consumed Shift on printable ASCII punctuation (e.g. Shift+2 -> '@'):
+        // Qt matches physical Shift+2 against "@" or "Shift+2", never "Shift+@".
+        if (hasShift && isAsciiSymbolKey(key)) {
+            cleanMods &= ~Qt::ShiftModifier;
+        }
+    } else if (hasShift && isShiftedAsciiSymbolKey(key)) {
+        cleanMods &= ~Qt::ShiftModifier;
+    } else if (hasShift && key == Qt::Key_Equal && hasCtrlAltMeta) {
+        key = Qt::Key_Plus;
+        cleanMods &= ~Qt::ShiftModifier;
+    }
+
+    const QKeyCombination combo{Qt::KeyboardModifiers(cleanMods), Qt::Key(key)};
+    return QKeySequence(combo).toString(QKeySequence::PortableText);
+}
+
 bool ShortcutRegistry::sequencesConflict(const QString& seqA, const QString& seqB) {
     if (seqA.isEmpty() || seqB.isEmpty()) return false;
-    const QString effA = stripKeypadModifiers(seqA);
-    const QString effB = stripKeypadModifiers(seqB);
+    const QString effA = stripKeypadModifiers(normalizeSequenceString(seqA));
+    const QString effB = stripKeypadModifiers(normalizeSequenceString(seqB));
     if (effA.isEmpty() || effB.isEmpty()) return false;
     if (effA.compare(effB, Qt::CaseInsensitive) == 0) return true;
     const QKeySequence ksA = QKeySequence::fromString(effA, QKeySequence::PortableText);

@@ -86,6 +86,7 @@ private:
     void bumpRevision();
     QStringList conflictingIds(const QString& actionId, const QString& normSeq) const;
     static QString normalizeProfile(const QString& raw);
+    static QString formatNormalizedCombo(int key, int modifiers);
     static QString normalizeSequenceString(const QString& raw);
     static bool isValidSequenceString(const QString& raw);
     static bool isWindowLevelAction(const ShortcutActionDef& def);

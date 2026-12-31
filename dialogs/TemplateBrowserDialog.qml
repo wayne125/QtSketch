@@ -21,6 +21,8 @@ TaskDialog {
     property var _catalog: ({})
     property var _categories: []
     property var _filteredItems: []
+    property var _savedItems: []
+    property var _retainedSavedKeys: []
     property int _totalBundledCount: 0
 
     Connections {
@@ -94,19 +96,28 @@ TaskDialog {
             root.activeCategoryId = "builtin:fg"
         }
 
+        _rebuildSavedItems()
         rebuildFilteredItems()
     }
 
-    function _savedTemplateItems() {
-        const out = []
-        const sk = root.sketch || (root.win ? root.win.activeSketch : null)
+    function _releaseSavedKeys() {
+        if (root._retainedSavedKeys.length > 0) {
+            DocumentManager.releaseTransientDepictions(root._retainedSavedKeys)
+            root._retainedSavedKeys = []
+        }
+    }
+
+    function _rebuildSavedItems() {
+        const nextItems = []
+        const nextKeys = []
         const saved = (root.win && root.win._userTemplates) ? root.win._userTemplates : []
         for (let i = 0; i < saved.length; ++i) {
             const entry = saved[i]
             if (!entry) continue
             const nm = entry.name || ("Template " + (i + 1))
-            const key = (sk && entry.data) ? sk.internTemplateDepiction(entry.data, false) : ""
-            out.push({
+            const key = entry.data ? DocumentManager.retainTransientDepiction(entry.data) : ""
+            if (key) nextKeys.push(key)
+            nextItems.push({
                 label: nm,
                 displayName: nm,
                 category: "Saved Templates",
@@ -116,7 +127,12 @@ TaskDialog {
                 userIndex: i
             })
         }
-        return out
+        const prevKeys = root._retainedSavedKeys
+        root._retainedSavedKeys = nextKeys
+        root._savedItems = nextItems
+        if (prevKeys.length > 0) {
+            DocumentManager.releaseTransientDepictions(prevKeys)
+        }
     }
 
     function rebuildFilteredItems() {
@@ -124,7 +140,7 @@ TaskDialog {
         const fgs = cat.functionalGroups || []
         const libs = cat.libraryItems || []
         const salts = cat.saltsAndSolvents || []
-        const saved = _savedTemplateItems()
+        const saved = root._savedItems
 
         const query = searchField.text.trim().toLowerCase()
         const searchAll = query.length > 0 && searchAllCheck.checked
@@ -189,6 +205,14 @@ TaskDialog {
         refreshCatalog()
         searchField.forceActiveFocus()
     }
+
+    onClosed: {
+        root._filteredItems = []
+        root._savedItems = []
+        root._releaseSavedKeys()
+    }
+
+    Component.onDestruction: root._releaseSavedKeys()
 
     Connections {
         target: root.win

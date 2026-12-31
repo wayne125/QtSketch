@@ -326,7 +326,7 @@ Canvas {
         ctx.font = "bold " + cipPx + "px " + safeAtomFam
         ctx.textAlign = "center"
         ctx.textBaseline = "middle"
-        ctx.fillStyle = (colorMode === "cpk") ? Theme.accent.toString() : fgColor
+        ctx.fillStyle = (colorMode === "cpk") ? Theme.canvasAccentColor.toString() : fgColor
         for (let i = 0; i < atoms.length; i++) {
             const a = atoms[i]
             const dispCip = displacedCipByAtomId[a.id]

@@ -121,6 +121,7 @@ Rectangle {
         implicitWidth: 26
         implicitHeight: 24
         padding: 2
+        Accessible.name: bb.ToolTip.text !== "" ? bb.ToolTip.text : bb.text
         font.family: bb.isIconGlyph ? Theme.fontIcons : Theme.fontFamily
         font.pixelSize: bb.isIconGlyph ? 13 : Theme.fontSizeCaption
         background: Rectangle {

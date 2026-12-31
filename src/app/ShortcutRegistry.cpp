@@ -50,7 +50,13 @@ QString ShortcutRegistry::normalizeSequenceString(const QString& raw) {
     }
     const QKeySequence ks = QKeySequence::fromString(trimmed, QKeySequence::PortableText);
     if (ks.isEmpty()) return trimmed;
-    return ks.toString(QKeySequence::PortableText);
+    QStringList strokes;
+    strokes.reserve(ks.count());
+    for (int i = 0; i < ks.count(); ++i) {
+        const QString s = formatNormalizedCombo(ks[i].key(), ks[i].keyboardModifiers().toInt());
+        if (!s.isEmpty()) strokes.append(s);
+    }
+    return strokes.isEmpty() ? ks.toString(QKeySequence::PortableText) : strokes.join(QLatin1String(", "));
 }
 
 // Empty means "unbound" and is valid. A non-empty string must parse to real keys: Qt turns
@@ -160,27 +166,7 @@ QVariantList ShortcutRegistry::entriesForTable(const QString& tableGroup, const 
 QString ShortcutRegistry::formatKeyEvent(int key, int modifiers) const {
     if (isModifierOnlyKey(key)) return QString();
     const int cleanMods = modifiers & (Qt::ControlModifier | Qt::AltModifier | Qt::ShiftModifier | Qt::MetaModifier);
-    const bool hasCtrlAltMeta = (cleanMods & (Qt::ControlModifier | Qt::AltModifier | Qt::MetaModifier)) != 0;
-    const bool hasShift = (cleanMods & Qt::ShiftModifier) != 0;
-
-    if (!hasCtrlAltMeta) {
-        if (key == Qt::Key_Plus || (key == Qt::Key_Equal && hasShift)) {
-            return QStringLiteral("+");
-        }
-        if (key == Qt::Key_Minus && !hasShift) {
-            return QStringLiteral("-");
-        }
-        if (key >= Qt::Key_A && key <= Qt::Key_Z) {
-            const QChar ch(QLatin1Char('A').unicode() + (key - Qt::Key_A));
-            return hasShift ? (QStringLiteral("Shift+") + ch) : QString(ch);
-        }
-        if (key >= Qt::Key_0 && key <= Qt::Key_9 && !hasShift) {
-            return QString(QChar(QLatin1Char('0').unicode() + (key - Qt::Key_0)));
-        }
-    }
-
-    const QKeyCombination combo{Qt::KeyboardModifiers(cleanMods), Qt::Key(key)};
-    return QKeySequence(combo).toString(QKeySequence::PortableText);
+    return formatNormalizedCombo(key, cleanMods);
 }
 
 QStringList ShortcutRegistry::conflictingIds(const QString& actionId, const QString& normSeq) const {
