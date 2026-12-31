@@ -76,11 +76,20 @@ ResolvedTemplatePaths resolveTemplatePaths() {
 
 QString computeFileFingerprint(const QString &path) {
     const QFileInfo fi(path);
-    if (!fi.exists() || !fi.isFile()) return QString();
+    if (!fi.exists() || !fi.isFile() || fi.size() > ProjectFile::MaxProjectFileBytes) return QString();
     QFile f(path);
     if (!f.open(QIODevice::ReadOnly)) return QString();
     QCryptographicHash hash(QCryptographicHash::Sha256);
-    if (!hash.addData(&f)) return QString();
+    qint64 totalRead = 0;
+    char buf[65536];
+    while (!f.atEnd()) {
+        const qint64 n = f.read(buf, sizeof(buf));
+        if (n < 0) return QString();
+        if (n == 0) break;
+        totalRead += n;
+        if (totalRead > ProjectFile::MaxProjectFileBytes) return QString();
+        hash.addData(QByteArrayView(buf, static_cast<qsizetype>(n)));
+    }
     f.close();
     return QString::fromLatin1(hash.result().toHex());
 }
