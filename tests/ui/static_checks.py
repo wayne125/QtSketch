@@ -406,6 +406,9 @@ def pr34_review_followups_wired():
     tp = read("ToolPanel.qml")
     require("_thumbEpoch" in tp and "onTemplateLibraryReloaded" in tp,
             "ToolPanel.qml must invalidate thumbnail requests on template catalog reload")
+    dm = read("src/app/DocumentManager.cpp")
+    require("bytes.size() > ProjectFile::MaxProjectFileBytes" in dm,
+            "DocumentManager::saveDocumentProject must enforce ProjectFile::MaxProjectFileBytes before writing")
 
 
 def main():

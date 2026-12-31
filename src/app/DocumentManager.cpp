@@ -156,6 +156,14 @@ QVariantMap DocumentManager::saveDocumentProject(int docId, const QUrl &fileUrl,
         ds->molecule(), ds->drawingStyle(), ds->pageSettings(), ds->biopolymerState());
     if (json.isEmpty()) return out;
     const QByteArray bytes = QJsonDocument(json).toJson(QJsonDocument::Indented);
+    if (bytes.size() > ProjectFile::MaxProjectFileBytes) {
+        qWarning() << "DocumentManager::saveDocumentProject: Refusing to save oversized project ("
+                   << bytes.size() << "bytes, limit" << ProjectFile::MaxProjectFileBytes
+                   << "bytes):" << filePath;
+        out.insert(QStringLiteral("error"),
+                   QStringLiteral("Project exceeds the 50 MB size limit and cannot be saved."));
+        return out;
+    }
 
     const QString targetPath = resolveSaveTargetPath(filePath);
     QLockFile lock(targetPath + QStringLiteral(".lock"));
