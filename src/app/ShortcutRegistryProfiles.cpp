@@ -206,14 +206,6 @@ bool isModifierOnlyQtKey(int key) {
            key == Qt::Key_unknown || key == 0;
 }
 
-bool isModifierTokenName(const QString& token) {
-    const QString lo = token.trimmed().toLower();
-    return lo.isEmpty() || lo == QLatin1String("shift") || lo == QLatin1String("ctrl") ||
-           lo == QLatin1String("control") || lo == QLatin1String("alt") ||
-           lo == QLatin1String("meta") || lo == QLatin1String("altgr") ||
-           lo == QLatin1String("capslock") || lo == QLatin1String("super");
-}
-
 bool isAsciiSymbolKey(int key) {
     if (key < 0x21 || key > 0x7E) return false;
     if (key >= Qt::Key_0 && key <= Qt::Key_9) return false;
@@ -250,14 +242,6 @@ bool ShortcutRegistry::hasModifierOnlyStroke(const QString& raw) {
     if (ks.isEmpty()) return true;
     for (int i = 0; i < ks.count(); ++i) {
         if (isModifierOnlyQtKey(ks[i].key())) return true;
-    }
-    const QStringList strokes = trimmed.split(QLatin1Char(','), Qt::KeepEmptyParts);
-    for (const QString& rawStroke : strokes) {
-        const QString s = rawStroke.trimmed();
-        if (s == QLatin1String("+") || s.endsWith(QLatin1String("++"))) continue;
-        const qsizetype lastPlus = s.lastIndexOf(QLatin1Char('+'));
-        const QString baseKey = (lastPlus >= 0) ? s.mid(lastPlus + 1) : s;
-        if (isModifierTokenName(baseKey)) return true;
     }
     return false;
 }
@@ -359,7 +343,7 @@ bool ShortcutRegistry::validateProfileMap(const QString& pName, const QJsonObjec
                 return false;
             }
             const bool isCanvasAction = QLatin1String(def.actionKind) != QLatin1String("window_app");
-            if (isCanvasAction && norm.contains(QLatin1String(", "))) {
+            if (isCanvasAction && QKeySequence::fromString(norm, QKeySequence::PortableText).count() > 1) {
                 if (outError) *outError = QStringLiteral("Multi-stroke binding '%1' is not supported for canvas action '%2'.").arg(norm, id);
                 return false;
             }
@@ -367,9 +351,9 @@ bool ShortcutRegistry::validateProfileMap(const QString& pName, const QJsonObjec
                 if (outError) *outError = QStringLiteral("Keypad binding '%1' is not supported for canvas action '%2'.").arg(norm, id);
                 return false;
             }
-            if (isCanvasAction && !norm.isEmpty() &&
+            if (!mapObj.value(id).toString().trimmed().isEmpty() &&
                 (hasModifierOnlyStroke(mapObj.value(id).toString()) || hasModifierOnlyStroke(norm))) {
-                if (outError) *outError = QStringLiteral("Modifier-only binding '%1' is not supported for canvas action '%2'.").arg(norm, id);
+                if (outError) *outError = QStringLiteral("Modifier-only binding '%1' is not supported for action '%2'.").arg(norm, id);
                 return false;
             }
         }

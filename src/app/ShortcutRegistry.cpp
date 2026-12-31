@@ -71,6 +71,10 @@ bool ShortcutRegistry::isValidSequenceString(const QString& raw) {
         trimmed.compare(QLatin1String("Shift+="), Qt::CaseInsensitive) == 0) {
         return true;
     }
+    if (trimmed.size() > 1 && trimmed.endsWith(QLatin1Char(',')) &&
+        !trimmed.endsWith(QLatin1String("+,")) && !trimmed.endsWith(QLatin1String(", ,"))) {
+        return false;
+    }
     const QKeySequence ks = QKeySequence::fromString(trimmed, QKeySequence::PortableText);
     if (ks.isEmpty()) return false;
     for (int i = 0; i < ks.count(); ++i) {
@@ -220,7 +224,7 @@ bool ShortcutRegistry::assignBinding(const QString& actionId, const QString& seq
         return false;
     }
     const bool isCanvasAction = QLatin1String(def->actionKind) != QLatin1String("window_app");
-    if (isCanvasAction && norm.contains(QLatin1String(", "))) {
+    if (isCanvasAction && QKeySequence::fromString(norm, QKeySequence::PortableText).count() > 1) {
         setLastError(QStringLiteral("Multi-stroke binding '%1' is not supported for canvas action '%2'.").arg(norm, actionId));
         return false;
     }
@@ -228,8 +232,8 @@ bool ShortcutRegistry::assignBinding(const QString& actionId, const QString& seq
         setLastError(QStringLiteral("Keypad binding '%1' is not supported for canvas action '%2'.").arg(norm, actionId));
         return false;
     }
-    if (isCanvasAction && !norm.isEmpty() && (hasModifierOnlyStroke(sequence) || hasModifierOnlyStroke(norm))) {
-        setLastError(QStringLiteral("Modifier-only binding '%1' is not supported for canvas action '%2'.").arg(norm, actionId));
+    if (!sequence.trimmed().isEmpty() && (hasModifierOnlyStroke(sequence) || hasModifierOnlyStroke(norm))) {
+        setLastError(QStringLiteral("Modifier-only binding '%1' is not supported for action '%2'.").arg(norm, actionId));
         return false;
     }
     const QStringList conflicts = conflictingIds(actionId, norm);

@@ -44,6 +44,7 @@ QMutex g_imageCacheMutex;
 QHash<QString, QImage> g_imageCache;
 QList<QString> g_imageCacheOrder;
 constexpr int kMaxCachedImages = 1200;
+std::atomic<bool> g_shuttingDown{false};
 
 QThreadPool& providerThreadPool() {
     static QThreadPool pool;
@@ -230,6 +231,13 @@ ChemImageProvider::ChemImageProvider() = default;
 QQuickImageResponse* ChemImageProvider::requestImageResponse(const QString& id,
                                                              const QSize& requestedSize) {
     auto* response = new ChemAsyncImageResponse();
+    if (g_shuttingDown.load(std::memory_order_acquire)) {
+        QMetaObject::invokeMethod(
+            response,
+            [response]() { response->completeFromWorker(QImage()); },
+            Qt::QueuedConnection);
+        return response;
+    }
     std::shared_ptr<ResponseBridge> bridge = response->bridge();
 
     QString key = id;
@@ -248,10 +256,12 @@ QQuickImageResponse* ChemImageProvider::requestImageResponse(const QString& id,
     QThreadPool& pool = routeToHeavy ? heavyDepictionThreadPool() : providerThreadPool();
     pool.start([bridge, id, requestedSize]() {
         QImage img;
-        if (!bridge->cancelled.load(std::memory_order_acquire)) {
+        if (!g_shuttingDown.load(std::memory_order_acquire) &&
+            !bridge->cancelled.load(std::memory_order_acquire)) {
             img = computeOrFetchCachedDepiction(id, requestedSize);
         }
-        if (bridge->cancelled.load(std::memory_order_acquire)) {
+        if (g_shuttingDown.load(std::memory_order_acquire) ||
+            bridge->cancelled.load(std::memory_order_acquire)) {
             img = QImage();
         }
         QMutexLocker lock(&bridge->mutex);
@@ -265,6 +275,12 @@ QQuickImageResponse* ChemImageProvider::requestImageResponse(const QString& id,
             Qt::QueuedConnection);
     });
     return response;
+}
+
+void ChemImageProvider::shutdown() {
+    g_shuttingDown.store(true, std::memory_order_release);
+    providerThreadPool().waitForDone();
+    heavyDepictionThreadPool().waitForDone();
 }
 
 QString ChemImageProvider::internStructure(const QString& data, bool isFunctionalGroup) {

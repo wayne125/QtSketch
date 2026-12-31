@@ -1559,7 +1559,7 @@ ApplicationWindow {
         function onUndoMaxMemoryMiBChanged() {
             DocumentManager.applyUndoLimits(AppPreferencesService.undoMaxSteps, AppPreferencesService.undoMaxMemoryMiB)
         }
-        function onValidationModeChanged() {
+        function _handleValidationRuleChanged() {
             window._validationConfigRev++
             if (AppPreferencesService.validationMode === "on_demand") {
                 for (let i = 0; i < DocumentManager.docIds.length; ++i) {
@@ -1570,12 +1570,13 @@ ApplicationWindow {
                 activeSketch.requestSerialize("calc_props")
             }
         }
-        function onCheckValenceChanged() { window._validationConfigRev++; if (AppPreferencesService.validationMode === "live" && activeSketch) activeSketch.requestSerialize("calc_props") }
-        function onCheckStereoChanged() { window._validationConfigRev++; if (AppPreferencesService.validationMode === "live" && activeSketch) activeSketch.requestSerialize("calc_props") }
-        function onCheckOverlapAtomsChanged() { window._validationConfigRev++; if (AppPreferencesService.validationMode === "live" && activeSketch) activeSketch.requestSerialize("calc_props") }
-        function onCheckOverlapBondsChanged() { window._validationConfigRev++; if (AppPreferencesService.validationMode === "live" && activeSketch) activeSketch.requestSerialize("calc_props") }
-        function onCheckRadicalsChanged() { window._validationConfigRev++; if (AppPreferencesService.validationMode === "live" && activeSketch) activeSketch.requestSerialize("calc_props") }
-        function onCheckQueryRGroupsChanged() { window._validationConfigRev++; if (AppPreferencesService.validationMode === "live" && activeSketch) activeSketch.requestSerialize("calc_props") }
+        function onValidationModeChanged() { _handleValidationRuleChanged() }
+        function onCheckValenceChanged() { _handleValidationRuleChanged() }
+        function onCheckStereoChanged() { _handleValidationRuleChanged() }
+        function onCheckOverlapAtomsChanged() { _handleValidationRuleChanged() }
+        function onCheckOverlapBondsChanged() { _handleValidationRuleChanged() }
+        function onCheckRadicalsChanged() { _handleValidationRuleChanged() }
+        function onCheckQueryRGroupsChanged() { _handleValidationRuleChanged() }
     }
 
     visible: true

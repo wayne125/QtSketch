@@ -43,6 +43,10 @@ public:
                                        bool isFunctionalGroup,
                                        const QSize& targetSize,
                                        bool darkMode);
+
+    // Stops accepting new depiction work and drains both background thread pools
+    // before QGuiApplication and static Indigo/Qt state are torn down.
+    static void shutdown();
 };
 
 #endif // CHEMIMAGEPROVIDER_H

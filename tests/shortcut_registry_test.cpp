@@ -398,6 +398,42 @@ static void testConflictsPersistenceAndIO() {
         CHECK(cf.assignBinding(QStringLiteral("tool.lasso"), QString(), true) &&
                   cf.sequenceFor(QStringLiteral("tool.lasso")).isEmpty(),
               "assignBinding keeps empty string valid for unbinding canvas action");
+
+        // Window actions also reject modifier-only bindings, keep empty string for unbinding,
+        // and allow comma key bindings ("," and "Ctrl+,") in both assignBinding and import.
+        CHECK(!cf.assignBinding(QStringLiteral("app.save"), QStringLiteral("Shift"), true) &&
+                  !cf.lastError().isEmpty(),
+              "assignBinding rejects bare 'Shift' modifier-only binding for window action");
+        CHECK(!cf.assignBinding(QStringLiteral("app.save"), QStringLiteral("Ctrl+K,"), true) &&
+                  !cf.lastError().isEmpty(),
+              "assignBinding rejects dangling trailing comma 'Ctrl+K,'");
+        const QString modWinImportPath = dir.filePath(QStringLiteral("modifier_only_window.json"));
+        {
+            QFile f(modWinImportPath);
+            f.open(QIODevice::WriteOnly);
+            f.write(R"({"schemaVersion":1,"activeProfile":"default","profiles":{"default":{"app.save":"Shift"}}})");
+        }
+        CHECK(!cf.importKeymapJson(modWinImportPath) && !cf.lastError().isEmpty(),
+              "importKeymapJson rejects modifier-only binding for window action");
+        CHECK(cf.assignBinding(QStringLiteral("app.save"), QString(), true) &&
+                  cf.sequenceFor(QStringLiteral("app.save")).isEmpty(),
+              "assignBinding keeps empty string valid for unbinding window action");
+        CHECK(cf.assignBinding(QStringLiteral("tool.lasso"), QStringLiteral(","), true) &&
+                  cf.sequenceFor(QStringLiteral("tool.lasso")) == QLatin1String(","),
+              "assignBinding allows single-key comma ',' for canvas action");
+        CHECK(cf.assignBinding(QStringLiteral("app.options"), QStringLiteral("Ctrl+,"), true) &&
+                  cf.sequenceFor(QStringLiteral("app.options")) == QLatin1String("Ctrl+,"),
+              "assignBinding allows 'Ctrl+,' for window action");
+        const QString commaImportPath = dir.filePath(QStringLiteral("comma_bindings.json"));
+        {
+            QFile f(commaImportPath);
+            f.open(QIODevice::WriteOnly);
+            f.write(R"({"schemaVersion":1,"activeProfile":"default","profiles":{"default":{"tool.lasso":",","app.options":"Ctrl+,"}}})");
+        }
+        CHECK(cf.importKeymapJson(commaImportPath) &&
+                  cf.sequenceFor(QStringLiteral("tool.lasso")) == QLatin1String(",") &&
+                  cf.sequenceFor(QStringLiteral("app.options")) == QLatin1String("Ctrl+,"),
+              "importKeymapJson accepts ',' and 'Ctrl+,' bindings");
     }
 }
 
