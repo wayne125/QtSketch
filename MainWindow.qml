@@ -1331,7 +1331,7 @@ ApplicationWindow {
         Theme.reducedMotion = AppPreferencesService.reducedMotion
         window.rulersVisible = AppPreferencesService.defaultShowRulers
         uiSettings.compactDensityV2 = AppPreferencesService.compactDensity
-        if (!AppPreferencesService.defaultShowInspector && uiSettings.panelState === "docked") {
+        if (!AppPreferencesService.defaultShowInspector && uiSettings.panelState !== "collapsed") {
             uiSettings.panelState = "collapsed"
         }
         if (AppPreferencesService.defaultStylePreset && SettingsService.hasPreset(AppPreferencesService.defaultStylePreset)

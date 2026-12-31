@@ -415,15 +415,21 @@ bool ProjectFile::saveProjectWithBiopolymer(const QString& filePath,
         qWarning() << "ProjectFile::saveProject: Refusing to overwrite file because molecule serialization failed:" << filePath;
         return false;
     }
-    QByteArray bytes = QJsonDocument(json).toJson(QJsonDocument::Indented);
+    const QByteArray bytes = QJsonDocument(json).toJson(QJsonDocument::Indented);
+    if (bytes.size() > MaxProjectFileBytes) {
+        qWarning() << "ProjectFile::saveProject: Refusing to save oversized project ("
+                   << bytes.size() << "bytes, limit" << MaxProjectFileBytes << "bytes):" << filePath;
+        return false;
+    }
 
     // QSaveFile writes to its own temp file and only replaces the real
     // destination in commit() once the full write is confirmed -- unlike the
     // old manual temp-file-then-rename dance, it never deletes the existing
     // file up front, so a write/commit failure always leaves the previous
-    // project exactly as it was.
+    // project exactly as it was. Open in binary mode (no QIODevice::Text) so
+    // Windows LF->CRLF translation cannot expand on-disk bytes past MaxProjectFileBytes.
     QSaveFile file(filePath);
-    if (!file.open(QIODevice::WriteOnly | QIODevice::Text)) {
+    if (!file.open(QIODevice::WriteOnly)) {
         qWarning() << "ProjectFile::saveProject: Failed to open for writing:" << filePath;
         return false;
     }

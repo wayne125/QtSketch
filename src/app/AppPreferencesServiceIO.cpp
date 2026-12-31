@@ -303,7 +303,10 @@ void AppPreferencesService::loadFromDisk(bool migrateLegacySettings) {
         QSettings legacy;
         migrateFromQSettings(legacy);
     } else if (needRewrite || !loadedOk) {
-        if (!m_filePath.isEmpty()) saveToDisk(m_filePath, false);
+        if (!m_filePath.isEmpty() && !saveToDisk(m_filePath, false)) {
+            const QString msg = QStringLiteral("Could not save preferences to %1. Changes apply to this session only.").arg(m_filePath);
+            setLastError(m_lastError.isEmpty() ? msg : (m_lastError + QStringLiteral(". ") + msg));
+        }
     }
 
     if (!m_filePath.isEmpty()) {
@@ -359,7 +362,10 @@ void AppPreferencesService::migrateFromQSettings(QSettings& settings) {
 
     m_migratedFromQtSettings = true;
     syncProcessSnapshots();
-    if (!m_filePath.isEmpty()) saveToDisk(m_filePath, false);
+    if (!m_filePath.isEmpty() && !saveToDisk(m_filePath, false)) {
+        const QString msg = QStringLiteral("Could not save preferences to %1. Changes apply to this session only.").arg(m_filePath);
+        setLastError(m_lastError.isEmpty() ? msg : (m_lastError + QStringLiteral(". ") + msg));
+    }
     emit migratedFromQtSettingsChanged();
     emitAllChanged();
 }

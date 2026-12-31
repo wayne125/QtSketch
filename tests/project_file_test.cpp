@@ -1366,6 +1366,39 @@ static void test_phase1aDrawingStyleAndPageSettingsRoundTripAndLegacyCompat() {
         CHECK(!diag.ok && !diag.chemistryRecoverable &&
                   diag.errorMessage.contains(QLatin1String("50 MB")),
               "ProjectFile::loadProjectWithDiagnostics rejects >50 MiB project file");
+
+        // Saving a project whose serialized JSON exceeds MaxProjectFileBytes must fail before
+        // opening the destination file, leaving any preexisting valid .qtsketch untouched.
+        const QString guardedPath = limitDir.filePath(QStringLiteral("guarded.qtsketch"));
+        EditableMolecule validMol(QStringLiteral("CCO"));
+        DrawingStyle validStyle;
+        PageSettings validPage;
+        CHECK(ProjectFile::saveProject(guardedPath, validMol, validStyle, validPage),
+              "oversized-save guard: initial valid .qtsketch saved");
+        QFile beforeFile(guardedPath);
+        const bool readBefore = beforeFile.open(QIODevice::ReadOnly);
+        const QByteArray beforeBytes = readBefore ? beforeFile.readAll() : QByteArray();
+        beforeFile.close();
+        CHECK(readBefore && !beforeBytes.isEmpty(), "oversized-save guard: captured initial bytes");
+
+        EditableMolecule hugeMol(QStringLiteral("c1ccccc1"));
+        hugeMol.addImage(0.0, 0.0, 4.0, 4.0, QByteArray(40 * 1024 * 1024, 'A'));
+        CHECK(!ProjectFile::saveProject(guardedPath, hugeMol, validStyle, validPage),
+              "ProjectFile::saveProject rejects serialized output exceeding 50 MiB");
+
+        QFile afterFile(guardedPath);
+        const bool readAfter = afterFile.open(QIODevice::ReadOnly);
+        const QByteArray afterBytes = readAfter ? afterFile.readAll() : QByteArray();
+        afterFile.close();
+        CHECK(readAfter && afterBytes == beforeBytes,
+              "oversized-save failure leaves preexisting valid .qtsketch byte-for-byte intact");
+
+        EditableMolecule reloadedMol;
+        DrawingStyle reloadedStyle;
+        PageSettings reloadedPage;
+        const QString reloadErr = ProjectFile::loadProject(guardedPath, reloadedMol, reloadedStyle, reloadedPage);
+        CHECK(reloadErr.isEmpty() && reloadedMol.atomCount() == 3,
+              "preexisting valid .qtsketch still loads after refused oversized save");
     }
 }
 
