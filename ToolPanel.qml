@@ -357,6 +357,23 @@ Rectangle {
         function onTemplateLibraryReloaded() {
             root._thumbEpoch++
             root._thumbnails = ({})
+            if (fgPopup.opened) {
+                fgList.model = []
+                if (root.sketch) root.sketch.requestFunctionalGroupsList()
+                else fgPopup.close()
+            }
+            if (ssPopup.opened) {
+                saltsList.model = []
+                if (root.sketch) root.sketch.requestSaltsAndSolventsList()
+                else ssPopup.close()
+            }
+            if (libPopup.opened) {
+                root._libraryAllItems = []
+                libGroupCombo.currentIndex = 0
+                libItemList.model = []
+                if (root.sketch) root.sketch.requestTemplateLibraryList()
+                else libPopup.close()
+            }
         }
     }
 
