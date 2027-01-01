@@ -321,7 +321,7 @@ ApplicationWindow {
     }
     function setDocFile(docId, fileUrl, precomputedFp) {
         docFilePaths[docId] = fileUrl
-        docDiskFingerprints[docId] = (precomputedFp !== undefined)
+        docDiskFingerprints[docId] = (precomputedFp !== undefined && precomputedFp !== "")
             ? precomputedFp
             : fileIO.fileFingerprint(fileUrl)
         delete _autoSaveConflictWarned[docId]
@@ -463,6 +463,7 @@ ApplicationWindow {
         const docId = _afterSaveDocId
         cancelAfterSave()
         if (action === "close") {
+            window.flushPendingCanvasEdits(docId)
             if (!dirtyDocs[docId]) DocumentManager.closeDocument(docId)
         } else if (action === "quit") {
             Qt.callLater(function() { window.close() })
@@ -874,9 +875,10 @@ ApplicationWindow {
                     continueAfterSave()
                 } else {
                     cancelAfterSave()
+                    const detail = (saveRes && saveRes.error) ? (" " + saveRes.error) : ""
                     messageDialogsGroup.workerErrorDialog.errorText =
-                        "Save failed: could not write the project file to " + path + ". The document was not modified on disk; your previous save (if any) is intact."
-                    messageDialogsGroup.workerErrorDialog.severe = true
+                        "Save failed: could not write the project file to " + path + "." + detail + " The document was not modified on disk; your previous save (if any) is intact."
+                    messageDialogsGroup.workerErrorDialog.severe = !(saveRes && saveRes.error)
                     messageDialogsGroup.workerErrorDialog.open()
                 }
             } else {
@@ -1001,17 +1003,21 @@ ApplicationWindow {
         // Each recovery file must land in its own new document -- loadFromFile
         // operates on the currently-active document. Reuse only an empty starting
         // tab so session-restored documents are never replaced.
+        window.flushPendingCanvasEdits(-1)
         let restored = 0
         for (let i = 0; i < sortedFiles.length; i++) {
             const reuseActive = (restored === 0 && window.isReusableBlankTab(DocumentManager.activeDocId))
-            const addedId = reuseActive ? -1 : DocumentManager.addDocument()
+            const addedId = reuseActive ? -1 : window.addDocumentFlushed()
             let path = appData + "/recovery/" + sortedFiles[i]
             const url = AppPreferencesService.localPathToUrl(path)
             const ok = window.loadFromFile(url, true)
             // Keep an unreadable or unloadable recovery file for the next launch.
             if (!ok) {
                 console.warn("Recovery: could not restore", path, "- file kept")
-                if (addedId >= 0) DocumentManager.closeDocument(addedId)
+                if (addedId >= 0) {
+                    window.flushPendingCanvasEdits(addedId)
+                    if (window.isReusableBlankTab(addedId)) DocumentManager.closeDocument(addedId)
+                }
                 continue
             }
             restored++
@@ -1145,8 +1151,12 @@ ApplicationWindow {
         window._sessionRestoreWaitingBatch = false
         if (succeeded) {
             window._sessionRestoreOpenedAny = true
-        } else if (window._sessionRestoreAddedTabId >= 0 && window.isReusableBlankTab(window._sessionRestoreAddedTabId)) {
-            DocumentManager.closeDocument(window._sessionRestoreAddedTabId)
+        } else if (window._sessionRestoreAddedTabId >= 0) {
+            const tabId = window._sessionRestoreAddedTabId
+            window.flushPendingCanvasEdits(tabId)
+            if (window.isReusableBlankTab(tabId)) {
+                DocumentManager.closeDocument(tabId)
+            }
         }
         window._sessionRestoreAddedTabId = -1
         Qt.callLater(window._stepSessionRestore)
@@ -1158,6 +1168,7 @@ ApplicationWindow {
             if (!p || !fileIO.exists(p)) continue
             const url = AppPreferencesService.localPathToUrl(p)
             if (!url || url.toString().length === 0) continue
+            window.flushPendingCanvasEdits(-1)
             const existingId = window.findOpenDocByUrl(url)
             if (existingId >= 0) {
                 DocumentManager.activeDocId = existingId
@@ -1165,7 +1176,7 @@ ApplicationWindow {
                 continue
             }
             const needNewTab = window._sessionRestoreOpenedAny || !window.isReusableBlankTab(DocumentManager.activeDocId)
-            window._sessionRestoreAddedTabId = needNewTab ? DocumentManager.addDocument() : -1
+            window._sessionRestoreAddedTabId = needNewTab ? window.addDocumentFlushed() : -1
             const ok = window.loadFromFile(url, true)
             if (!ok) {
                 window._onSessionRestoreItemDone(false)
@@ -4098,6 +4109,8 @@ ApplicationWindow {
     // The open failed: remove the tab added for it and return to the tab the user was in.
     function dropFreshTab(addedId) {
         if (addedId < 0) return
+        window.flushPendingCanvasEdits(-1)
+        if (!window.isReusableBlankTab(addedId)) return
         DocumentManager.closeDocument(addedId)
         delete docFilePaths[addedId]
         delete docDiskFingerprints[addedId]

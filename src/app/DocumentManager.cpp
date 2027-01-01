@@ -177,7 +177,11 @@ QVariantMap DocumentManager::saveDocumentProject(int docId, const QUrl &fileUrl,
     const QString targetPath = resolveSaveTargetPath(filePath);
     QLockFile lock(targetPath + QStringLiteral(".lock"));
     lock.setStaleLockTime(5000);
-    if (!lock.tryLock(250)) return out;
+    if (!lock.tryLock(250)) {
+        out.insert(QStringLiteral("error"),
+                   QStringLiteral("The project file is currently locked by another save operation."));
+        return out;
+    }
 
     QSaveFile saveFile(targetPath);
     if (!saveFile.open(QIODevice::WriteOnly) ||

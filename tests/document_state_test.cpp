@@ -2234,6 +2234,47 @@ static void test_insertLibraryTemplateFused() {
         doc.insertLibraryTemplateFused(lib, QStringLiteral("Indole"), 0.0, 0.0, 9999);
         CHECK(doc.molecule().atomCount() == 9, "missing target bond: falls back to plain \"Indole\" paste");
     }
+
+    // Custom library record literally named "LIB_CustomRing" with fusion metadata.
+    {
+        const QString customLib = QStringLiteral(
+            "LIB_CustomRing\n"
+            "Ketcher 11161713142D 1   1.00000     0.00000     0\n"
+            "\n"
+            "  5  5  0  0  0  0  0  0  0  0999 V2000\n"
+            "    0.0000    1.0000    0.0000 C   0  0  0  0  0  0  0  0  0  0  0  0\n"
+            "    0.9511    0.3090    0.0000 C   0  0  0  0  0  0  0  0  0  0  0  0\n"
+            "    0.5878   -0.8090    0.0000 C   0  0  0  0  0  0  0  0  0  0  0  0\n"
+            "   -0.5878   -0.8090    0.0000 C   0  0  0  0  0  0  0  0  0  0  0  0\n"
+            "   -0.9511    0.3090    0.0000 C   0  0  0  0  0  0  0  0  0  0  0  0\n"
+            "  1  2  1  0  0  0  0\n"
+            "  2  3  1  0  0  0  0\n"
+            "  3  4  1  0  0  0  0\n"
+            "  4  5  1  0  0  0  0\n"
+            "  5  1  1  0  0  0  0\n"
+            "M  END\n"
+            "> <bondid>\n"
+            "0\n"
+            "\n"
+            "$$$$\n");
+        const QString p = writeTempSdf(customLib, QStringLiteral("pr34_lib_prefixed_ring"));
+        TemplateLibrary cLib(p, p, p);
+        DocumentState d1;
+        AtomId a0 = d1.molecule().addAtom(QStringLiteral("C"), 0.0, 0.0);
+        AtomId a1 = d1.molecule().addAtom(QStringLiteral("C"), 1.5, 0.0);
+        BondId b = d1.molecule().addBond(a0, a1, 1);
+        d1.insertLibraryTemplateFused(cLib, QStringLiteral("LIB_LIB_CustomRing"), 0.0, 0.0, b);
+        CHECK(d1.molecule().atomCount() == 5,
+              "PR #34: LIB_LIB_CustomRing fuses 5-ring without stripping LIB_ twice");
+        DocumentState d2;
+        AtomId b0 = d2.molecule().addAtom(QStringLiteral("C"), 0.0, 0.0);
+        AtomId b1 = d2.molecule().addAtom(QStringLiteral("C"), 1.5, 0.0);
+        BondId bb = d2.molecule().addBond(b0, b1, 1);
+        d2.insertLibraryTemplateFused(cLib, QStringLiteral("LIB_CustomRing"), 0.0, 0.0, bb);
+        CHECK(d2.molecule().atomCount() == 5,
+              "PR #34: bare C++ LIB_CustomRing also fuses 5-ring cleanly");
+        QFile::remove(p);
+    }
 }
 
 static void test_toggleSgroupExpanded() {
@@ -8190,6 +8231,13 @@ int main() {
         CHECK(dMissing.molecule().atomIds().size() == 1 &&
               dMissing.molecule().atomSymbol(dMissing.molecule().atomIds().first()) == QStringLiteral("NoSuchGroup"),
               "PR #34: missing prefixed template strips category prefix on fallback placeholder atom");
+
+        CHECK(dupLib.templateHandle(QStringLiteral("DupX"), QStringLiteral("fg")) == dupLib.functionalGroup(QStringLiteral("DupX")) &&
+              dupLib.templateHandle(QStringLiteral("DupX"), QStringLiteral("lib")) == dupLib.libraryTemplate(QStringLiteral("DupX")) &&
+              dupLib.templateHandle(QStringLiteral("DupX"), QStringLiteral("ss")) == dupLib.saltOrSolvent(QStringLiteral("DupX")) &&
+              dupLib.templateHandle(QStringLiteral("DupX"), QStringLiteral("fg")) != dupLib.templateHandle(QStringLiteral("DupX"), QStringLiteral("lib")) &&
+              dupLib.templateHandle(QStringLiteral("DupX"), QStringLiteral("bogus")) == -1,
+              "PR #34: TemplateLibrary::templateHandle honors explicit category for colliding names");
 
         QFile::remove(fgPath);
         QFile::remove(libPath);

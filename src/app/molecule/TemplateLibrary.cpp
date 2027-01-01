@@ -218,6 +218,27 @@ int TemplateLibrary::saltOrSolvent(const QString& name) const {
     activateSession();
     return m_saltsStructs.value(name, -1);
 }
+int TemplateLibrary::templateHandle(const QString& name, const QString& category) const {
+    const QString cat = category.trimmed().toLower();
+    if (cat == QLatin1String("fg") || cat == QLatin1String("functional_groups")) return functionalGroup(name);
+    if (cat == QLatin1String("ss") || cat == QLatin1String("salts")) return saltOrSolvent(name);
+    if (cat == QLatin1String("lib") || cat == QLatin1String("library")) return libraryTemplate(name);
+    if (!cat.isEmpty()) return -1;
+    if (name.startsWith(QLatin1String("FG_"))) {
+        const int h = functionalGroup(name.mid(3));
+        if (h >= 0) return h;
+    } else if (name.startsWith(QLatin1String("SS_"))) {
+        const int h = saltOrSolvent(name.mid(3));
+        if (h >= 0) return h;
+    } else if (name.startsWith(QLatin1String("LIB_"))) {
+        const int h = libraryTemplate(name.mid(4));
+        if (h >= 0) return h;
+    }
+    int h = functionalGroup(name);
+    if (h < 0) h = saltOrSolvent(name);
+    if (h < 0) h = libraryTemplate(name);
+    return h;
+}
 int TemplateLibrary::libraryTemplateFusionBondIdx(const QString& name) const { return m_libraryBondIdx.value(name, -1); }
 
 QStringList TemplateLibrary::functionalGroupNames() const { return m_fgNamesInOrder; }

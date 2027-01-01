@@ -997,11 +997,15 @@ static QString renderThumbnailJson(const QString& molfile) {
     return QString::fromUtf8(QJsonDocument(result).toJson(QJsonDocument::Compact));
 }
 
-void V8Process::requestTemplateThumbnail(const QString& name, const QString& reqId) {
+void V8Process::requestTemplateThumbnail(const QString& name, const QString& reqId, const QString& category) {
     if (m_templateLibrary) {
-        int handle = m_templateLibrary->functionalGroup(name);
-        if (handle < 0) handle = m_templateLibrary->saltOrSolvent(name);
-        if (handle < 0) handle = m_templateLibrary->libraryTemplate(name);
+        QString effCat = category.trimmed();
+        if (effCat.isEmpty()) {
+            if (reqId.startsWith(QLatin1String("thumb_fg_"))) effCat = QStringLiteral("fg");
+            else if (reqId.startsWith(QLatin1String("thumb_ss_"))) effCat = QStringLiteral("ss");
+            else if (reqId.startsWith(QLatin1String("thumb_lib_"))) effCat = QStringLiteral("lib");
+        }
+        const int handle = m_templateLibrary->templateHandle(name, effCat);
         if (handle < 0) {
             emit structureReady(reqId, QStringLiteral("{}"));
             return;

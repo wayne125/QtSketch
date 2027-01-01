@@ -104,18 +104,20 @@ Item {
                 // silently replace an existing native project with
                 // chemistry-only content at the same destination.
                 if (win.activeSketch) {
-                    const success = win.activeSketch.saveProject(selectedFile)
-                    if (success) {
+                    const docId = DocumentManager.activeDocId
+                    const saveRes = DocumentManager.saveDocumentProject(docId, selectedFile, "")
+                    if (saveRes && saveRes.ok) {
                         win.pendingSaveUrl = selectedFile
-                        win.setDocFile(DocumentManager.activeDocId, selectedFile)
+                        win.setDocFile(docId, selectedFile, saveRes.fingerprint)
                         if (win.activeCanvas) win.activeCanvas.setClean()
-                        win.clearAutosaveForDoc(DocumentManager.activeDocId)
+                        win.clearAutosaveForDoc(docId)
                         win.continueAfterSave()
                     } else {
                         win.cancelAfterSave()
+                        const detail = (saveRes && saveRes.error) ? (" " + saveRes.error) : ""
                         win.messageDialogsGroup.workerErrorDialog.errorText =
-                            "Save failed: could not write the project file to " + selectedFile + ". The document was not modified on disk; your previous save (if any) is intact."
-                        win.messageDialogsGroup.workerErrorDialog.severe = true
+                            "Save failed: could not write the project file to " + selectedFile + "." + detail + " The document was not modified on disk; your previous save (if any) is intact."
+                        win.messageDialogsGroup.workerErrorDialog.severe = !(saveRes && saveRes.error)
                         win.messageDialogsGroup.workerErrorDialog.open()
                     }
                 }

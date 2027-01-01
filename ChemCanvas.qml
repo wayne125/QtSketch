@@ -1778,7 +1778,7 @@ Item {
                             // Mirrors the TEMPLATE_ branch below, which already passes
                             // hitBond into getRingPreviewCoords the same way.
                             if (hitBond !== null)
-                                sketch.insertLibraryTemplateFused(currentTool.substring(4), cP.x, cP.y, hitBond)
+                                sketch.insertLibraryTemplateFused(currentTool, cP.x, cP.y, hitBond)
                             else
                                 sketch.insertFunctionalGroup(currentTool, cP.x, cP.y, -1, false)
                             refresh()

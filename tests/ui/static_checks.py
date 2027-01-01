@@ -409,6 +409,11 @@ def pr34_review_followups_wired():
     dm = read("src/app/DocumentManager.cpp")
     require("bytes.size() > ProjectFile::MaxProjectFileBytes" in dm,
             "DocumentManager::saveDocumentProject must enforce ProjectFile::MaxProjectFileBytes before writing")
+    fd = read("dialogs/FileDialogs.qml")
+    require("DocumentManager.saveDocumentProject(" in fd and "activeSketch.saveProject(" not in fd,
+            "Save As .qtsketch must use DocumentManager.saveDocumentProject lock")
+    require("insertLibraryTemplateFused(currentTool," in read("ChemCanvas.qml"),
+            "ChemCanvas must pass full tool id to insertLibraryTemplateFused")
 
 
 def main():

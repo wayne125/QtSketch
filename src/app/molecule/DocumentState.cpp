@@ -5617,9 +5617,21 @@ double DocumentState::chooseEmptySide(double qax, double qay, double qbx, double
 
 void DocumentState::insertLibraryTemplateFused(const TemplateLibrary& lib, const QString& fgName,
                                                 double cx, double cy, BondId targetBondId) {
-    const QString bareName = fgName.startsWith(QLatin1String("LIB_")) ? fgName.mid(4) : fgName;
+    QString bareName = fgName;
+    int fgHandle = -1;
+    if (fgName.startsWith(QLatin1String("LIB_"))) {
+        const QString stripped = fgName.mid(4);
+        fgHandle = lib.libraryTemplate(stripped);
+        if (fgHandle >= 0) {
+            bareName = stripped;
+        } else {
+            fgHandle = lib.libraryTemplate(fgName);
+            if (fgHandle < 0) bareName = stripped;
+        }
+    } else {
+        fgHandle = lib.libraryTemplate(fgName);
+    }
     const QString libToolId = QStringLiteral("LIB_") + bareName;
-    int fgHandle = lib.libraryTemplate(bareName);
     int bondIdx = lib.libraryTemplateFusionBondIdx(bareName);
     // Capture as Molfile text immediately -- nothing below ever touches
     // fgHandle (TemplateLibrary's own session) again. See Global Constraints,

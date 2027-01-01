@@ -61,6 +61,7 @@ public:
     int functionalGroup(const QString& name) const;   // Indigo molecule handle, -1 if absent
     int libraryTemplate(const QString& name) const;
     int saltOrSolvent(const QString& name) const;
+    int templateHandle(const QString& name, const QString& category = QString()) const;
     int libraryTemplateFusionBondIdx(const QString& name) const;   // -1 if the template has no fusion metadata
 
     // Enumeration accessors for the picker-listing commands (sub-project 14). Each
