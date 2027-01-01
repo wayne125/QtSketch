@@ -8106,15 +8106,21 @@ static void test_phase3SnapshotLeakAndCommitMoveBytes() {
         DocumentState doc;
         doc.setUndoLimits(200, 64ULL * 1024ULL * 1024ULL);
         doc.molecule().addBenzeneRing(0.0, 0.0);
-        doc.molecule().addBenzeneRing(12.0, 0.0);
+        const QList<AtomId> ring2 = doc.molecule().addBenzeneRing(12.0, 0.0);
+        const AtomId outsideO = doc.molecule().addAtom(QStringLiteral("O"), 25.0, 0.0);
+        doc.molecule().addBond(ring2.first(), outsideO, 10);
         const QByteArray img512k(512 * 1024, 'L');
         doc.molecule().addImage(0.0, 0.0, 1.0, 1.0, img512k);
         auto structs = StructureScope::structures(doc.molecule(), doc.drawingStyle().bondLength);
-        CHECK(structs.size() == 2, "snapshotLeak: two structures present");
-        const StringResult emptyV2000 = EditableMolecule().toMolfile();
-        CHECK(emptyV2000.success && !doc.spliceStructures({structs[1]}, emptyV2000.value),
-              "snapshotLeak: empty V2000 splice returns false");
-        doc.addAtom(QStringLiteral("N"), 20.0, 0.0);
+        CHECK(structs.size() == 3, "snapshotLeak: three structures present across order-10 H-bond");
+        EditableMolecule repl;
+        repl.addAtom(QStringLiteral("N"), 0.0, 0.0);
+        const StringResult nitrogenMol = repl.toMolfile();
+        CHECK(nitrogenMol.success && !doc.spliceStructures({structs[1]}, nitrogenMol.value),
+              "snapshotLeak: post-snapshot cross-bond mismatch splice returns false");
+        CHECK(doc.molecule().atomCount() == 13,
+              "snapshotLeak: failed spliceStructures rolls back molecule atoms");
+        doc.addAtom(QStringLiteral("N"), 30.0, 0.0);
         CHECK(doc.currentHistoryBytes() < 64ULL * 1024ULL,
               "snapshotLeak: subsequent addAtom does not inherit leaked 512 KiB snapshot bytes");
         CHECK(doc.molecule().takePendingSnapshotBytes() == 0,

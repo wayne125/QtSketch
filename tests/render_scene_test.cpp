@@ -1503,6 +1503,23 @@ int main(int argc, char** argv) {
                 ChemImageProvider::releaseBatchStructures({kSaved1Keep});
                 CHECK(ChemImageProvider::storedStructureCount() == baseline,
                       "releasing remaining saved templates restores store count without evicting pinned templates");
+
+                // Catalog reload lifetime: retain new FG & MOL catalog keys before releasing previous keys.
+                const QString kCatFgShared = ChemImageProvider::retainStructure(QStringLiteral("CC(=O)O"), true);
+                const QString kCatFgOld = ChemImageProvider::retainStructure(QStringLiteral("CCC(=O)O"), true);
+                const QString kCatMolOld = ChemImageProvider::retainStructure(QStringLiteral("c1ccncc1"), false);
+                CHECK(!kCatFgShared.isEmpty() && !kCatFgOld.isEmpty() && !kCatMolOld.isEmpty() &&
+                          ChemImageProvider::storedStructureCount() == baseline + 3,
+                      "catalog v1 retains FG and MOL depictions distinctly by prefix");
+                const QString kCatFgSharedV2 = ChemImageProvider::retainStructure(QStringLiteral("CC(=O)O"), true);
+                const QString kCatMolNew = ChemImageProvider::retainStructure(QStringLiteral("c1ccoc1"), false);
+                ChemImageProvider::releaseStructures({kCatFgShared, kCatFgOld, kCatMolOld});
+                CHECK(kCatFgSharedV2 == kCatFgShared && !kCatMolNew.isEmpty() &&
+                          ChemImageProvider::storedStructureCount() == baseline + 2,
+                      "catalog reload keeps shared FG depiction while evicting replaced FG and MOL depictions");
+                ChemImageProvider::releaseStructures({kCatFgSharedV2, kCatMolNew});
+                CHECK(ChemImageProvider::storedStructureCount() == baseline,
+                      "releasing v2 catalog depictions restores store count cleanly");
             }
 
             // Cancelled async responses must still emit finished() exactly once so QML releases them.

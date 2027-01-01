@@ -449,6 +449,11 @@ def phase3_shortcuts_checks_and_clipboard_wired():
     sl = read("SelectionLayer.qml")
     require("AppPreferencesService.atomSnapRadiusPx" in sl,
             "SelectionLayer.qml must use AppPreferencesService.atomSnapRadiusPx")
+    ml = read("MoleculeLayer.qml")
+    require("AppPreferencesService.checkStereo" in ml and "onCheckStereoChanged" in ml,
+            "MoleculeLayer.qml must gate invalidStereo on AppPreferencesService.checkStereo and repaint on change")
+    require("checkStereoOn && activeSketch.primitives.bonds[j].invalidStereo" in mw,
+            "MainWindow.qml statusIssueBadge must gate invalidStereo on AppPreferencesService.checkStereo")
 
 
 def main():

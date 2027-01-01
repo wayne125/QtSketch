@@ -34,6 +34,20 @@
 #include <QPointer>
 #include "indigo.h"
 
+namespace {
+QString retainCatalogDepiction(const TemplateLibrary& lib, int handle, bool isFg, QStringList& keysOut) {
+    if (handle < 0) return QString();
+    const QString key = ChemImageProvider::retainStructure(lib.molfileText(handle), isFg);
+    if (!key.isEmpty()) keysOut.append(key);
+    return key;
+}
+
+void swapRetainedDepictionKeys(QStringList& slot, QStringList&& nextKeys) {
+    ChemImageProvider::releaseStructures(slot);
+    slot = std::move(nextKeys);
+}
+} // namespace
+
 V8Process::V8Process(QObject *parent, TemplateLibrary* templateLibrary)
     : QObject(parent), m_templateLibrary(templateLibrary) {
     m_docState = std::make_unique<DocumentState>();
@@ -171,6 +185,8 @@ void V8Process::sendCommand(const QString& cmd, const QVariantList& args) {
         }
         if (cmd == "getSaltsAndSolventsList") {
             if (!m_templateLibrary) return;
+            static QStringList s_retainedSaltsListKeys;
+            QStringList nextKeys;
             QStringList names = m_templateLibrary->saltOrSolventNames();
             QJsonArray arr;
             for (const QString& n : names) {
@@ -178,16 +194,19 @@ void V8Process::sendCommand(const QString& cmd, const QVariantList& args) {
                 o["label"] = n;
                 const int h = m_templateLibrary->saltOrSolvent(n);
                 if (h >= 0) {
-                    o["imgKey"] = ChemImageProvider::internStructure(m_templateLibrary->molfileText(h), false);
+                    o["imgKey"] = retainCatalogDepiction(*m_templateLibrary, h, false, nextKeys);
                 }
                 arr.append(o);
             }
+            swapRetainedDepictionKeys(s_retainedSaltsListKeys, std::move(nextKeys));
             emit structureReady(QStringLiteral("salts"),
                                  QString::fromUtf8(QJsonDocument(arr).toJson(QJsonDocument::Compact)));
             return;
         }
         if (cmd == "getFunctionalGroupsList") {
             if (!m_templateLibrary) return;
+            static QStringList s_retainedFgListKeys;
+            QStringList nextKeys;
             QStringList names = m_templateLibrary->functionalGroupNames();
             std::sort(names.begin(), names.end());
             QJsonArray arr;
@@ -197,16 +216,19 @@ void V8Process::sendCommand(const QString& cmd, const QVariantList& args) {
                 o["group"] = m_templateLibrary->functionalGroupGroup(n);
                 const int h = m_templateLibrary->functionalGroup(n);
                 if (h >= 0) {
-                    o["imgKey"] = ChemImageProvider::internStructure(m_templateLibrary->molfileText(h), true);
+                    o["imgKey"] = retainCatalogDepiction(*m_templateLibrary, h, true, nextKeys);
                 }
                 arr.append(o);
             }
+            swapRetainedDepictionKeys(s_retainedFgListKeys, std::move(nextKeys));
             emit structureReady(QStringLiteral("fg_list"),
                                  QString::fromUtf8(QJsonDocument(arr).toJson(QJsonDocument::Compact)));
             return;
         }
         if (cmd == "getTemplateLibraryList") {
             if (!m_templateLibrary) return;
+            static QStringList s_retainedLibListKeys;
+            QStringList nextKeys;
             QStringList names = m_templateLibrary->libraryTemplateNames();
             QJsonArray arr;
             for (const QString& n : names) {
@@ -215,10 +237,11 @@ void V8Process::sendCommand(const QString& cmd, const QVariantList& args) {
                 o["group"] = m_templateLibrary->libraryTemplateGroup(n);
                 const int h = m_templateLibrary->libraryTemplate(n);
                 if (h >= 0) {
-                    o["imgKey"] = ChemImageProvider::internStructure(m_templateLibrary->molfileText(h), false);
+                    o["imgKey"] = retainCatalogDepiction(*m_templateLibrary, h, false, nextKeys);
                 }
                 arr.append(o);
             }
+            swapRetainedDepictionKeys(s_retainedLibListKeys, std::move(nextKeys));
             emit structureReady(QStringLiteral("library_list"),
                                  QString::fromUtf8(QJsonDocument(arr).toJson(QJsonDocument::Compact)));
             return;
@@ -1011,6 +1034,7 @@ QVariantMap V8Process::getTemplateCatalog() const {
     static const TemplateLibrary* s_cachedLib = nullptr;
     static uint64_t s_cachedEpoch = 0;
     static QVariantMap s_cachedCatalog;
+    static QStringList s_retainedCatalogKeys;
     if (!m_templateLibrary) return QVariantMap();
     if (s_cachedLib == m_templateLibrary &&
         s_cachedEpoch == m_templateLibrary->reloadEpoch() &&
@@ -1018,6 +1042,7 @@ QVariantMap V8Process::getTemplateCatalog() const {
         return s_cachedCatalog;
     }
 
+    QStringList nextKeys;
     QVariantList fgItems;
     QStringList fgNames = m_templateLibrary->functionalGroupNames();
     std::sort(fgNames.begin(), fgNames.end(), [](const QString& a, const QString& b) {
@@ -1025,9 +1050,7 @@ QVariantMap V8Process::getTemplateCatalog() const {
     });
     for (const QString& n : fgNames) {
         const int h = m_templateLibrary->functionalGroup(n);
-        const QString key = h >= 0
-            ? ChemImageProvider::internStructure(m_templateLibrary->molfileText(h), true)
-            : QString();
+        const QString key = retainCatalogDepiction(*m_templateLibrary, h, true, nextKeys);
         QVariantMap item;
         item[QStringLiteral("label")] = n;
         item[QStringLiteral("displayName")] = n;
@@ -1050,9 +1073,7 @@ QVariantMap V8Process::getTemplateCatalog() const {
             libGroups.append(grp);
         }
         const int h = m_templateLibrary->libraryTemplate(n);
-        const QString key = h >= 0
-            ? ChemImageProvider::internStructure(m_templateLibrary->molfileText(h), false)
-            : QString();
+        const QString key = retainCatalogDepiction(*m_templateLibrary, h, false, nextKeys);
         QVariantMap item;
         item[QStringLiteral("label")] = n;
         item[QStringLiteral("displayName")] = formatTemplateDisplayName(n);
@@ -1092,9 +1113,7 @@ QVariantMap V8Process::getTemplateCatalog() const {
     const QStringList ssNames = m_templateLibrary->saltOrSolventNames();
     for (const QString& n : ssNames) {
         const int h = m_templateLibrary->saltOrSolvent(n);
-        const QString key = h >= 0
-            ? ChemImageProvider::internStructure(m_templateLibrary->molfileText(h), false)
-            : QString();
+        const QString key = retainCatalogDepiction(*m_templateLibrary, h, false, nextKeys);
         QVariantMap item;
         item[QStringLiteral("label")] = n;
         item[QStringLiteral("displayName")] = n;
@@ -1109,6 +1128,7 @@ QVariantMap V8Process::getTemplateCatalog() const {
     out[QStringLiteral("libraryItems")] = libItems;
     out[QStringLiteral("libraryGroups")] = libGroups;
     out[QStringLiteral("saltsAndSolvents")] = ssItems;
+    swapRetainedDepictionKeys(s_retainedCatalogKeys, std::move(nextKeys));
     s_cachedLib = m_templateLibrary;
     s_cachedEpoch = m_templateLibrary->reloadEpoch();
     s_cachedCatalog = out;

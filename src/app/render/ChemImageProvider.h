@@ -30,9 +30,14 @@ public:
     // atom connects to a parent molecule.
     static QString internStructure(const QString& data, bool isFunctionalGroup = false);
 
-    // Registers a transient SDF/batch record depiction with reference counting.
+    // Registers a lifetime-managed structure depiction with reference counting
+    // (used for template catalogs, saved templates, and SDF/batch records).
     // Matching keys are evicted from both structure store and rendered image cache
-    // once all owning batches call releaseBatchStructures() (unless also pinned).
+    // once all owners call releaseStructures() (unless also pinned).
+    static QString retainStructure(const QString& data, bool isFunctionalGroup = false);
+    static void releaseStructures(const QStringList& keys);
+
+    // Convenience wrappers for non-FG batch depictions.
     static QString retainBatchStructure(const QString& data);
     static void releaseBatchStructures(const QStringList& keys);
     static int storedStructureCount();

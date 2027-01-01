@@ -3712,6 +3712,7 @@ ApplicationWindow {
                 Rectangle {
                     id: statusIssueBadge
                     property int issueCount: {
+                        const checkStereoOn = AppPreferencesService.checkStereo;
                         if (!activeSketch || !activeSketch.primitives) return 0;
                         let count = 0;
                         if (activeSketch.primitives.atoms) {
@@ -3721,7 +3722,8 @@ ApplicationWindow {
                         }
                         if (activeSketch.primitives.bonds) {
                             for (let j = 0; j < activeSketch.primitives.bonds.length; j++) {
-                                if (activeSketch.primitives.bonds[j].checkWarning || activeSketch.primitives.bonds[j].invalidStereo) count++;
+                                if (activeSketch.primitives.bonds[j].checkWarning ||
+                                    (checkStereoOn && activeSketch.primitives.bonds[j].invalidStereo)) count++;
                             }
                         }
                         return count;
