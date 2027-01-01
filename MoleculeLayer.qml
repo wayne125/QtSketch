@@ -118,23 +118,34 @@ Item {
                         const enhGroup = showStereo && (a.stereoType === 2 || a.stereoType === 3) ? (a.stereoLabel || "") : ""
                         const cipDisplay = showStereo ? ((a.cipLabel && enhGroup) ? (a.cipLabel + " " + enhGroup) : (a.cipLabel || enhGroup)) : ""
                         const carbonForced = (carbonDisplay === "all" || (carbonDisplay === "terminal" && a.degree === 1))
+                        const implicitH = a.implicitHCount || 0
                         const isChiralCarbon = a.element === "C" && (a.charge || 0) === 0 &&
                                 !(a.isotope > 0) && !(a.radical > 0) &&
                                 !(a.explicitValence !== undefined && a.explicitValence >= 0) &&
-                                !(a.attachmentPoints > 0) && cipDisplay && !carbonForced
-                        if (isChiralCarbon && (a.implicitHCount || 0) === 0 && !docShowH &&
+                                !(a.attachmentPoints > 0) && cipDisplay !== "" && !carbonForced
+                        if (isChiralCarbon && implicitH === 0 && !docShowH &&
                                 chiralBesideBondAtoms[a.id]) {
                             return 0
                         }
+                        const subSize = Math.max(1, fontSize * 0.72)
                         let retract = marginPadPx
                         if (!isChiralCarbon) {
                             let textStr = a.label
                             if (a.isotope && a.isotope > 0) textStr = a.isotope.toString() + textStr
                             retract += root.measureCached(ctx, textStr) / 2
+                        } else if (implicitH > 0) {
+                            retract += root.measureCached(ctx, "H") / 2
+                            if (implicitH > 1) {
+                                ctx.font = atomFontWeight + subSize + "px " + atomFamilyCss
+                                retract += root.measureCached(ctx, implicitH.toString()) / 2
+                            }
                         }
-                        const subSize = Math.max(1, fontSize * 0.72)
-                        ctx.font = atomFontWeight + subSize + "px " + atomFamilyCss
-                        if (cipDisplay) retract += root.measureCached(ctx, isChiralCarbon ? cipDisplay : " " + cipDisplay) / 2
+                        const hasNonCipLabel = !isChiralCarbon || implicitH > 0
+                        const cipFloats = cipDisplay !== "" && hasNonCipLabel
+                        if (cipDisplay !== "" && !cipFloats) {
+                            ctx.font = "bold " + subSize + "px " + atomFamilyCss
+                            retract += root.measureCached(ctx, isChiralCarbon ? cipDisplay : " " + cipDisplay) / 2
+                        }
                         return retract
                     }
 

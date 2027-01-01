@@ -41,33 +41,67 @@ QHash<BondId, int> resolveKekuleIncidentOrders(const EditableMolecule& mol,
     }
     if (!hasAromatic) return out;
 
+    // Snapshot all atom/bond metadata before ScratchIndigoSession switches the
+    // thread-local Indigo session so no EditableMolecule getter runs under the
+    // scratch session ID.
+    struct SnapAtom {
+        AtomId id = -1;
+        QByteArray symbol;
+        int charge = 0;
+        int isotope = 0;
+        int explicitValence = -1;
+    };
+    struct SnapBond {
+        BondId id = -1;
+        AtomId a = -1;
+        AtomId b = -1;
+        int order = 1;
+    };
+
+    const QList<AtomId> atomIds = mol.atomIds();
+    std::vector<SnapAtom> snapAtoms;
+    snapAtoms.reserve(static_cast<size_t>(atomIds.size()));
+    for (AtomId aid : atomIds) {
+        const QString sym = mol.atomSymbol(aid);
+        snapAtoms.push_back(SnapAtom{
+            aid,
+            sym.isEmpty() ? QByteArray("C") : sym.toUtf8(),
+            mol.atomCharge(aid),
+            mol.atomIsotope(aid),
+            mol.atomExplicitValence(aid)
+        });
+    }
+
+    const QList<BondId> bondIds = mol.bondIds();
+    std::vector<SnapBond> snapBonds;
+    snapBonds.reserve(static_cast<size_t>(bondIds.size()));
+    for (BondId bid : bondIds) {
+        AtomId a = -1, b = -1;
+        if (!mol.bondEndpoints(bid, a, b)) continue;
+        snapBonds.push_back(SnapBond{bid, a, b, mol.bondOrder(bid)});
+    }
+
     ChemicalFormulaParser::detail::ScratchIndigoSession sess;
     const int tmp = indigoCreateMolecule();
     if (tmp < 0) return out;
 
     QHash<AtomId, int> atomHandles;
-    for (AtomId aid : mol.atomIds()) {
-        const QString sym = mol.atomSymbol(aid);
-        const int ah = indigoAddAtom(tmp, sym.isEmpty() ? "C" : sym.toUtf8().constData());
+    for (const SnapAtom& sa : snapAtoms) {
+        const int ah = indigoAddAtom(tmp, sa.symbol.constData());
         if (ah < 0) continue;
-        const int chg = mol.atomCharge(aid);
-        if (chg != 0) indigoSetCharge(ah, chg);
-        const int iso = mol.atomIsotope(aid);
-        if (iso > 0) indigoSetIsotope(ah, iso);
-        const int expV = mol.atomExplicitValence(aid);
-        if (expV >= 0) indigoSetExplicitValence(ah, expV);
-        atomHandles.insert(aid, ah);
+        if (sa.charge != 0) indigoSetCharge(ah, sa.charge);
+        if (sa.isotope > 0) indigoSetIsotope(ah, sa.isotope);
+        if (sa.explicitValence >= 0) indigoSetExplicitValence(ah, sa.explicitValence);
+        atomHandles.insert(sa.id, ah);
     }
 
     QHash<BondId, int> bondHandles;
-    for (BondId bid : mol.bondIds()) {
-        AtomId a = -1, b = -1;
-        if (!mol.bondEndpoints(bid, a, b)) continue;
-        const int ah = atomHandles.value(a, -1);
-        const int bh = atomHandles.value(b, -1);
+    for (const SnapBond& sb : snapBonds) {
+        const int ah = atomHandles.value(sb.a, -1);
+        const int bh = atomHandles.value(sb.b, -1);
         if (ah < 0 || bh < 0) continue;
-        const int h = indigoAddBond(ah, bh, mol.bondOrder(bid));
-        if (h >= 0) bondHandles.insert(bid, h);
+        const int h = indigoAddBond(ah, bh, sb.order);
+        if (h >= 0) bondHandles.insert(sb.id, h);
     }
 
     indigoDearomatize(tmp);

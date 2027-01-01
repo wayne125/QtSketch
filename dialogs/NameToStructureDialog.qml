@@ -183,6 +183,14 @@ TaskDialog {
                 enabled: !root.searching
                 Keys.onReturnPressed: root._triggerIdentify()
                 Keys.onEnterPressed: root._triggerIdentify()
+                Keys.onDownPressed: (event) => {
+                    if (root.candidatesModel.length > 1) {
+                        if (root.selectedIndex < 0) root.selectedIndex = 0
+                        candList.currentIndex = root.selectedIndex
+                        candList.forceActiveFocus()
+                        event.accepted = true
+                    }
+                }
             }
 
             Button {
@@ -260,7 +268,7 @@ TaskDialog {
             visible: root.candidatesModel.length > 1
             radius: 5
             color: Theme.background
-            border.color: Theme.outline
+            border.color: candList.activeFocus ? Theme.accent : Theme.outline
             border.width: 1
             clip: true
 
@@ -271,6 +279,18 @@ TaskDialog {
                 spacing: 4
                 model: root.candidatesModel
                 clip: true
+                focus: true
+                activeFocusOnTab: root.candidatesModel.length > 1
+                keyNavigationEnabled: true
+                currentIndex: root.selectedIndex
+                onCurrentIndexChanged: {
+                    if (currentIndex !== root.selectedIndex &&
+                        currentIndex >= 0 && currentIndex < root.candidatesModel.length) {
+                        root.selectedIndex = currentIndex
+                    }
+                }
+                Keys.onReturnPressed: root._loadSelectedCandidate()
+                Keys.onEnterPressed: root._loadSelectedCandidate()
                 ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
 
                 delegate: Rectangle {
@@ -356,9 +376,14 @@ TaskDialog {
                         id: candMouse
                         anchors.fill: parent
                         hoverEnabled: true
-                        onClicked: root.selectedIndex = index
+                        onClicked: {
+                            root.selectedIndex = index
+                            candList.currentIndex = index
+                            candList.forceActiveFocus()
+                        }
                         onDoubleClicked: {
                             root.selectedIndex = index
+                            candList.currentIndex = index
                             root._loadSelectedCandidate()
                         }
                     }

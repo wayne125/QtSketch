@@ -263,7 +263,7 @@ function widestGapAngle(bondAngles) {
     var best = -1, angle = 0
     for (var i = 0; i < a.length; i++) {
         var next = (i + 1 < a.length) ? a[i + 1] : a[0] + 2 * Math.PI
-        if (next - a[i] > best + 1e-6) {
+        if (next - a[i] > best + (1 / 1048576)) {
             best = next - a[i]
             angle = (next + a[i]) / 2
         }
@@ -279,13 +279,14 @@ function floatingMarkCenter(cx, cy, labelHalfW, labelHalfH, markHalfW, markHalfH
     var ang = widestGapAngle(bondAngles)
     var dx = Math.cos(ang), dy = Math.sin(ang)
     var g = (gap === undefined) ? 1 : gap
-    var alongX = (labelHalfW + markHalfW + g) / Math.max(1e-6, Math.abs(dx))
-    var alongY = (labelHalfH + markHalfH + g) / Math.max(1e-6, Math.abs(dy))
+    var alongX = (labelHalfW + markHalfW + g) / Math.max(1 / 1048576, Math.abs(dx))
+    var alongY = (labelHalfH + markHalfH + g) / Math.max(1 / 1048576, Math.abs(dy))
     var t = Math.min(alongX, alongY)
     return { x: cx + dx * t, y: cy + dy * t }
 }
 
 // True when two centre/half-extent boxes overlap (touching edges do not count).
 function boxesOverlap(ax, ay, aHalfW, aHalfH, bx, by, bHalfW, bHalfH) {
-    return Math.abs(ax - bx) < aHalfW + bHalfW - 1e-9 && Math.abs(ay - by) < aHalfH + bHalfH - 1e-9
+    return Math.abs(ax - bx) < aHalfW + bHalfW - (1 / 1073741824) &&
+           Math.abs(ay - by) < aHalfH + bHalfH - (1 / 1073741824)
 }

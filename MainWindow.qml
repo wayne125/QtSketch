@@ -1255,7 +1255,7 @@ ApplicationWindow {
             const c = window.canvasForDocId(docId)
             // Never interrupt active inline text editing or canvas gestures.
             const ma = c ? c.mouseArea : null
-            const gestureActive = !!(c && (c.isEditingText || c.isEditingFormula || c.textGestureActive || c._nudgePending ||
+            const gestureActive = !!(c && (c.isEditingText || (c.visible && c.isEditingFormula) || c.textGestureActive || c._nudgePending ||
                 (ma && (ma.isDragging || ma.rotatingSelection || ma.resizingSelection ||
                         ma.movingImage || ma.isAppControllerDragging || ma.movingSelection))))
             if (gestureActive) {

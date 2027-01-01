@@ -80,6 +80,7 @@ SubFrag parseSegment(const QString& s, int depth) {
 
             const int subTotFree = sub.graph.totalFreeVal();
             if (lastTail < 0) {
+                if (pendingBondOrder > 0) return SubFrag{};
                 if (subTotFree == 1) {
                     for (int r = 0; r < rep; ++r) {
                         pendingPrefix.append(sub);
@@ -91,14 +92,19 @@ SubFrag parseSegment(const QString& s, int depth) {
                     }
                 }
             } else {
-                const int ord = (sub.leadingBondOrder > 0) ? sub.leadingBondOrder : 1;
-                const bool divalentChain = (rep >= 2 && subTotFree == 2 && sub.leadingBondOrder == 0 &&
-                                            out.graph.freeVal(lastTail) < rep);
+                if (pendingBondOrder > 0 && sub.leadingBondOrder > 0) return SubFrag{};
+                const int ord = (pendingBondOrder > 0)
+                    ? pendingBondOrder
+                    : ((sub.leadingBondOrder > 0) ? sub.leadingBondOrder : 1);
+                const bool divalentChain = (subTotFree == 2 && sub.leadingBondOrder == 0 && ord == 1 &&
+                                            ((rep >= 2 && out.graph.freeVal(lastTail) < rep) ||
+                                             (rep == 1 && out.graph.freeVal(lastTail) == 1)));
                 if (divalentChain) {
                     for (int r = 0; r < rep; ++r) {
                         if (!attachSubToBackbone(sub, 1)) return SubFrag{};
                     }
                 } else {
+                    if (out.graph.freeVal(lastTail) < ord * rep) return SubFrag{};
                     const int subAttach = (sub.graph.freeVal(sub.head) >= ord) ? sub.head : sub.tail;
                     if (sub.graph.freeVal(subAttach) < ord) return SubFrag{};
                     for (int r = 0; r < rep; ++r) {

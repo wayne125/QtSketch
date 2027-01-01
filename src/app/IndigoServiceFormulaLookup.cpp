@@ -25,9 +25,13 @@ QString layoutSmilesLocal(const QString &smiles, const QString &title, QString *
             if (errOut) *errOut = QString::fromUtf8(indigoGetLastError());
         } else {
             if (!title.isEmpty()) indigoSetName(m, title.toUtf8().constData());
-            indigoLayout(m);
-            const char *mf = indigoMolfile(m);
-            if (mf) molfile = QString::fromUtf8(mf);
+            if (indigoLayout(m) < 0) {
+                if (errOut) *errOut = QString::fromUtf8(indigoGetLastError());
+            } else {
+                const char *mf = indigoMolfile(m);
+                if (mf) molfile = QString::fromUtf8(mf);
+                else if (errOut) *errOut = QString::fromUtf8(indigoGetLastError());
+            }
             indigoFree(m);
         }
     } catch (...) {
@@ -66,6 +70,24 @@ QList<NameToStructure::FormulaCandidate> mergeCandidates(
         }
     }
     return merged;
+}
+
+void emitSingleCandidateResult(const QPointer<IndigoService> &target,
+                               const QVariantList &vlist,
+                               const NameToStructure::FormulaCandidate &c,
+                               int requestId) {
+    QString layErr;
+    const QString mf = layoutSmilesLocal(c.smiles, c.title, &layErr);
+    emitOnGuiThread(target, [vlist, mf, layErr, c, requestId](IndigoService *svc) {
+        if (!mf.isEmpty()) {
+            emit svc->nameOrFormulaIdentified(vlist, mf, c.title, c.source, QString(), requestId);
+        } else {
+            const QString err = layErr.isEmpty()
+                ? QStringLiteral("Failed to lay out structure for \"%1\".").arg(c.title)
+                : layErr;
+            emit svc->nameOrFormulaIdentified({}, QString(), QString(), QString(), err, requestId);
+        }
+    });
 }
 
 } // namespace
@@ -158,8 +180,7 @@ void IndigoService::identifyNameOrFormula(const QString &query, bool allowOnline
                 const unsigned long long sid = indigoAllocSessionId();
                 indigoSetSessionId(sid);
                 const int m = indigoNameToStructure(trimmed.toUtf8().constData(), nullptr);
-                if (m >= 0 && indigoCountAtoms(m) > 0) {
-                    indigoLayout(m);
+                if (m >= 0 && indigoCountAtoms(m) > 0 && indigoLayout(m) >= 0) {
                     const char *mf = indigoMolfile(m);
                     if (mf) indigoMol = QString::fromUtf8(mf);
                 }
@@ -199,11 +220,7 @@ void IndigoService::identifyNameOrFormula(const QString &query, bool allowOnline
         if (!effectiveAllowOnline) {
             if (offlineFormulaHits.size() == 1) {
                 const auto &c = offlineFormulaHits.first();
-                const QString mf = layoutSmilesLocal(c.smiles, c.title);
-                const QVariantList vlist = candidatesToVariantList(offlineFormulaHits);
-                emitOnGuiThread(self, [vlist, mf, c, requestId](IndigoService *s) {
-                    emit s->nameOrFormulaIdentified(vlist, mf, c.title, c.source, QString(), requestId);
-                });
+                emitSingleCandidateResult(self, candidatesToVariantList(offlineFormulaHits), c, requestId);
                 return;
             }
             if (offlineFormulaHits.size() > 1) {
@@ -242,10 +259,7 @@ void IndigoService::identifyNameOrFormula(const QString &query, bool allowOnline
                     if (offlineFormulaHits.size() == 1) {
                         const auto c = offlineFormulaHits.first();
                         (void)QtConcurrent::run([guard, vlist, c, requestId]() {
-                            const QString mf = layoutSmilesLocal(c.smiles, c.title);
-                            emitOnGuiThread(guard, [vlist, mf, c, requestId](IndigoService *svc) {
-                                emit svc->nameOrFormulaIdentified(vlist, mf, c.title, c.source, QString(), requestId);
-                            });
+                            emitSingleCandidateResult(guard, vlist, c, requestId);
                         });
                     } else {
                         emit guard->nameOrFormulaIdentified(vlist, QString(), hillKey, QStringLiteral("offline_index"), QString(), requestId);
@@ -342,10 +356,7 @@ void IndigoService::identifyNameOrFormula(const QString &query, bool allowOnline
                     if (merged.size() == 1) {
                         const auto c = merged.first();
                         (void)QtConcurrent::run([guard, vlist, c, requestId]() {
-                            const QString mf = layoutSmilesLocal(c.smiles, c.title);
-                            emitOnGuiThread(guard, [vlist, mf, c, requestId](IndigoService *svc) {
-                                emit svc->nameOrFormulaIdentified(vlist, mf, c.title, c.source, QString(), requestId);
-                            });
+                            emitSingleCandidateResult(guard, vlist, c, requestId);
                         });
                     } else {
                         emit guard->nameOrFormulaIdentified(vlist, QString(), hillKey, QStringLiteral("pubchem"), QString(), requestId);

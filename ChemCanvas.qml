@@ -110,6 +110,7 @@ Item {
     onVisibleChanged: {
         if (!visible) {
             commitInlineTextEdit()
+            cancelInlineFormulaEdit()
             _commitNudge()
             mouse.resetLocalGestureFlags()
             if (sketch) sketch.cancelLiveDrag()

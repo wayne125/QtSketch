@@ -496,9 +496,9 @@ def text_format_bar_has_no_binding_loop():
 
 def theme_qml_declared_names():
     src = read("Theme.qml")
-    names = set(re.findall(r"^\s*(?:readonly\s+)?property\s+[\w<>.]+\s+(\w+)", src, re.M))
-    names |= set(re.findall(r"^\s*function\s+(\w+)", src, re.M))
-    names |= set(re.findall(r"^\s*signal\s+(\w+)", src, re.M))
+    names = set(re.findall(r"^\s*(?:readonly\s+)?property\s+[\w<>.]+\s+(\w+)", src, re.MULTILINE))
+    names |= set(re.findall(r"^\s*function\s+(\w+)", src, re.MULTILINE))
+    names |= set(re.findall(r"^\s*signal\s+(\w+)", src, re.MULTILINE))
     return names
 
 

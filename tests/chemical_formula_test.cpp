@@ -372,6 +372,24 @@ static void test_condensedFormulasStandaloneAndSubstituent(const TemplateLibrary
         CHECK(neoDoc.applyTypedFormula(lib, neoDoc.molecule().atomIds()[1], QStringLiteral("C(CH3)3"), 1.5, 0.0, true, &err) &&
                   docCanonSmiles(neoDoc) == canonOfSmiles("CC(C)(C)C"),
               "substituent C(CH3)3 on methyl builds branched neopentane connectivity");
+
+        // Parenthesized divalent chain with repeat 1 and explicit bond orders before '('
+        DocumentState propDoc;
+        CHECK(propDoc.applyTypedFormula(lib, -1, QStringLiteral("CH3(CH2)1CH3"), 0.0, 0.0, true, &err) &&
+                  docCanonSmiles(propDoc) == canonOfSmiles("CCC"),
+              "standalone CH3(CH2)1CH3 parses as propane");
+        DocumentState ethDoc;
+        CHECK(ethDoc.applyTypedFormula(lib, -1, QStringLiteral("CH2=(CH2)"), 0.0, 0.0, true, &err) &&
+                  docCanonSmiles(ethDoc) == canonOfSmiles("C=C"),
+              "standalone CH2=(CH2) parses as ethene");
+        DocumentState ethaneDoc;
+        CHECK(ethaneDoc.applyTypedFormula(lib, -1, QStringLiteral("CH3(CH3)"), 0.0, 0.0, true, &err) &&
+                  docCanonSmiles(ethaneDoc) == canonOfSmiles("CC"),
+              "standalone CH3(CH3) parses as ethane");
+        CHECK(!ChemicalFormulaParser::resolveStandalone(QStringLiteral("CH3=(CH3)"), &lib).isValid(),
+              "invalid over-valent CH3=(CH3) is rejected");
+        CHECK(!ChemicalFormulaParser::resolveStandalone(QStringLiteral("C=(=O)O"), &lib).isValid(),
+              "conflicting double-bond syntax C=(=O)O is rejected");
     }
 
     // Aromatic bond (order 4) replacement, document placement limits (+-5000), stale target rejection, DoS guard
