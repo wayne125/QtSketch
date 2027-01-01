@@ -52,10 +52,12 @@ QString V8Process::docFontFamily() const {
     return !ds.captionFontFamily.trimmed().isEmpty() ? ds.captionFontFamily : ds.fontFamily;
 }
 
-int V8Process::docFontSize() const {
+double V8Process::docFontSize() const {
     const DrawingStyle& ds = m_docState->drawingStyle();
-    const double pt = ds.captionFontSizePt > 0.0 ? ds.captionFontSizePt : ds.effectiveAtomFontSizePt();
-    return std::max(1, qRound(pt));
+    const double pt = (std::isfinite(ds.captionFontSizePt) && ds.captionFontSizePt > 0.0)
+        ? ds.captionFontSizePt
+        : ds.effectiveAtomFontSizePt();
+    return (std::isfinite(pt) && pt > 0.0) ? std::max(1.0, pt) : 10.0;
 }
 
 bool V8Process::docMonochrome() const {
@@ -1136,10 +1138,10 @@ void V8Process::moveText(int id, double x, double y) {
 void V8Process::deleteText(int id) {
     m_docState->deleteText(id); applyLocalState(); return;
 }
-void V8Process::setDefaultFontStyle(const QString& fontFamily, int fontSize) {
+void V8Process::setDefaultFontStyle(const QString& fontFamily, double fontSize) {
     DrawingStyle s = m_docState->drawingStyle();
     if (!fontFamily.trimmed().isEmpty()) s.captionFontFamily = fontFamily.trimmed();
-    if (fontSize >= 6 && fontSize <= 72) s.captionFontSizePt = static_cast<double>(fontSize);
+    if (std::isfinite(fontSize) && fontSize >= 4.0 && fontSize <= 72.0) s.captionFontSizePt = fontSize;
     m_docState->setDrawingStyle(s);
     applyLocalState();
 }

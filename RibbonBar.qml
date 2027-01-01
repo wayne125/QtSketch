@@ -652,7 +652,7 @@ Rectangle {
                                             if (root._hasTextTarget && root._activeCanvas) {
                                                 root._activeCanvas.applyTextStylePatch({ fontFamily: currentText })
                                             } else if (root._activeSketch) {
-                                                root._activeSketch.setDefaultFontStyle(currentText, Math.round(root._docFontSize))
+                                                root._activeSketch.setDefaultFontStyle(currentText, root._docFontSize)
                                             }
                                         }
                                         Binding on currentIndex {
@@ -667,7 +667,7 @@ Rectangle {
                                         font { pixelSize: 11; family: Theme.fontFamily }
                                         focusPolicy: Qt.TabFocus
                                         model: root._fontSizePresets
-                                        displayText: Math.round(root._curFontSize) + " pt"
+                                        displayText: TextFormatting.formatFontSizePt(root._curFontSize) + " pt"
                                         enabled: !!root._activeSketch && !root._isBusy
                                         Accessible.name: "Font size"
                                         ToolTip.visible: hovered
@@ -678,7 +678,7 @@ Rectangle {
                                             if (root._hasTextTarget && root._activeCanvas) {
                                                 root._activeCanvas.applyTextStylePatch({ fontSize: sz })
                                             } else if (root._activeSketch) {
-                                                root._activeSketch.setDefaultFontStyle(root._docFontFamily, Math.round(sz))
+                                                root._activeSketch.setDefaultFontStyle(root._docFontFamily, sz)
                                             }
                                         }
                                         Binding on currentIndex {

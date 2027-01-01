@@ -31,7 +31,7 @@ class V8Process : public QObject {
     // through applyLocalState(), which emits bondLengthChanged().
     Q_PROPERTY(double bondLength READ bondLength NOTIFY bondLengthChanged)
     Q_PROPERTY(QString docFontFamily READ docFontFamily NOTIFY drawingStyleChanged)
-    Q_PROPERTY(int docFontSize READ docFontSize NOTIFY drawingStyleChanged)
+    Q_PROPERTY(double docFontSize READ docFontSize NOTIFY drawingStyleChanged)
     Q_PROPERTY(bool docMonochrome READ docMonochrome NOTIFY drawingStyleChanged)
     Q_PROPERTY(bool docShowExplicitH READ docShowExplicitH NOTIFY drawingStyleChanged)
     Q_PROPERTY(QVariantMap drawingStyleMap READ drawingStyleMap NOTIFY drawingStyleChanged)
@@ -55,7 +55,7 @@ public:
     void setOverlayState(const QVariantMap& state);
     double bondLength() const;
     QString docFontFamily() const;
-    int docFontSize() const;
+    double docFontSize() const;
     bool docMonochrome() const;
     bool docShowExplicitH() const;
     QVariantMap drawingStyleMap() const;
@@ -171,7 +171,7 @@ public:
     Q_INVOKABLE void setTextStyle(int id, const QVariantMap& stylePatch);
     Q_INVOKABLE void moveText(int id, double x, double y);
     Q_INVOKABLE void deleteText(int id);
-    Q_INVOKABLE void setDefaultFontStyle(const QString& fontFamily, int fontSize);
+    Q_INVOKABLE void setDefaultFontStyle(const QString& fontFamily, double fontSize = 0.0);
     Q_INVOKABLE void addImage(const QString& base64DataUri, double cx, double cy, double halfW, double halfH);
     Q_INVOKABLE void deleteImage(int id);
 

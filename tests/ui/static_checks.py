@@ -337,6 +337,8 @@ def pr32_settings_review_fixes():
             "Settings Apply must use the single-undo-step applyDocumentSettings")
     require("doc.setPageSettings(" not in applied and "doc.applyDrawingStyleWithRescale(" not in applied,
             "Settings Apply must not issue separate style and page commands")
+    require("Q_PROPERTY(double docFontSize " in read("src/v8_process.h"), "docFontSize property must preserve fractional pt")
+    require("double V8Process::docFontSize() const" in read("src/v8_process.cpp"), "docFontSize getter must return double")
     require("rescaleExisting: settingsDialog.rescaleExisting" in sd,
             "PreviewCanvas must follow the dialog's rescaleExisting flag")
     require("_unitMax(20.0)" not in sd and "_unitMax(6.0)" in sd,

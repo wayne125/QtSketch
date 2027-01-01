@@ -272,6 +272,8 @@ static void test_textFormatting() {
           "toggleFormulaSubscripts toggles formula subscripts back to ASCII");
     CHECK(run(js, "insertAtSelection('H2O', 3, 3, ' →').text") == QString::fromUtf8("H2O →"),
           "insertAtSelection inserts snippet cleanly");
+    CHECK(run(js, "effectiveFontSizePt(null, 10.5) === 10.5 && formatFontSizePt(10) === '10' && formatFontSizePt(10.5) === '10.5' && formatFontSizePt(11.4) === '11.4'") == QLatin1String("true"),
+          "effectiveFontSizePt and formatFontSizePt preserve fractional point sizes");
     CHECK(run(js, "Math.abs(effectivePixelSize(20, 7.6, 1.0, 8.0, 24.0) - 16.0) < 1e-6") == QLatin1String("true"),
           "effectivePixelSize scales linearly from 10pt baseline");
     CHECK(run(js, "cssFontString(true, true, 12, 'Times New Roman')") == QLatin1String("italic bold 12px \"Times New Roman\", sans-serif"),

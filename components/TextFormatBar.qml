@@ -202,7 +202,7 @@ Rectangle {
             font.pixelSize: Theme.fontSizeCaption
             focusPolicy: Qt.NoFocus
             model: root.sizePresets
-            displayText: Math.round(root.curFontSize) + " pt"
+            displayText: TextFormatting.formatFontSizePt(root.curFontSize) + " pt"
             onActivated: {
                 const sz = Number(currentText)
                 if (!isNaN(sz) && sz > 0) {

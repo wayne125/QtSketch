@@ -36,6 +36,12 @@ function effectiveFontSizePt(t, docFontSize) {
     return 10
 }
 
+function formatFontSizePt(pt) {
+    var v = (pt && pt > 0) ? Number(pt) : 10
+    var tenths = Math.round(v * 10)
+    return (tenths % 10 === 0) ? String(tenths / 10) : (tenths / 10).toFixed(1)
+}
+
 function effectivePixelSize(pt, baseFontSize, scale, fontSizeMin, fontSizeMax) {
     var effPt = (pt && pt > 0) ? pt : 10
     var minPx = (fontSizeMin !== undefined) ? fontSizeMin : 8.0
