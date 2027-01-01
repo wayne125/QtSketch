@@ -440,6 +440,8 @@ def phase3_shortcuts_checks_and_clipboard_wired():
         require(bare not in mw, f"bare-letter tool Shortcut still shadows hover keys in MainWindow.qml: {bare}")
     require('AppPreferencesService.validationMode === "live"' in mw,
             "MainWindow.qml must guard live checkStructure on validationMode === 'live'")
+    for stale in ('"Save (Ctrl+S)"', '"Options (Ctrl+,)"', 'shortcutHint: "Ctrl+S"', 'shortcutHint: "Ctrl+,"'):
+        require(stale not in mw and stale not in read("RibbonBar.qml"), f"hardcoded shortcut hint {stale}")
     cc = read("ChemCanvas.qml")
     for token in ("ShortcutRegistry.resolveCanvasKey(", 'AppPreferencesService.wheelMode === "pan"',
                   "AppPreferencesService.wheelZoomFactor"):

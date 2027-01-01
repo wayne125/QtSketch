@@ -56,7 +56,9 @@ Item {
         visible: false
         textFormat: Text.PlainText
         font: editorArea.font
-        text: editorArea.text.length > 0 ? (editorArea.text + " ") : "M"
+        text: (editorArea.preeditText && editorArea.preeditText.length > 0)
+            ? TextFormatting.composeProbeText(editorArea.text, editorArea.preeditText, editorArea.cursorPosition)
+            : (editorArea.text.length > 0 ? (editorArea.text + " ") : "M")
     }
 
     function setFontFamily(fam) {

@@ -278,6 +278,24 @@ static void test_textFormatting() {
           "effectivePixelSize scales linearly from 10pt baseline");
     CHECK(run(js, "cssFontString(true, true, 12, 'Times New Roman')") == QLatin1String("italic bold 12px \"Times New Roman\", sans-serif"),
           "cssFontString quotes multi-word family name");
+    CHECK(run(js, "composeProbeText('', '', 0) === 'M' && composeProbeText('', 'あいう', 0) === 'あいう ' && composeProbeText('A\\nBC', 'XYZ', 1) === 'AXYZ\\nBC ' && composeProbeText('Hi', null, NaN) === 'Hi '") == QLatin1String("true"),
+          "composeProbeText splices IME preeditText at cursor and preserves empty fallback");
+    run(js,
+        "var cm = {};"
+        "cm = recordCheckRequest(cm, 1, 0, true, 1, 0);"
+        "var curCfg = 1;"
+        "var expId = 2;"
+        "cm = recordCheckRequest(cm, 2, 1, true, expId, 0);"
+        "for (var q = 3; q <= 75; ++q) { cm = recordCheckRequest(cm, q, 1, false, expId, 10); }"
+        "var showA = canShowCheckFinished(cm, 1, expId, curCfg);"
+        "var repA = consumeCheckIssuesReply(cm, 1, expId, curCfg);"
+        "var showB = canShowCheckFinished(cm, 2, expId, curCfg);"
+        "var repB = consumeCheckIssuesReply(cm, 2, expId, curCfg);"
+        "var repMissing = consumeCheckIssuesReply(cm, 999, 0, curCfg);"
+        "var liveKept = (cm[10] !== undefined && cm[10].rev === 1);"
+        "var repLiveStale = consumeCheckIssuesReply(cm, 10, 0, 2);");
+    CHECK(run(js, "!showA && repA.kind === 'ignore' && !repA.clearExplicit && !repA.clearPending && showB && repB.kind === 'explicit' && repB.rev === 1 && repMissing.kind === 'ignore' && liveKept && repLiveStale.kind === 'ignore'") == QLatin1String("true"),
+          "check tracker rejects superseded/evicted/missing/stale replies fail-closed without touching active check");
 }
 
 static void test_biopolymerUi() {

@@ -89,6 +89,9 @@ QtObject {
         if (!isMac || !seq) return seq
         return seq.replace(/Ctrl\+Shift\+/g, "\u21E7\u2318").replace(/Ctrl\+/g, "\u2318")
     }
+    function formatShortcutTip(label, seq) {
+        return seq ? (label + " (" + formatShortcut(seq) + ")") : label
+    }
     // Prefer Windows 11 Segoe Fluent Icons, fall back to Windows 10 Segoe MDL2
     // Assets (which shares every Segoe codepoint used below), and finally to
     // the bundled Material Design Icons font on Linux/macOS or stripped Windows.

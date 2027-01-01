@@ -17,6 +17,13 @@ ApplicationWindow {
     property alias messageDialogsGroup: messageDialogsGroup
     property alias settingsDialogsGroup: settingsDialogsGroup
 
+    function _sc(actionId) {
+        return ShortcutRegistry.revision >= 0 ? ShortcutRegistry.sequenceFor(actionId) : ""
+    }
+    function _scTip(label, actionId) {
+        return Theme.formatShortcutTip(label, window._sc(actionId))
+    }
+
     // Windows uses a custom frameless Fluent caption bar; macOS and Linux use
     // native OS window decorations (macOS traffic-light buttons, desktop WM chrome).
     flags: Theme.isWindows ? (Qt.Window | Qt.FramelessWindowHint) : Qt.Window
@@ -98,7 +105,7 @@ ApplicationWindow {
                 spacing: 2
                 IconCell {
                     iconSource: "icons/save.svg"
-                    tip: "Save (Ctrl+S)"
+                    tip: window._scTip("Save", "app.save")
                     cellWidth: 28
                     cellHeight: 28
                     iconSize: 15
@@ -107,7 +114,7 @@ ApplicationWindow {
                 }
                 IconCell {
                     iconSource: "icons/undo.svg"
-                    tip: "Undo (Ctrl+Z)"
+                    tip: window._scTip("Undo", "app.undo")
                     cellWidth: 28
                     cellHeight: 28
                     iconSize: 15
@@ -116,7 +123,7 @@ ApplicationWindow {
                 }
                 IconCell {
                     iconSource: "icons/redo.svg"
-                    tip: "Redo (Ctrl+Y)"
+                    tip: window._scTip("Redo", "app.redo")
                     cellWidth: 28
                     cellHeight: 28
                     iconSize: 15
@@ -157,7 +164,7 @@ ApplicationWindow {
             CaptionButton {
                 glyph: Theme.icon(0xE713, 0xF0493)                       // Settings gear
                 Accessible.name: "Application Options"
-                ToolTip.text: "Options (Ctrl+,)"
+                ToolTip.text: window._scTip("Options", "app.options")
                 ToolTip.visible: hovered
                 ToolTip.delay: 500
                 onClicked: window.openAppOptions(0)
@@ -716,17 +723,14 @@ ApplicationWindow {
         _calcTags = t
         return id
     }
-    function _recordCheckConfigRev(id) {
-        const cm = window._checkConfigRevByReq
-        cm[id] = window._validationConfigRev
-        const cutoff = id - 32
-        for (const k in cm) {
-            const num = Number(k)
-            if (num <= cutoff && num !== window._explicitCheckReqId) {
-                delete cm[k]
-            }
-        }
-        window._checkConfigRevByReq = cm
+    function _recordCheckConfigRev(id, isExplicit) {
+        window._checkConfigRevByReq = TextFormatting.recordCheckRequest(
+            window._checkConfigRevByReq,
+            id,
+            window._validationConfigRev,
+            !!isExplicit,
+            window._explicitCheckReqId,
+            window._calcLatest)
     }
     // Canvas for a calc reply, or null when the reply is stale or its document changed.
     function calcTarget(id, isCalc) {
@@ -2056,13 +2060,23 @@ ApplicationWindow {
                     checkFailed = true
                     checkValid = false
                 }
-                if (requestId > 0 && requestId === window._explicitCheckReqId) {
-                    window._explicitCheckReqId = 0
+                const decision = TextFormatting.consumeCheckIssuesReply(
+                    window._checkConfigRevByReq,
+                    requestId,
+                    window._explicitCheckReqId,
+                    window._validationConfigRev)
+                if (decision.clearExplicit) window._explicitCheckReqId = 0
+                if (decision.kind === "ignore") {
+                    if (decision.clearPending) {
+                        const target = window.calcTarget(requestId, false)
+                        if (target && target.sketch) target.sketch.clearPendingJob("check")
+                    }
+                    return
+                }
+                if (decision.kind === "explicit") {
                     const target = window.calcTarget(requestId, false)
-                    if (!activeCanvas || target !== activeCanvas || !activeSketch) return
-                    const reqCfgRev = window._checkConfigRevByReq[requestId]
-                    if (reqCfgRev !== undefined && reqCfgRev !== window._validationConfigRev) {
-                        activeSketch.clearPendingJob("check")
+                    if (!activeCanvas || target !== activeCanvas || !activeSketch) {
+                        if (target && target.sketch) target.sketch.clearPendingJob("check")
                         return
                     }
                     if (checkFailed) {
@@ -2074,16 +2088,14 @@ ApplicationWindow {
                         activeSketch.setCheckIssues(structuredJson)
                         window._checkedDocId = DocumentManager.activeDocId
                         window._checkedRev = activeSketch.editRevision()
-                        window._checkedConfigRev = reqCfgRev !== undefined ? reqCfgRev : window._validationConfigRev
+                        window._checkedConfigRev = decision.rev
                         window._checkedValid = checkValid
                         window._activeEditRev = window._checkedRev
                     }
                     return
                 }
-                if (!activeCanvas || window.calcTarget(requestId, requestId === window._calcLatest) !== activeCanvas) return
+                if (!activeCanvas || window.calcTarget(requestId, true) !== activeCanvas) return
                 if (AppPreferencesService.validationMode !== "live") return
-                const reqCfgRev = window._checkConfigRevByReq[requestId]
-                if (reqCfgRev !== undefined && reqCfgRev !== window._validationConfigRev) return
                 if (DocumentManager.activeDocId === window._lastExplicitCheckDocId &&
                     activeSketch && activeSketch.editRevision() === window._lastExplicitCheckRev &&
                     requestId < window._lastExplicitCheckReqId) return
@@ -2092,7 +2104,7 @@ ApplicationWindow {
                     activeSketch.setCheckIssues(structuredJson)
                     window._checkedDocId = DocumentManager.activeDocId
                     window._checkedRev = activeSketch.editRevision()
-                    window._checkedConfigRev = reqCfgRev !== undefined ? reqCfgRev : window._validationConfigRev
+                    window._checkedConfigRev = decision.rev
                     window._checkedValid = checkValid
                     window._activeEditRev = window._checkedRev
                 }
@@ -2112,16 +2124,14 @@ ApplicationWindow {
             function onCheckFinished(requestId, report) {
                 // Inline check warnings (badges, red bonds) are driven by checkIssuesReady,
                 // which fires AFTER checkFinished (IndigoServiceAnalysis.cpp:213, 300-301),
-                // so _explicitCheckReqId is cleared in onCheckIssuesReady, not here.
-                if (requestId <= 0 || requestId !== window._explicitCheckReqId) return
+                // so _explicitCheckReqId and the tracked entry are cleaned up in onCheckIssuesReady.
+                if (!TextFormatting.canShowCheckFinished(
+                        window._checkConfigRevByReq,
+                        requestId,
+                        window._explicitCheckReqId,
+                        window._validationConfigRev)) return
                 const target = window.calcTarget(requestId, false)
                 if (!target || target !== activeCanvas) return
-                const reqCfgRev = window._checkConfigRevByReq[requestId]
-                if (reqCfgRev !== undefined && reqCfgRev !== window._validationConfigRev) {
-                    window._explicitCheckReqId = 0
-                    if (activeSketch) activeSketch.clearPendingJob("check")
-                    return
-                }
                 taskDialogsGroup.checkResultDialog.reportText = report
                 taskDialogsGroup.checkResultDialog.open()
             }
@@ -2298,14 +2308,14 @@ ApplicationWindow {
                     window._lastExplicitCheckReqId = reqId;
                     window._lastExplicitCheckDocId = DocumentManager.activeDocId;
                     window._lastExplicitCheckRev = activeSketch ? activeSketch.editRevision() : -1;
-                    window._recordCheckConfigRev(reqId);
+                    window._recordCheckConfigRev(reqId, true);
                     indigoSvc.checkStructure(data, reqId);
                 },
                 calc_props: (data) => {
                     const calcId = window.newCalcRequest(true);
                     indigoSvc.calcStereoDescriptors(data, calcId);
                     if (AppPreferencesService.validationMode === "live") {
-                        window._recordCheckConfigRev(calcId);
+                        window._recordCheckConfigRev(calcId, false);
                         indigoSvc.checkStructure(data, calcId);
                     }
                     if (activeSketch) {
@@ -2624,7 +2634,7 @@ ApplicationWindow {
                 text: Theme.icon(0xE710, 0xF0415)
                 font { family: Theme.fontIcons; pixelSize: Theme.iconSize }
                 Accessible.name: "New document"
-                ToolTip.text: "New document"
+                ToolTip.text: window._scTip("New document", "app.new_doc")
                 ToolTip.visible: hovered
                 ToolTip.delay: 500
                 onClicked: window.addDocumentFlushed()

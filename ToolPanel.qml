@@ -2,9 +2,17 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 import QtCore
+import Sketch.App
 
 Rectangle {
     id: root
+
+    function _sc(actionId) {
+        return ShortcutRegistry.revision >= 0 ? ShortcutRegistry.sequenceFor(actionId) : ""
+    }
+    function _scTip(label, actionId) {
+        return Theme.formatShortcutTip(label, root._sc(actionId))
+    }
 
     property string currentTool: "SELECT"
     property var win: undefined
@@ -49,8 +57,8 @@ Rectangle {
                 showAccentBar: true
                 currentTool: root.currentTool
                 variants: [
-                    { id: "SELECT",          icon: "select.svg",          tip: "Selection tool (S)" },
-                    { id: "SELECT_LASSO",    icon: "select-lasso.svg",    tip: "Lasso select tool - freeform selection" },
+                    { id: "SELECT",          icon: "select.svg",          tip: root._scTip("Selection tool", "tool.select") },
+                    { id: "SELECT_LASSO",    icon: "select-lasso.svg",    tip: root._scTip("Lasso select tool - freeform selection", "tool.lasso") },
                     { id: "SELECT_FRAGMENT", icon: "select-fragment.svg", tip: "Fragment Selection tool" },
                     { id: "SELECT_RING",     icon: "select-ring.svg",     tip: "Ring Selection tool" },
                     { id: "SELECT_CHAIN",    icon: "select-chain.svg",    tip: "Chain Selection tool" }
@@ -61,7 +69,7 @@ Rectangle {
                 Layout.alignment: Qt.AlignHCenter
                 iconSource: "icons/erase.svg"
                 showAccentBar: true
-                tip: "Erase tool (E)"
+                tip: root._scTip("Erase tool", "tool.erase")
                 selected: root.currentTool === "ERASE"
                 onClicked: root.toolSelected("ERASE")
             }
@@ -69,7 +77,7 @@ Rectangle {
                 Layout.alignment: Qt.AlignHCenter
                 iconSource: "icons/hand.svg"
                 showAccentBar: true
-                tip: "Hand tool - drag to pan canvas (H)"
+                tip: root._scTip("Hand tool - drag to pan canvas", "tool.hand")
                 selected: root.currentTool === "HAND"
                 onClicked: root.toolSelected("HAND")
             }
@@ -79,7 +87,7 @@ Rectangle {
                 showAccentBar: true
                 currentTool: root.currentTool
                 variants: [
-                    { id: "BOND_1",      icon: "single_bond.svg", tip: "Single bond (B)" },
+                    { id: "BOND_1",      icon: "single_bond.svg", tip: root._scTip("Single bond", "tool.bond_1") },
                     { id: "BOND_2",      icon: "double_bond.svg", tip: "Double bond" },
                     { id: "BOND_3",      icon: "triple_bond.svg", tip: "Triple bond" },
                     { id: "BOND_UP",     icon: "up_bond.svg",     tip: "Wedge bond" },
@@ -92,7 +100,7 @@ Rectangle {
                 Layout.alignment: Qt.AlignHCenter
                 iconSource: "icons/chain.svg"
                 showAccentBar: true
-                tip: "Draw carbon chain (drag)"
+                tip: root._scTip("Draw carbon chain (drag)", "tool.chain")
                 selected: root.currentTool === "CHAIN"
                 onClicked: root.toolSelected("CHAIN")
             }
@@ -104,7 +112,7 @@ Rectangle {
                 variants: [
                     // template-N files are in Ketcher's palette order, not ring size:
                     // 0=benzene, 2=hexagon, 3=pentagon, 5=square, 4=triangle
-                    { id: "TEMPLATE_BENZENE", icon: "template-0.svg", tip: "Benzene (R)" },
+                    { id: "TEMPLATE_BENZENE", icon: "template-0.svg", tip: root._scTip("Benzene", "tool.benzene") },
                     { id: "LIB_Pyridine",     icon: "pyridine.svg",   tip: "Pyridine" },
                     { id: "TEMPLATE_6",       icon: "template-2.svg", tip: "Cyclohexane" },
                     { id: "TEMPLATE_5",       icon: "template-3.svg", tip: "Cyclopentane" },
@@ -155,7 +163,7 @@ Rectangle {
                 showAccentBar: true
                 currentTool: root.currentTool
                 variants: [
-                    { id: "TEXT",        icon: "text.svg",           tip: "Text annotation (click canvas)" },
+                    { id: "TEXT",        icon: "text.svg",           tip: root._scTip("Text annotation (click canvas)", "tool.text") },
                     { id: "TEXT_NUMBER", icon: "text-numbering.svg", tip: "Auto-numbering annotation" }
                 ]
                 onToolSelected: (id) => root.toolSelected(id)
@@ -178,7 +186,7 @@ Rectangle {
                 showAccentBar: true
                 currentTool: root.currentTool
                 variants: [
-                    { id: "RXN_ARROW",       icon: "reaction-arrow-open-angle.svg", tip: "Reaction Arrow" },
+                    { id: "RXN_ARROW",       icon: "reaction-arrow-open-angle.svg", tip: root._scTip("Reaction Arrow", "tool.rxn_arrow") },
                     { id: "MULTITAIL_ARROW", icon: "reaction-arrow-multitail.svg",  tip: "Multi-tail Arrow" }
                 ]
                 onToolSelected: (id) => root.toolSelected(id)
@@ -187,7 +195,7 @@ Rectangle {
                 Layout.alignment: Qt.AlignHCenter
                 iconSource: "icons/reaction-plus.svg"
                 showAccentBar: true
-                tip: "Reaction Plus"
+                tip: root._scTip("Reaction Plus", "tool.rxn_plus")
                 selected: root.currentTool === "RXN_PLUS"
                 onClicked: root.toolSelected("RXN_PLUS")
             }

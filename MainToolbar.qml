@@ -1,11 +1,19 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
+import Sketch.App
 import "js/Selection.js" as Selection
 
 Rectangle {
     id: root
     required property var win
+
+    function _sc(actionId) {
+        return ShortcutRegistry.revision >= 0 ? ShortcutRegistry.sequenceFor(actionId) : ""
+    }
+    function _scTip(label, actionId) {
+        return Theme.formatShortcutTip(label, root._sc(actionId))
+    }
 
     Layout.fillWidth: true
     Layout.preferredHeight: Theme.toolbarHeight + 6
@@ -38,8 +46,8 @@ Rectangle {
             spacing: 4
             Repeater {
                 model: [
-                    { id: "OPEN", icon: "open.svg", label: "Open" },
-                    { id: "SAVE", icon: "save.svg", label: "Save" }
+                    { id: "OPEN", icon: "open.svg", label: "Open", actionId: "app.open" },
+                    { id: "SAVE", icon: "save.svg", label: "Save", actionId: "app.save" }
                 ]
                 delegate: IconCell {
                     id: fileToolbarDelegate
@@ -47,7 +55,7 @@ Rectangle {
                     required property int index
                     Layout.alignment: Qt.AlignVCenter
                     iconSource: "icons/" + fileToolbarDelegate.modelData.icon
-                    tip: fileToolbarDelegate.modelData.label
+                    tip: root._scTip(fileToolbarDelegate.modelData.label, fileToolbarDelegate.modelData.actionId)
                     onClicked: {
                         if (fileToolbarDelegate.modelData.id === "SAVE") root.win.saveActive(false)
                         else if (fileToolbarDelegate.modelData.id === "OPEN") root.win.openDialog.open()
@@ -63,11 +71,11 @@ Rectangle {
             spacing: 4
             Repeater {
                 model: [
-                    { id: "UNDO", icon: "undo.svg", label: "Undo" },
-                    { id: "REDO", icon: "redo.svg", label: "Redo" },
-                    { id: "CUT", icon: "cut.svg", label: "Cut" },
-                    { id: "COPY", icon: "copy.svg", label: "Copy" },
-                    { id: "PASTE", icon: "paste.svg", label: "Paste" }
+                    { id: "UNDO", icon: "undo.svg", label: "Undo", actionId: "app.undo" },
+                    { id: "REDO", icon: "redo.svg", label: "Redo", actionId: "app.redo" },
+                    { id: "CUT", icon: "cut.svg", label: "Cut", actionId: "app.cut" },
+                    { id: "COPY", icon: "copy.svg", label: "Copy", actionId: "app.copy" },
+                    { id: "PASTE", icon: "paste.svg", label: "Paste", actionId: "app.paste" }
                 ]
                 delegate: IconCell {
                     id: editToolbarDelegate
@@ -75,7 +83,7 @@ Rectangle {
                     required property int index
                     Layout.alignment: Qt.AlignVCenter
                     iconSource: "icons/" + editToolbarDelegate.modelData.icon
-                    tip: editToolbarDelegate.modelData.label
+                    tip: root._scTip(editToolbarDelegate.modelData.label, editToolbarDelegate.modelData.actionId)
                     enabled: {
                         if (editToolbarDelegate.modelData.id === "UNDO") return !!(root.win.activeCanvas && root.win.activeCanvas.canUndo)
                         if (editToolbarDelegate.modelData.id === "REDO") return !!(root.win.activeCanvas && root.win.activeCanvas.canRedo)
@@ -98,22 +106,27 @@ Rectangle {
         // STRUCTURE GROUP
         Repeater {
             model: [
-                { id: "clean2d",   icon: "clean.svg",        tip: "Clean 2D" },
-                { id: "layout",    icon: "layout.svg",       tip: "Layout" },
-                { id: "aromatize", icon: "arom.svg",         tip: "Aromatize" },
-                { id: "check",     icon: "check.svg",        tip: "Validate structure" },
-                { id: "rgroups",   icon: "rgroup-label.svg", tip: "R-Groups… (Ctrl+R)" }
+                { id: "clean2d",   icon: "clean.svg",        tip: "Clean 2D",           actionId: "app.clean_2d" },
+                { id: "layout",    icon: "layout.svg",       tip: "Layout",             actionId: "" },
+                { id: "aromatize", icon: "arom.svg",         tip: "Aromatize",          actionId: "" },
+                { id: "check",     icon: "check.svg",        tip: "Validate structure", actionId: "app.validate" },
+                { id: "rgroups",   icon: "rgroup-label.svg", tip: "R-Groups…",          actionId: "app.rgroups" }
             ]
             delegate: IconCell {
                 id: structOpDelegate
                 required property var modelData
                 Layout.alignment: Qt.AlignVCenter
                 iconSource: "icons/" + structOpDelegate.modelData.icon
-                tip: structOpDelegate.modelData.tip + ((
-                    (structOpDelegate.modelData.id === "clean2d" ||
-                     structOpDelegate.modelData.id === "aromatize" ||
-                     structOpDelegate.modelData.id === "check") &&
-                    Selection.hasChemistry(root.win.activeSketch)) ? " (selection)" : "")
+                tip: {
+                    const base = structOpDelegate.modelData.tip + ((
+                        (structOpDelegate.modelData.id === "clean2d" ||
+                         structOpDelegate.modelData.id === "aromatize" ||
+                         structOpDelegate.modelData.id === "check") &&
+                        Selection.hasChemistry(root.win.activeSketch)) ? " (selection)" : "")
+                    return structOpDelegate.modelData.actionId
+                        ? root._scTip(base, structOpDelegate.modelData.actionId)
+                        : base
+                }
                 enabled: {
                     return structOpDelegate.modelData.id === "rgroups" || !root.win.isProcessing
                 }

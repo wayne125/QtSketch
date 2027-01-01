@@ -7,6 +7,7 @@
 #include <QString>
 #include <QList>
 #include <QPointF>
+#include <QColor>
 #include <QFont>
 #include <QFontMetricsF>
 #include "molecule/RenderPrimitives.h"
