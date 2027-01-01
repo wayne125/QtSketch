@@ -15,6 +15,7 @@ class SpectrumPlotItem : public QQuickPaintedItem {
     QML_ELEMENT
 
     Q_PROPERTY(bool relativeIntensity READ relativeIntensity WRITE setRelativeIntensity NOTIFY relativeIntensityChanged)
+    Q_PROPERTY(bool darkMode READ darkMode WRITE setDarkMode NOTIFY darkModeChanged)
     Q_PROPERTY(qint64 selectedPeakId READ selectedPeakId WRITE setSelectedPeakId NOTIFY selectedPeakIdChanged)
     Q_PROPERTY(double viewMinMz READ viewMinMz NOTIFY viewRangeChanged)
     Q_PROPERTY(double viewMaxMz READ viewMaxMz NOTIFY viewRangeChanged)
@@ -38,6 +39,9 @@ public:
     bool relativeIntensity() const { return m_relativeIntensity; }
     void setRelativeIntensity(bool rel);
 
+    bool darkMode() const { return m_darkMode; }
+    void setDarkMode(bool dark);
+
     qint64 selectedPeakId() const { return m_selectedPeakId; }
     void setSelectedPeakId(qint64 id);
 
@@ -60,6 +64,7 @@ public:
 
 signals:
     void relativeIntensityChanged();
+    void darkModeChanged();
     void selectedPeakIdChanged();
     void viewRangeChanged();
     void spectrumChanged();
@@ -93,6 +98,7 @@ private:
     double m_viewMaxMz = 100.0;
     bool m_isZoomed = false;
     bool m_relativeIntensity = true;
+    bool m_darkMode = false;
 
     qint64 m_selectedPeakId = -1;
     qint64 m_hoveredPeakId = -1;

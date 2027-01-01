@@ -75,7 +75,7 @@ Rectangle {
 
                 Text {
                     text: "Mass Spectrometry"
-                    font { family: Theme.fontDisplay; pixelSize: Theme.fontSizeBody; bold: true }
+                    font { family: Theme.fontFamily; pixelSize: Theme.fontSizeBody; weight: Font.DemiBold }
                     color: Theme.textPrimary
                 }
 
@@ -331,6 +331,7 @@ Rectangle {
                     id: plotItem
                     Layout.fillWidth: true
                     Layout.fillHeight: true
+                    darkMode: Theme.isDark
                 }
             }
 
@@ -423,21 +424,21 @@ Rectangle {
                         Text {
                             text: "m/z"
                             Layout.preferredWidth: 92
-                            font { family: Theme.fontDisplay; pixelSize: 11; bold: true }
+                            font { family: Theme.fontFamily; pixelSize: 11; weight: Font.DemiBold }
                             color: Theme.textSecondary
                         }
                         Text {
                             text: "Intensity"
                             Layout.preferredWidth: 88
                             horizontalAlignment: Text.AlignRight
-                            font { family: Theme.fontDisplay; pixelSize: 11; bold: true }
+                            font { family: Theme.fontFamily; pixelSize: 11; weight: Font.DemiBold }
                             color: Theme.textSecondary
                         }
                         Text {
                             text: "Rel %"
                             Layout.fillWidth: true
                             horizontalAlignment: Text.AlignRight
-                            font { family: Theme.fontDisplay; pixelSize: 11; bold: true }
+                            font { family: Theme.fontFamily; pixelSize: 11; weight: Font.DemiBold }
                             color: Theme.textSecondary
                         }
                     }

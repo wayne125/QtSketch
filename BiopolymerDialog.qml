@@ -25,18 +25,18 @@ TaskDialog {
             statusLabel.color = Theme.textSecondary
         } else {
             statusLabel.text = "Export failed: structure may not be a biopolymer."
-            statusLabel.color = "#c0392b"
+            statusLabel.color = Theme.error
         }
     }
 
     function showLoadError(error) {
         statusLabel.text = "Load error: " + error
-        statusLabel.color = "#c0392b"
+        statusLabel.color = Theme.error
     }
 
     function onLoadSuccess() {
         statusLabel.text = "Loaded successfully."
-        statusLabel.color = "#27ae60"
+        statusLabel.color = Theme.success
         root.close()
     }
 
@@ -65,11 +65,11 @@ TaskDialog {
 
     ColumnLayout {
         width: root.availableWidth
-        spacing: 8
+        spacing: 6
 
         // ── Format & type row ───────────────────────────────────────────────
         RowLayout {
-            spacing: 12
+            spacing: 10
             Layout.fillWidth: true
 
             Label { text: "Format:"; color: Theme.textSecondary; font.pixelSize: 12 }
@@ -77,12 +77,15 @@ TaskDialog {
                 id: formatCombo
                 model: root.formats
                 Layout.preferredWidth: 120
+                implicitHeight: 28
+                topPadding: 3
+                bottomPadding: 3
                 onCurrentIndexChanged: root._resetInput()
             }
 
             Label {
                 text: "Type:"
-                color: root.typeRelevant ? Theme.textSecondary : Theme.textSecondary
+                color: Theme.textSecondary
                 opacity: root.typeRelevant ? 1.0 : 0.35
                 font.pixelSize: 12
             }
@@ -90,6 +93,9 @@ TaskDialog {
                 id: seqTypeCombo
                 model: root.seqTypes
                 Layout.preferredWidth: 110
+                implicitHeight: 28
+                topPadding: 3
+                bottomPadding: 3
                 enabled: root.typeRelevant
                 opacity: root.typeRelevant ? 1.0 : 0.35
                 // Remove Peptide option for IDT/AxoLabs
@@ -102,7 +108,7 @@ TaskDialog {
         // ── Text area ───────────────────────────────────────────────────────
         Rectangle {
             Layout.fillWidth: true
-            Layout.preferredHeight: 220
+            Layout.preferredHeight: 180
             color: bioText.readOnly ? Qt.darker(Theme.background, 1.05) : Theme.background
             border.color: Theme.outline
             radius: 4
@@ -154,6 +160,9 @@ TaskDialog {
 
             Button {
                 text: "Load to Canvas"
+                implicitHeight: 28
+                topPadding: 3
+                bottomPadding: 3
                 enabled: bioText.text.trim().length > 0 && !bioText.readOnly
                 onClicked: {
                     const fmt     = root.formats[formatCombo.currentIndex]
@@ -170,6 +179,9 @@ TaskDialog {
 
             Button {
                 text: "Preview as Sequence View"
+                implicitHeight: 28
+                topPadding: 3
+                bottomPadding: 3
                 visible: root.typeRelevant
                 enabled: bioText.text.trim().length > 0 && !bioText.readOnly
                 onClicked: {
@@ -180,6 +192,9 @@ TaskDialog {
 
             Button {
                 text: "Clear"
+                implicitHeight: 28
+                topPadding: 3
+                bottomPadding: 3
                 onClicked: root._resetInput()
             }
 
@@ -187,6 +202,9 @@ TaskDialog {
 
             Button {
                 text: "Copy All"
+                implicitHeight: 28
+                topPadding: 3
+                bottomPadding: 3
                 enabled: bioText.text.trim().length > 0
                 onClicked: {
                     bioText.selectAll()
@@ -215,7 +233,10 @@ TaskDialog {
                     required property string modelData
                     required property int index
                     text: modelData
-                    implicitWidth: Math.max(68, implicitContentWidth + leftPadding + rightPadding)
+                    implicitHeight: 28
+                    topPadding: 3
+                    bottomPadding: 3
+                    implicitWidth: Math.max(66, implicitContentWidth + leftPadding + rightPadding)
                     onClicked: {
                         bioText.readOnly = false
                         bioText.text = ""
@@ -231,7 +252,10 @@ TaskDialog {
                 Button {
                     required property string modelData
                     text: modelData
-                    implicitWidth: Math.max(58, implicitContentWidth + leftPadding + rightPadding)
+                    implicitHeight: 28
+                    topPadding: 3
+                    bottomPadding: 3
+                    implicitWidth: Math.max(54, implicitContentWidth + leftPadding + rightPadding)
                     onClicked: root.exportRequested(modelData)
                 }
             }

@@ -67,6 +67,65 @@ Rectangle {
         return (atomCount + bondCount) > 1
     }
     readonly property bool hasContextSelection: selAtom !== null || selBond !== null || selArrow !== null || hasMultiSelection
+    readonly property var activeFormulaText: {
+        if (!canvas || !canvas.sketch) return null
+        const _rv = canvas._renderVersion
+        if (canvas.isEditingText) {
+            const txt = String(canvas.inlineEditorText || "").trim()
+            if (txt.length === 0) return null
+            const info = canvas.sketch.identifyFormulaText(txt, true)
+            return (info && info.valid) ? { info: info, textId: canvas.editingTextId, count: 1, explicit: true } : null
+        }
+        if (canvas.selectedTextId >= 0) {
+            const t = canvas.findTextPrim(canvas.selectedTextId)
+            if (!t) return null
+            const info = canvas.sketch.identifyFormulaText(String(t.content || ""), true)
+            return (info && info.valid) ? { info: info, textId: t.id, count: 1, explicit: true } : null
+        }
+        if (root.molAtoms === 0 && !root.hasContextSelection && canvas.sketch.primitives && canvas.sketch.primitives.texts) {
+            const texts = canvas.sketch.primitives.texts
+            const found = []
+            for (let i = 0; i < texts.length; ++i) {
+                const ti = texts[i]
+                if (!ti || !ti.content) continue
+                const info = canvas.sketch.identifyFormulaText(String(ti.content), true)
+                if (info && info.valid) found.push({ info: info, textId: ti.id })
+            }
+            if (found.length === 1) {
+                return { info: found[0].info, textId: found[0].textId, count: 1, explicit: false }
+            }
+            if (found.length > 1) {
+                let mwSum = 0, exactSum = 0, atomsSum = 0, heavySum = 0, chgSum = 0
+                for (let k = 0; k < found.length; ++k) {
+                    mwSum += Number(found[k].info.mw || 0)
+                    exactSum += Number(found[k].info.exactMass || 0)
+                    atomsSum += Number(found[k].info.totalAtoms || 0)
+                    heavySum += Number(found[k].info.heavyAtoms || 0)
+                    chgSum += Number(found[k].info.netCharge || 0)
+                }
+                return {
+                    info: {
+                        valid: true,
+                        rawNormalized: "",
+                        formattedDisplay: found.length + " formula labels",
+                        hillFormula: "",
+                        title: found.length + " identified formula labels",
+                        netCharge: chgSum,
+                        totalAtoms: atomsSum,
+                        heavyAtoms: heavySum,
+                        mw: mwSum,
+                        exactMass: exactSum,
+                        canExpand2D: false
+                    },
+                    textId: -1,
+                    count: found.length,
+                    explicit: false
+                }
+            }
+        }
+        return null
+    }
+    readonly property bool showingExplicitFormulaText: !!(root.activeFormulaText && root.activeFormulaText.explicit)
     readonly property var matchedRing: {
         if (!canvas || !canvas.sketch || !canvas.sketch.primitives || !canvas.sketch.primitives.rings) return null
         if (!canvas.sketch.selection || !canvas.sketch.selection.atom_ids) return null
@@ -223,7 +282,34 @@ Rectangle {
         return { ok: true, text: lines.join("\n") }
     }
     function _formulaHtml(f) { return f.replace(/([0-9]+)/g, "<sub>$1</sub>") }
+    function _signedChargeText(q) {
+        if (!q) return "0"
+        return q > 0 ? ("+" + q) : String(q)
+    }
+    function copyFormulaTextPropsToCanvas(textId, info) {
+        if (!root.canvas || !root.canvas.sketch || !info || !info.valid) return
+        const t = (textId >= 0) ? root.canvas.findTextPrim(textId) : null
+        const keys = root.tickedPropKeys
+        const rows = [
+            { key: "formula",    label: "Formula",     val: String(info.hillFormula || "—") },
+            { key: "mw",         label: "MW",          val: Number(info.mw || 0).toFixed(3) + " g/mol" },
+            { key: "exact",      label: "Exact",       val: Number(info.exactMass || 0).toFixed(4) + " Da" },
+            { key: "atoms",      label: "Atoms",       val: String(info.totalAtoms || 0) },
+            { key: "heavyAtoms", label: "Heavy Atoms", val: String(info.heavyAtoms || 0) }
+        ]
+        const lines = []
+        for (let i = 0; i < rows.length; ++i) {
+            if (keys.indexOf(rows[i].key) !== -1) lines.push(rows[i].label + ": " + rows[i].val)
+        }
+        if (lines.length === 0) return
+        const bl = (root.canvas.docBondLength > 0) ? root.canvas.docBondLength : 1.5
+        const px = t ? t.x : 0
+        const py = t ? (t.y + bl * 0.9) : 0
+        root.canvas.sketch.addTextStyled(lines.join("\n"), px, py, {})
+        root.canvas.refresh()
+    }
     function _panelTitle() {
+        if (root.showingExplicitFormulaText) return "Formula \u00b7 " + String(root.activeFormulaText.info.formattedDisplay || root.activeFormulaText.info.rawNormalized || "")
         if (root.selAtom !== null) return "Atom \u00b7 " + (root.selAtom.label || "?") + root.selAtom.id
         if (root.selBond !== null) return "Bond \u00b7 #" + root.selBond.id
         if (root.selArrow !== null) return "Reaction"
@@ -277,8 +363,8 @@ Rectangle {
                 color: Theme.textPrimary
                 font {
                     pixelSize: 15
-                    bold: true
-                    family: Theme.fontDisplay
+                    weight: Font.DemiBold
+                    family: Theme.fontFamily
                 }
                 Layout.fillWidth: true
                 horizontalAlignment: Text.AlignLeft
@@ -342,10 +428,148 @@ Rectangle {
                 width: propScroll.availableWidth
                 spacing: 8
 
+        // Identified Chemical Formula Text Annotation Properties
+        ColumnLayout {
+            Layout.fillWidth: true
+            visible: root.activeFormulaText !== null
+            spacing: 4
+
+            Text {
+                textFormat: Text.PlainText
+                visible: !!(root.activeFormulaText && root.activeFormulaText.info.title && root.activeFormulaText.info.title.length > 0)
+                text: root.activeFormulaText ? String(root.activeFormulaText.info.title || "") : ""
+                color: Theme.textPrimary
+                wrapMode: Text.WordWrap
+                font { pixelSize: Theme.fontSizeLabel; weight: Font.DemiBold; family: Theme.fontFamily }
+                Layout.fillWidth: true
+            }
+
+            Text {
+                textFormat: Text.PlainText
+                text: "Formula Identification"
+                color: Theme.textSecondary
+                font { pixelSize: Theme.fontSizeCaption; weight: Font.DemiBold; family: Theme.fontFamily }
+                Layout.fillWidth: true
+            }
+
+            GridLayout {
+                columns: 3
+                columnSpacing: 6
+                rowSpacing: 1
+                Layout.fillWidth: true
+
+                PropCheck { checked: root.isPropTicked("formula"); onToggled: root.setPropTicked("formula", checked); Accessible.name: "Include formula when copying to canvas" }
+                Text { textFormat: Text.PlainText; lineHeight: 1.0; text: "Formula"; color: Theme.textSecondary; font { pixelSize: Theme.fontSizeLabel; family: Theme.fontFamily } }
+                Text {
+                    textFormat: Text.StyledText
+                    lineHeight: 1.0
+                    text: root.activeFormulaText && root.activeFormulaText.info.hillFormula
+                        ? root._formulaHtml(String(root.activeFormulaText.info.hillFormula))
+                        : "—"
+                    color: Theme.textPrimary
+                    font { pixelSize: Theme.fontSizeLabel; family: Theme.fontFamily }
+                    Layout.fillWidth: true
+                    elide: Text.ElideRight
+                }
+
+                PropCheck { checked: root.isPropTicked("mw"); onToggled: root.setPropTicked("mw", checked); Accessible.name: "Include molecular weight when copying to canvas" }
+                Text { textFormat: Text.PlainText; lineHeight: 1.0; text: "MW"; color: Theme.textSecondary; font { pixelSize: Theme.fontSizeLabel; family: Theme.fontFamily } }
+                Text {
+                    textFormat: Text.PlainText
+                    lineHeight: 1.0
+                    text: root.activeFormulaText ? (Number(root.activeFormulaText.info.mw || 0).toFixed(3) + " g/mol") : "—"
+                    color: Theme.textPrimary
+                    font { pixelSize: Theme.fontSizeLabel; family: Theme.fontMono }
+                    Layout.fillWidth: true
+                    elide: Text.ElideRight
+                }
+
+                PropCheck { checked: root.isPropTicked("exact"); onToggled: root.setPropTicked("exact", checked); Accessible.name: "Include exact mass when copying to canvas" }
+                Text { textFormat: Text.PlainText; lineHeight: 1.0; text: "Exact"; color: Theme.textSecondary; font { pixelSize: Theme.fontSizeLabel; family: Theme.fontFamily } }
+                Text {
+                    textFormat: Text.PlainText
+                    lineHeight: 1.0
+                    text: root.activeFormulaText ? (Number(root.activeFormulaText.info.exactMass || 0).toFixed(4) + " Da") : "—"
+                    color: Theme.textPrimary
+                    font { pixelSize: Theme.fontSizeLabel; family: Theme.fontMono }
+                    Layout.fillWidth: true
+                    elide: Text.ElideRight
+                }
+
+                PropCheck { checked: root.isPropTicked("atoms"); onToggled: root.setPropTicked("atoms", checked); Accessible.name: "Include atom count when copying to canvas" }
+                Text { textFormat: Text.PlainText; lineHeight: 1.0; text: "Atoms"; color: Theme.textSecondary; font { pixelSize: Theme.fontSizeLabel; family: Theme.fontFamily } }
+                Text {
+                    textFormat: Text.PlainText
+                    lineHeight: 1.0
+                    text: root.activeFormulaText ? String(root.activeFormulaText.info.totalAtoms || 0) : "—"
+                    color: Theme.textPrimary
+                    font { pixelSize: Theme.fontSizeLabel; family: Theme.fontMono }
+                    Layout.fillWidth: true
+                    elide: Text.ElideRight
+                }
+
+                PropCheck { checked: root.isPropTicked("heavyAtoms"); onToggled: root.setPropTicked("heavyAtoms", checked); Accessible.name: "Include heavy atom count when copying to canvas" }
+                Text { textFormat: Text.PlainText; lineHeight: 1.0; text: "Heavy Atoms"; color: Theme.textSecondary; font { pixelSize: Theme.fontSizeLabel; family: Theme.fontFamily } }
+                Text {
+                    textFormat: Text.PlainText
+                    lineHeight: 1.0
+                    text: root.activeFormulaText ? String(root.activeFormulaText.info.heavyAtoms || 0) : "—"
+                    color: Theme.textPrimary
+                    font { pixelSize: Theme.fontSizeLabel; family: Theme.fontMono }
+                    Layout.fillWidth: true
+                    elide: Text.ElideRight
+                }
+
+                Item { implicitWidth: 16; implicitHeight: 16; visible: !!(root.activeFormulaText && root.activeFormulaText.info.netCharge !== 0) }
+                Text {
+                    visible: !!(root.activeFormulaText && root.activeFormulaText.info.netCharge !== 0)
+                    textFormat: Text.PlainText
+                    lineHeight: 1.0
+                    text: "Net Charge"
+                    color: Theme.textSecondary
+                    font { pixelSize: Theme.fontSizeLabel; family: Theme.fontFamily }
+                }
+                Text {
+                    visible: !!(root.activeFormulaText && root.activeFormulaText.info.netCharge !== 0)
+                    textFormat: Text.PlainText
+                    lineHeight: 1.0
+                    text: root.activeFormulaText ? root._signedChargeText(root.activeFormulaText.info.netCharge) : "0"
+                    color: Theme.textPrimary
+                    font { pixelSize: Theme.fontSizeLabel; family: Theme.fontMono }
+                    Layout.fillWidth: true
+                    elide: Text.ElideRight
+                }
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 6
+                visible: !!(root.activeFormulaText && root.activeFormulaText.textId >= 0 && root.canvas && !root.canvas.isEditingText)
+
+                Button {
+                    text: "Expand to 2D"
+                    visible: !!(root.activeFormulaText && root.activeFormulaText.info.canExpand2D)
+                    font { pixelSize: Theme.fontSizeCaption; family: Theme.fontFamily }
+                    ToolTip.visible: hovered
+                    ToolTip.text: "Replace formula text with a 2D chemical structure"
+                    onClicked: if (root.canvas && root.activeFormulaText) root.canvas.expandFormulaTextTo2D(root.activeFormulaText.textId)
+                }
+                Item { Layout.fillWidth: true }
+                Button {
+                    text: "Copy to canvas"
+                    enabled: root.tickedPropKeys.length > 0
+                    font { pixelSize: Theme.fontSizeCaption; family: Theme.fontFamily }
+                    ToolTip.visible: hovered
+                    ToolTip.text: "Place ticked properties below this formula label"
+                    onClicked: if (root.activeFormulaText) root.copyFormulaTextPropsToCanvas(root.activeFormulaText.textId, root.activeFormulaText.info)
+                }
+            }
+        }
+
         // Molecular Properties (auto-updated)
         ColumnLayout {
             Layout.fillWidth: true
-            visible: root.molAtoms > 0 && !root.hasContextSelection
+            visible: root.molAtoms > 0 && !root.hasContextSelection && !root.showingExplicitFormulaText
             spacing: 4
 
             TextField {
@@ -373,7 +597,7 @@ Rectangle {
 
         ColumnLayout {
             Layout.fillWidth: true
-            visible: root.molAtoms > 0
+            visible: root.molAtoms > 0 && !root.showingExplicitFormulaText
             spacing: 4
 
             Item {
@@ -389,7 +613,7 @@ Rectangle {
                         textFormat: Text.PlainText
                         text: "Properties"
                         color: Theme.textPrimary
-                        font { pixelSize: Theme.fontSizeLabel; bold: true; family: Theme.fontDisplay }
+                        font { pixelSize: Theme.fontSizeLabel; weight: Font.DemiBold; family: Theme.fontFamily }
                         Layout.fillWidth: true
                     }
                     Text {
@@ -465,7 +689,7 @@ Rectangle {
                             textFormat: Text.PlainText
                             text: "Calculated Properties"
                             color: Theme.textPrimary
-                            font { pixelSize: Theme.fontSizeLabel; bold: true; family: Theme.fontDisplay }
+                            font { pixelSize: Theme.fontSizeLabel; weight: Font.DemiBold; family: Theme.fontFamily }
                             Layout.fillWidth: true
                         }
                         Text {
@@ -1024,14 +1248,14 @@ Rectangle {
         // of the panel (up to ~700px when no molecule is loaded) as dead blank
         // space rather than an intentional empty state.
         Item {
-            visible: !root.hasContextSelection && root.molAtoms === 0
+            visible: !root.hasContextSelection && root.molAtoms === 0 && root.activeFormulaText === null
             Layout.fillWidth: true
             Layout.preferredHeight: Math.max(emptyPlaceholder.implicitHeight + 24,
                                              propScroll.availableHeight - Theme.spacingLarge)
             StatusPlaceholder {
                 id: emptyPlaceholder
                 anchors.centerIn: parent
-                visible: !root.hasContextSelection && root.molAtoms === 0
+                visible: !root.hasContextSelection && root.molAtoms === 0 && root.activeFormulaText === null
                 mode: "empty"
                 message: "Nothing selected"
                 detail: "Click an atom, bond, or arrow\nto edit its properties"

@@ -109,11 +109,17 @@ Item {
                         return false
                     }
 
-                    function getLabelRetraction(a, fontSize) {
+                    function getLabelRetraction(a, fontSize, ux, dirY) {
                         if (!atomHasLabel(a)) return 0
                         ctx.font = atomFontWeight + fontSize + "px " + atomFamilyCss
+                        const absUx = Math.abs(ux)
+                        const absUy = Math.abs(dirY)
                         if (a.isSgroup) {
-                            return (root.measureCached(ctx, a.label) / 2) + 5 * root.scale + marginPadPx
+                            const hw = (root.measureCached(ctx, a.label) / 2) + 5 * root.scale + marginPadPx
+                            const hh = (fontSize / 2) + 3 * root.scale + marginPadPx
+                            const tx = absUx > 1e-6 ? (hw / absUx) : 1e9
+                            const ty = absUy > 1e-6 ? (hh / absUy) : 1e9
+                            return Math.min(tx, ty)
                         }
                         const enhGroup = showStereo && (a.stereoType === 2 || a.stereoType === 3) ? (a.stereoLabel || "") : ""
                         const cipDisplay = showStereo ? ((a.cipLabel && enhGroup) ? (a.cipLabel + " " + enhGroup) : (a.cipLabel || enhGroup)) : ""
@@ -128,25 +134,59 @@ Item {
                             return 0
                         }
                         const subSize = Math.max(1, fontSize * 0.72)
-                        let retract = marginPadPx
+                        const superSize = Math.max(1, fontSize * 0.72)
+                        let halfW = 0
                         if (!isChiralCarbon) {
-                            let textStr = a.label
-                            if (a.isotope && a.isotope > 0) textStr = a.isotope.toString() + textStr
-                            retract += root.measureCached(ctx, textStr) / 2
+                            ctx.font = atomFontWeight + fontSize + "px " + atomFamilyCss
+                            halfW += root.measureCached(ctx, a.element || a.label || "") / 2
+                            if (implicitH > 0) {
+                                halfW += root.measureCached(ctx, "H") / 2
+                                if (implicitH > 1) {
+                                    ctx.font = atomFontWeight + subSize + "px " + atomFamilyCss
+                                    halfW += root.measureCached(ctx, implicitH.toString()) / 2
+                                }
+                            }
+                            if (a.isotope && a.isotope > 0) {
+                                ctx.font = atomFontWeight + superSize + "px " + atomFamilyCss
+                                halfW += root.measureCached(ctx, a.isotope.toString()) / 2
+                            }
+                            if (a.charge && a.charge !== 0) {
+                                const chg = a.charge
+                                const chgTxt = chg === 1 ? "+" : (chg === -1 ? "–" : (chg > 1 ? chg + "+" : Math.abs(chg) + "–"))
+                                ctx.font = atomFontWeight + superSize + "px " + atomFamilyCss
+                                halfW += root.measureCached(ctx, chgTxt) / 2
+                            }
+                            if (a.explicitValence !== undefined && a.explicitValence >= 0) {
+                                ctx.font = atomFontWeight + subSize + "px " + atomFamilyCss
+                                halfW += root.measureCached(ctx, "(" + a.explicitValence + ")") / 2
+                            }
+                            if (a.attachmentPoints && a.attachmentPoints > 0) {
+                                ctx.font = atomFontWeight + superSize + "px " + atomFamilyCss
+                                halfW += root.measureCached(ctx, "*" + a.attachmentPoints) / 2
+                            }
                         } else if (implicitH > 0) {
-                            retract += root.measureCached(ctx, "H") / 2
+                            ctx.font = atomFontWeight + fontSize + "px " + atomFamilyCss
+                            halfW += root.measureCached(ctx, "H") / 2
                             if (implicitH > 1) {
                                 ctx.font = atomFontWeight + subSize + "px " + atomFamilyCss
-                                retract += root.measureCached(ctx, implicitH.toString()) / 2
+                                halfW += root.measureCached(ctx, implicitH.toString()) / 2
                             }
                         }
                         const hasNonCipLabel = !isChiralCarbon || implicitH > 0
                         const cipFloats = cipDisplay !== "" && hasNonCipLabel
                         if (cipDisplay !== "" && !cipFloats) {
                             ctx.font = "bold " + subSize + "px " + atomFamilyCss
-                            retract += root.measureCached(ctx, isChiralCarbon ? cipDisplay : " " + cipDisplay) / 2
+                            halfW += root.measureCached(ctx, isChiralCarbon ? cipDisplay : " " + cipDisplay) / 2
                         }
-                        return retract
+                        let halfH = fontSize * 0.38
+                        if (dirY > 0 && implicitH > 1) {
+                            halfH = Math.max(halfH, fontSize * (Theme.subscriptOffset + 0.72 * 0.38))
+                        }
+                        const hw = halfW + marginPadPx
+                        const hh = halfH + marginPadPx
+                        const tx = absUx > 1e-6 ? (hw / absUx) : 1e9
+                        const ty = absUy > 1e-6 ? (hh / absUy) : 1e9
+                        return Math.min(tx, ty)
                     }
 
                     // Must match LabelLayer's atom font (physical pt via ptToCanvasPx) so bond
@@ -162,8 +202,10 @@ Item {
                         const a2 = canvas.sketch.primitives.atomsById[b.end.toString()]
                         if (!a1 || !a2) continue
 
-                        let p1 = canvas.chemToCanvas(a1.x, a1.y)
-                        let p2 = canvas.chemToCanvas(a2.x, a2.y)
+                        const rawP1 = canvas.chemToCanvas(a1.x, a1.y)
+                        const rawP2 = canvas.chemToCanvas(a2.x, a2.y)
+                        let p1 = rawP1
+                        let p2 = rawP2
 
                         const isSelected = canvas.sketch.selection.bond_ids && canvas.sketch.selection.bond_ids.indexOf(b.id) >= 0
                         const warnBond = showCheckBadges && ((checkStereoEnabled && b.invalidStereo) || b.checkWarning)
@@ -171,16 +213,18 @@ Item {
 
                         // --- Bond Retraction ---
                         // Shorten bond endpoints if atom has a visible label
-                        const dx_full = p2.x - p1.x
-                        const dy_full = p2.y - p1.y
+                        const dx_full = rawP2.x - rawP1.x
+                        const dy_full = rawP2.y - rawP1.y
                         const bondLen = Math.sqrt(dx_full * dx_full + dy_full * dy_full)
+                        let t0 = 0
+                        let t1 = 0
 
                         if (bondLen > 0) {
                             const ux = dx_full / bondLen
                             const uy = dy_full / bondLen
 
-                            let retract1 = getLabelRetraction(a1, fontSize)
-                            let retract2 = getLabelRetraction(a2, fontSize)
+                            let retract1 = getLabelRetraction(a1, fontSize, ux, uy)
+                            let retract2 = getLabelRetraction(a2, fontSize, ux, -uy)
                             // Cap combined retraction so a bond between two labeled atoms (e.g. a
                             // CIP-labeled stereocenter next to a multi-character halogen symbol)
                             // never fully vanishes -- always leave at least 40% of the bond visible,
@@ -194,11 +238,13 @@ Item {
                                 retract2 *= factor
                             }
 
+                            t0 = retract1 / bondLen
+                            t1 = retract2 / bondLen
                             if (retract1 > 0) {
-                                p1 = { x: p1.x + ux * retract1, y: p1.y + uy * retract1 }
+                                p1 = { x: rawP1.x + dx_full * t0, y: rawP1.y + dy_full * t0 }
                             }
                             if (retract2 > 0) {
-                                p2 = { x: p2.x - ux * retract2, y: p2.y - uy * retract2 }
+                                p2 = { x: rawP2.x - dx_full * t1, y: rawP2.y - dy_full * t1 }
                             }
                         }
 
@@ -310,10 +356,15 @@ Item {
                                 ctx.lineTo(p2.x, p2.y)
                                 ctx.stroke()
 
+                                let innerT0 = Math.max(t0, 0.15)
+                                let innerT1 = Math.max(t1, 0.15)
+                                if (innerT0 + innerT1 >= 0.85) {
+                                    innerT0 = t0
+                                    innerT1 = t1
+                                }
                                 ctx.beginPath()
-                                const shrink = 0.15
-                                ctx.moveTo(p1.x + nx + dxb * shrink, p1.y + ny + dyb * shrink)
-                                ctx.lineTo(p2.x + nx - dxb * shrink, p2.y + ny - dyb * shrink)
+                                ctx.moveTo(rawP1.x + dx_full * innerT0 + nx, rawP1.y + dy_full * innerT0 + ny)
+                                ctx.lineTo(rawP1.x + dx_full * (1.0 - innerT1) + nx, rawP1.y + dy_full * (1.0 - innerT1) + ny)
                                 ctx.stroke()
                             } else if (b.type === 3) {
                                 ctx.lineWidth = bondLineW

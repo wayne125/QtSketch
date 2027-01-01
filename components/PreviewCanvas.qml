@@ -232,16 +232,19 @@ Canvas {
         const atomPx = Math.max(6, atomPt * ptPx)
         ctx.font = (atomBold ? "bold " : "") + atomPx + "px " + safeAtomFam
         const labelByAtomId = {}
-        const retractByAtomId = {}
+        const retractHalfWByAtomId = {}
+        const retractHalfHByAtomId = {}
         for (let ai = 0; ai < atoms.length; ai++) {
             const a = atoms[ai]
             const lbl = atomPreviewLabel(a)
             labelByAtomId[a.id] = lbl
             if (lbl.length > 0) {
                 const halfW = ctx.measureText(lbl).width * 0.5
-                retractByAtomId[a.id] = a.isSgroup ? (halfW + 5 + marginPadPx) : (halfW + marginPadPx)
+                retractHalfWByAtomId[a.id] = a.isSgroup ? (halfW + 5 + marginPadPx) : (halfW + marginPadPx)
+                retractHalfHByAtomId[a.id] = a.isSgroup ? (atomPx * 0.5 + 3 + marginPadPx) : (atomPx * 0.38 + marginPadPx)
             } else {
-                retractByAtomId[a.id] = 0
+                retractHalfWByAtomId[a.id] = 0
+                retractHalfHByAtomId[a.id] = 0
             }
         }
 
@@ -260,10 +263,16 @@ Canvas {
             const rawDx = rawX2 - rawX1, rawDy = rawY2 - rawY1
             const rawLen = Math.sqrt(rawDx * rawDx + rawDy * rawDy)
             let x1 = rawX1, y1 = rawY1, x2 = rawX2, y2 = rawY2
+            let t0 = 0, t1 = 0
             if (rawLen > 0) {
                 const ux = rawDx / rawLen, uy = rawDy / rawLen
-                let r1 = retractByAtomId[a1.id] || 0
-                let r2 = retractByAtomId[a2.id] || 0
+                const absUx = Math.abs(ux), absUy = Math.abs(uy)
+                const hw1 = retractHalfWByAtomId[a1.id] || 0
+                const hh1 = retractHalfHByAtomId[a1.id] || 0
+                const hw2 = retractHalfWByAtomId[a2.id] || 0
+                const hh2 = retractHalfHByAtomId[a2.id] || 0
+                let r1 = (hw1 > 0) ? Math.min(absUx > 1e-6 ? hw1 / absUx : 1e9, absUy > 1e-6 ? hh1 / absUy : 1e9) : 0
+                let r2 = (hw2 > 0) ? Math.min(absUx > 1e-6 ? hw2 / absUx : 1e9, absUy > 1e-6 ? hh2 / absUy : 1e9) : 0
                 const maxTotalRetract = rawLen * 0.6
                 const totalRetract = r1 + r2
                 if (totalRetract > maxTotalRetract && totalRetract > 0) {
@@ -271,8 +280,10 @@ Canvas {
                     r1 *= factor
                     r2 *= factor
                 }
-                if (r1 > 0) { x1 += ux * r1; y1 += uy * r1 }
-                if (r2 > 0) { x2 -= ux * r2; y2 -= uy * r2 }
+                t0 = r1 / rawLen
+                t1 = r2 / rawLen
+                if (r1 > 0) { x1 = rawX1 + rawDx * t0; y1 = rawY1 + rawDy * t0 }
+                if (r2 > 0) { x2 = rawX2 - rawDx * t1; y2 = rawY2 - rawDy * t1 }
             }
             const dx = x2 - x1, dy = y2 - y1
             const len = Math.sqrt(dx * dx + dy * dy)
@@ -318,11 +329,19 @@ Canvas {
                         sign = dot >= 0 ? 1 : -1
                     }
                     const nx = perpX * off * sign, ny = perpY * off * sign
-                    const sh = (b.type === 2) ? 0.15 : 0.0
                     ctx.beginPath()
-                    ctx.moveTo(x1 + nx + dx * sh, y1 + ny + dy * sh)
-                    ctx.lineTo(x2 + nx - dx * sh, y2 + ny - dy * sh)
-                    if (b.type === 3) {
+                    if (b.type === 2) {
+                        let innerT0 = Math.max(t0, 0.15)
+                        let innerT1 = Math.max(t1, 0.15)
+                        if (innerT0 + innerT1 >= 0.85) {
+                            innerT0 = t0
+                            innerT1 = t1
+                        }
+                        ctx.moveTo(rawX1 + rawDx * innerT0 + nx, rawY1 + rawDy * innerT0 + ny)
+                        ctx.lineTo(rawX1 + rawDx * (1.0 - innerT1) + nx, rawY1 + rawDy * (1.0 - innerT1) + ny)
+                    } else {
+                        ctx.moveTo(x1 + nx, y1 + ny)
+                        ctx.lineTo(x2 + nx, y2 + ny)
                         ctx.moveTo(x1 - nx, y1 - ny)
                         ctx.lineTo(x2 - nx, y2 - ny)
                     }

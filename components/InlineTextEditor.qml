@@ -32,7 +32,12 @@ Item {
     property bool isUnderline: false
     property string textColor: ""
     property string textAlign: "left"
+    property bool autoFormatFormula: true
     property alias text: editorArea.text
+    readonly property string currentText: editorArea.text
+    readonly property var formulaInfo: (root.active && canvas && canvas.sketch && editorArea.text.trim().length > 0)
+        ? canvas.sketch.identifyFormulaText(editorArea.text, true)
+        : ({ valid: false })
 
     signal commitRequested()
     signal cancelRequested()
@@ -101,7 +106,14 @@ Item {
         isUnderline = !!t.underline
         textColor = t.color || ""
         textAlign = t.align || "left"
-        editorArea.text = String(t.content || "")
+        const existingContent = String(t.content || "")
+        const fInfo = (canvas && canvas.sketch && existingContent.trim().length > 0)
+            ? canvas.sketch.identifyFormulaText(existingContent, true)
+            : null
+        autoFormatFormula = !(fInfo && fInfo.valid &&
+                              existingContent.trim() === fInfo.rawNormalized &&
+                              fInfo.formattedDisplay !== fInfo.rawNormalized)
+        editorArea.text = existingContent
         editorFlick.contentX = 0
         editorFlick.contentY = 0
         active = true
@@ -127,6 +139,7 @@ Item {
         isUnderline = false
         textColor = ""
         textAlign = "left"
+        autoFormatFormula = true
         editorArea.text = String(initialText || "")
         editorFlick.contentX = 0
         editorFlick.contentY = 0
@@ -155,6 +168,24 @@ Item {
         }
         if (e > s) editorArea.remove(s, e)
         if (replacement.length > 0) editorArea.insert(s, replacement)
+    }
+
+    function toggleFormulaFormat() {
+        if (!active) return
+        const info = root.formulaInfo
+        if (!info || !info.valid) {
+            applySubscript()
+            return
+        }
+        autoFormatFormula = !autoFormatFormula
+        const targetText = autoFormatFormula
+            ? String(info.formattedDisplay || info.rawNormalized || "")
+            : String(info.rawNormalized || "")
+        if (targetText.length > 0 && targetText !== editorArea.text) {
+            _replaceRange(0, editorArea.text.length, targetText)
+            editorArea.cursorPosition = targetText.length
+        }
+        editorArea.forceActiveFocus()
     }
 
     function applySubscript() {
@@ -231,6 +262,42 @@ Item {
         editorArea.text = ""
         editorFlick.contentX = 0
         editorFlick.contentY = 0
+    }
+
+    // Live non-blocking chemical formula identification badge (positioned outside
+    // root's width/height/geometryRect so it never perturbs TextFormatBar positioning).
+    Rectangle {
+        id: formulaHintPill
+        z: 25
+        visible: root.active && !!(root.formulaInfo && root.formulaInfo.valid)
+        x: 0
+        y: root.y < 48 ? (-height - 4) : (root.height + 4)
+        width: Math.min(root.maxEditorWidth, formulaHintText.implicitWidth + 14)
+        height: formulaHintText.implicitHeight + 6
+        radius: 4
+        color: Theme.surface
+        border.color: Theme.accent
+        border.width: 1
+
+        Text {
+            id: formulaHintText
+            anchors.centerIn: parent
+            width: Math.min(implicitWidth, root.maxEditorWidth - 14)
+            elide: Text.ElideRight
+            textFormat: Text.PlainText
+            font { family: Theme.fontFamily; pixelSize: 11 }
+            color: Theme.accent
+            text: {
+                const info = root.formulaInfo
+                if (!info || !info.valid) return ""
+                const titlePart = (info.title && info.title.length > 0) ? (String(info.title) + " \u00B7 ") : ""
+                const hillPart = TextFormatting.toggleFormulaSubscripts(String(info.hillFormula || ""))
+                const mwNum = Number(info.mw || 0)
+                const mwPart = mwNum > 0 ? (" \u00B7 " + mwNum.toFixed(2) + " g/mol") : ""
+                const modePart = root.autoFormatFormula ? "" : " (raw)"
+                return "\u2713 " + titlePart + hillPart + mwPart + modePart
+            }
+        }
     }
 
     Rectangle {

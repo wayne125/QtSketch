@@ -808,6 +808,25 @@ int main(int argc, char** argv) {
             CHECK(!inkAt(s2, img, 0.14, 0.27) && !inkAt(s2, img, 1.36, 0.27),
                   "the second line of a double bond is shortened at both ends");
         }
+        {
+            RenderScene sN;
+            sN.build(twoCarbons(2, 0, QStringLiteral("N")), style, page);
+            const QImage imgN = painter300.exportToImage(sN);
+            CHECK(inkAt(sN, imgN, 1.22, 0.27) && !inkAt(sN, imgN, 1.36, 0.27),
+                  "N=C double bond keeps 15% shortening at the unlabeled carbon end");
+            double primaryStartX = -1.0;
+            for (double x = 0.90; x >= 0.20; x -= 0.01) {
+                if (inkAt(sN, imgN, x, 0.0)) primaryStartX = x;
+                else break;
+            }
+            double innerStartX = -1.0;
+            for (double x = 0.90; x >= 0.20; x -= 0.01) {
+                if (inkAt(sN, imgN, x, 0.27)) innerStartX = x;
+                else break;
+            }
+            CHECK(primaryStartX > 0.35 && innerStartX > 0.35 && std::abs(innerStartX - primaryStartX) < 0.05,
+                  "N=C double bond inner line starts flush at the heteroatom margin without double-shrinking");
+        }
         // Map numbers are exported; R/S labels and attachment-point marks are not.
         {
             RenderScene plain, mapped, hetero, heteroMapped, marks;

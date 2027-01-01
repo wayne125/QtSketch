@@ -106,6 +106,13 @@ void SpectrumPlotItem::setRelativeIntensity(bool rel) {
     update();
 }
 
+void SpectrumPlotItem::setDarkMode(bool dark) {
+    if (m_darkMode == dark) return;
+    m_darkMode = dark;
+    emit darkModeChanged();
+    update();
+}
+
 void SpectrumPlotItem::setSelectedPeakId(qint64 id) {
     if (m_selectedPeakId == id) return;
     m_selectedPeakId = id;
@@ -218,11 +225,23 @@ void SpectrumPlotItem::paint(QPainter* painter) {
     painter->setRenderHint(QPainter::Antialiasing, true);
     painter->setRenderHint(QPainter::TextAntialiasing, true);
 
+    const QColor bgColor = m_darkMode ? QColor(0x1E, 0x1E, 0x1E) : QColor(0xFF, 0xFF, 0xFF);
+    const QColor frameColor = m_darkMode ? QColor(0x3D, 0x3D, 0x3D) : QColor(0xE5, 0xE5, 0xE5);
+    const QColor yGridColor = m_darkMode ? QColor(0x2B, 0x2B, 0x2B) : QColor(0xF0, 0xF0, 0xF0);
+    const QColor xGridColor = m_darkMode ? QColor(0x28, 0x28, 0x28) : QColor(0xF3, 0xF3, 0xF3);
+    const QColor tickColor = m_darkMode ? QColor(0x6E, 0x6E, 0x6E) : QColor(0x88, 0x88, 0x88);
+    const QColor labelColor = m_darkMode ? QColor(0xB0, 0xB0, 0xB0) : QColor(0x5D, 0x5D, 0x5D);
+    const QColor placeholderColor = m_darkMode ? QColor(0x9A, 0x9A, 0x9A) : QColor(0x76, 0x76, 0x76);
+    const QColor peakColor = m_darkMode ? QColor(0xE2, 0xE6, 0xEC) : QColor(0x1B, 0x1B, 0x1B);
+    const QColor accentColor = m_darkMode ? QColor(0x4C, 0xC2, 0xFF) : QColor(0x00, 0x67, 0xC0);
+    const QColor hoverColor = m_darkMode ? QColor(0x73, 0xD1, 0xFF) : QColor(0x00, 0x78, 0xD4);
+    const QColor apexTextColor = m_darkMode ? QColor(0xD4, 0xD4, 0xD4) : QColor(0x33, 0x33, 0x33);
+
     const QRectF fullRect(0.0, 0.0, width(), height());
-    painter->fillRect(fullRect, QColor(0xFF, 0xFF, 0xFF));
+    painter->fillRect(fullRect, bgColor);
 
     const QRectF plotRect = plotAreaRect();
-    painter->setPen(QPen(QColor(0xE5, 0xE5, 0xE5), 1.0));
+    painter->setPen(QPen(frameColor, 1.0));
     painter->drawRect(plotRect);
 
     QFont labelFont = painter->font();
@@ -231,7 +250,7 @@ void SpectrumPlotItem::paint(QPainter* painter) {
     const QFontMetricsF fm(labelFont);
 
     if (!m_spectrum || m_sortedPeaks.empty()) {
-        painter->setPen(QColor(0x76, 0x76, 0x76));
+        painter->setPen(placeholderColor);
         const QString msg = m_spectrum
             ? QStringLiteral("Scan contains 0 peaks")
             : QStringLiteral("No spectrum loaded — import an mzML, MGF, DTA, or MSP file");
@@ -256,10 +275,10 @@ void SpectrumPlotItem::paint(QPainter* painter) {
         const double py = plotRect.bottom() - (yVal / safeYMax) * plotRect.height();
         if (py < plotRect.top() - 1.0) break;
         if (yi > 0) {
-            painter->setPen(QPen(QColor(0xF0, 0xF0, 0xF0), 1.0));
+            painter->setPen(QPen(yGridColor, 1.0));
             painter->drawLine(QPointF(plotRect.left(), py), QPointF(plotRect.right(), py));
         }
-        painter->setPen(QColor(0x5D, 0x5D, 0x5D));
+        painter->setPen(labelColor);
         const int yDecimals = yStep < 1.0
             ? std::clamp(static_cast<int>(std::ceil(-std::log10(yStep))), 1, 6) : 0;
         const QString yLbl = m_relativeIntensity
@@ -284,18 +303,18 @@ void SpectrumPlotItem::paint(QPainter* painter) {
         const double mzTick = (firstTickIdx + static_cast<double>(xi)) * xStep;
         const double px = mzToX(mzTick, plotRect);
         if (px < plotRect.left() - 0.5 || px > plotRect.right() + 0.5) continue;
-        painter->setPen(QPen(QColor(0xF3, 0xF3, 0xF3), 1.0));
+        painter->setPen(QPen(xGridColor, 1.0));
         painter->drawLine(QPointF(px, plotRect.top()), QPointF(px, plotRect.bottom()));
-        painter->setPen(QPen(QColor(0x88, 0x88, 0x88), 1.0));
+        painter->setPen(QPen(tickColor, 1.0));
         painter->drawLine(QPointF(px, plotRect.bottom()), QPointF(px, plotRect.bottom() + 4.0));
-        painter->setPen(QColor(0x5D, 0x5D, 0x5D));
+        painter->setPen(labelColor);
         const QString xLbl = QString::number(mzTick, 'f', decimals);
         painter->drawText(QRectF(px - 36.0, plotRect.bottom() + 5.0, 72.0, 16.0),
                           Qt::AlignHCenter | Qt::AlignTop, xLbl);
     }
 
     // Axis title
-    painter->setPen(QColor(0x5D, 0x5D, 0x5D));
+    painter->setPen(labelColor);
     painter->drawText(QRectF(plotRect.right() - 40.0, plotRect.bottom() + 16.0, 40.0, 15.0),
                       Qt::AlignRight | Qt::AlignVCenter, QStringLiteral("m/z"));
 
@@ -393,11 +412,11 @@ void SpectrumPlotItem::paint(QPainter* painter) {
             filled.prepend(QPointF(poly.first().x(), plotRect.bottom()));
             filled.append(QPointF(poly.last().x(), plotRect.bottom()));
             painter->setPen(Qt::NoPen);
-            painter->setBrush(QColor(0, 103, 192, 24));
+            painter->setBrush(QColor(accentColor.red(), accentColor.green(), accentColor.blue(), 32));
             painter->drawPolygon(filled);
         }
         painter->setBrush(Qt::NoBrush);
-        painter->setPen(QPen(QColor(0x00, 0x67, 0xC0), 1.3));
+        painter->setPen(QPen(accentColor, 1.3));
         painter->drawPolyline(poly);
 
         // Highlight selected point if any
@@ -420,7 +439,7 @@ void SpectrumPlotItem::paint(QPainter* painter) {
         auto clampStickY = [&](double y) -> double {
             return std::clamp(y, plotRect.top() - 64.0, plotRect.bottom() + 64.0);
         };
-        painter->setPen(QPen(QColor(0x1B, 0x1B, 0x1B), 1.2));
+        painter->setPen(QPen(peakColor, 1.2));
 
         if (visCount <= static_cast<ptrdiff_t>(plotWidthPx) * 4) {
             labelCandidates.reserve(static_cast<size_t>(visCount));
@@ -464,15 +483,15 @@ void SpectrumPlotItem::paint(QPainter* painter) {
             if (it->id == m_hoveredPeakId && it->id != m_selectedPeakId) {
                 const double px = mzToX(it->mz, plotRect);
                 const double py = clampStickY(intensityToY(it->intensity));
-                painter->setPen(QPen(QColor(0x00, 0x78, 0xD4), 2.0));
+                painter->setPen(QPen(hoverColor, 2.0));
                 painter->drawLine(QPointF(px, plotRect.bottom()), QPointF(px, py));
             }
             if (it->id == m_selectedPeakId) {
                 const double px = mzToX(it->mz, plotRect);
                 const double py = clampStickY(intensityToY(it->intensity));
-                painter->setPen(QPen(QColor(0x00, 0x67, 0xC0), 2.4));
+                painter->setPen(QPen(accentColor, 2.4));
                 painter->drawLine(QPointF(px, plotRect.bottom()), QPointF(px, py));
-                painter->setBrush(QColor(0x00, 0x67, 0xC0));
+                painter->setBrush(accentColor);
                 painter->drawEllipse(QPointF(px, py), 3.0, 3.0);
             }
         }
@@ -531,7 +550,7 @@ void SpectrumPlotItem::paint(QPainter* painter) {
             placedBoxes.push_back(box);
             ++placedCount;
 
-            painter->setPen(pk->id == m_selectedPeakId ? QColor(0x00, 0x67, 0xC0) : QColor(0x33, 0x33, 0x33));
+            painter->setPen(pk->id == m_selectedPeakId ? accentColor : apexTextColor);
             painter->drawText(box, Qt::AlignCenter, txt);
         }
     }
@@ -542,8 +561,8 @@ void SpectrumPlotItem::paint(QPainter* painter) {
         const double x1 = std::clamp(std::max(m_dragStartPos.x(), m_dragCurrentPos.x()), plotRect.left(), plotRect.right());
         if (x1 - x0 >= 3.0) {
             const QRectF band(x0, plotRect.top(), x1 - x0, plotRect.height());
-            painter->fillRect(band, QColor(0x00, 0x78, 0xD4, 32));
-            painter->setPen(QPen(QColor(0x00, 0x78, 0xD4), 1.0, Qt::DashLine));
+            painter->fillRect(band, QColor(hoverColor.red(), hoverColor.green(), hoverColor.blue(), 36));
+            painter->setPen(QPen(hoverColor, 1.0, Qt::DashLine));
             painter->drawRect(band);
         }
     }

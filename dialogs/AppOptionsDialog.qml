@@ -13,9 +13,32 @@ TaskDialog {
     property int currentCategory: 0
 
     title: "Application Options"
-    width: 840
-    height: 600
+    width: 824
+    height: 560
     standardButtons: Dialog.NoButton
+
+    component OptCheck: CheckBox {
+        implicitHeight: 24
+        topPadding: 1
+        bottomPadding: 1
+    }
+    component OptCombo: ComboBox {
+        Layout.fillWidth: true
+        Layout.maximumWidth: 270
+        implicitHeight: 28
+        topPadding: 3
+        bottomPadding: 3
+    }
+    component OptSpin: SpinBox {
+        implicitHeight: 28
+        topPadding: 3
+        bottomPadding: 3
+    }
+    component OptBtn: Button {
+        implicitHeight: 28
+        topPadding: 3
+        bottomPadding: 3
+    }
 
     function resetCategoryScroll() {
         if (optScroll && optScroll.contentItem) {
@@ -232,16 +255,16 @@ TaskDialog {
 
     ColumnLayout {
         anchors.fill: parent
-        spacing: 12
+        spacing: 8
 
         RowLayout {
             Layout.fillWidth: true
             Layout.fillHeight: true
-            spacing: 14
+            spacing: 12
 
             // Left category rail
             Rectangle {
-                Layout.preferredWidth: 196
+                Layout.preferredWidth: 206
                 Layout.fillHeight: true
                 radius: Theme.radiusSurface
                 color: Theme.paneBackground
@@ -251,7 +274,7 @@ TaskDialog {
                 ColumnLayout {
                     anchors.fill: parent
                     anchors.margins: 6
-                    spacing: 4
+                    spacing: 2
 
                     Repeater {
                         model: root._categories
@@ -261,7 +284,7 @@ TaskDialog {
                             required property int index
                             readonly property bool selected: root.currentCategory === index
                             Layout.fillWidth: true
-                            implicitHeight: 36
+                            implicitHeight: 32
                             hoverEnabled: true
                             focusPolicy: Qt.TabFocus
                             Accessible.role: Accessible.PageTab
@@ -280,7 +303,7 @@ TaskDialog {
                                 Rectangle {
                                     visible: navBtn.selected
                                     width: 3
-                                    height: 18
+                                    height: 16
                                     radius: 1
                                     color: Theme.accent
                                     anchors {
@@ -293,12 +316,12 @@ TaskDialog {
 
                             contentItem: RowLayout {
                                 anchors.fill: parent
-                                anchors.leftMargin: 12
+                                anchors.leftMargin: 10
                                 anchors.rightMargin: 8
                                 spacing: 8
                                 Text {
                                     text: navBtn.modelData.glyph
-                                    font { family: Theme.fontIcons; pixelSize: 14 }
+                                    font { family: Theme.fontIcons; pixelSize: 13 }
                                     color: navBtn.selected ? Theme.accent : Theme.textSecondary
                                 }
                                 Text {
@@ -309,8 +332,8 @@ TaskDialog {
                                     color: navBtn.selected ? Theme.textPrimary : Theme.textSecondary
                                     font {
                                         family: Theme.fontFamily
-                                        pixelSize: Theme.fontSizeLabel
-                                        bold: navBtn.selected
+                                        pixelSize: Theme.fontSizeBody
+                                        weight: navBtn.selected ? Font.DemiBold : Font.Normal
                                     }
                                 }
                             }
@@ -332,37 +355,43 @@ TaskDialog {
                 id: optScroll
                 Layout.fillWidth: true
                 Layout.fillHeight: true
+                implicitHeight: 0
                 clip: true
-                contentWidth: availableWidth
+                contentWidth: width
+                readonly property Item activePage: (root.currentCategory >= 0 && root.currentCategory < optStack.children.length)
+                    ? optStack.children[root.currentCategory]
+                    : null
+                readonly property real pageImplicitHeight: (activePage && root.currentCategory !== 4)
+                    ? activePage.implicitHeight
+                    : 0
+                contentHeight: pageImplicitHeight
+                ScrollBar.vertical.policy: ScrollBar.AsNeeded
 
                 StackLayout {
                     id: optStack
-                    width: optScroll.availableWidth
+                    width: Math.max(0, optScroll.width - 10)
+                    height: Math.max(optScroll.height, optScroll.pageImplicitHeight)
                     currentIndex: root.currentCategory
-                    implicitHeight: (currentIndex >= 0 && currentIndex < children.length && children[currentIndex])
-                        ? children[currentIndex].implicitHeight
-                        : 0
 
                     // ── Category 0: General & Appearance ─────────────────────
                     ColumnLayout {
-                        spacing: 12
+                        spacing: 6
 
                         Text {
                             text: "General & Appearance"
                             color: Theme.textPrimary
-                            font { family: Theme.fontDisplay; pixelSize: Theme.fontSizeHeadline; bold: true }
+                            font { family: Theme.fontFamily; pixelSize: Theme.fontSizeHeadline; weight: Font.DemiBold }
                         }
 
                         GridLayout {
                             Layout.fillWidth: true
                             columns: 2
-                            rowSpacing: 10
-                            columnSpacing: 14
+                            rowSpacing: 5
+                            columnSpacing: 12
 
                             Label { text: "Theme Mode:" }
-                            ComboBox {
+                            OptCombo {
                                 id: themeModeCombo
-                                Layout.fillWidth: true
                                 readonly property var values: ["light", "dark", "system"]
                                 model: ["Light", "Dark", "System (follow OS)"]
                                 currentIndex: root._indexOf(values, AppPreferencesService.themeMode)
@@ -370,7 +399,7 @@ TaskDialog {
                             }
 
                             Item { Layout.preferredWidth: 1 }
-                            CheckBox {
+                            OptCheck {
                                 id: whitePaperCheck
                                 Layout.fillWidth: true
                                 text: "Keep canvas paper white in Dark Mode"
@@ -379,9 +408,8 @@ TaskDialog {
                             }
 
                             Label { text: "UI Density:" }
-                            ComboBox {
+                            OptCombo {
                                 id: densityCombo
-                                Layout.fillWidth: true
                                 model: ["Standard", "Compact"]
                                 currentIndex: AppPreferencesService.compactDensity ? 1 : 0
                                 onActivated: {
@@ -392,9 +420,8 @@ TaskDialog {
                             }
 
                             Label { text: "Default Ribbon Mode:" }
-                            ComboBox {
+                            OptCombo {
                                 id: ribbonModeCombo
-                                Layout.fillWidth: true
                                 readonly property var values: ["classic", "simplified", "minimized"]
                                 model: ["Classic Ribbon", "Single-Line Ribbon", "Show Tabs Only"]
                                 currentIndex: root._indexOf(values, AppPreferencesService.defaultRibbonMode)
@@ -406,9 +433,8 @@ TaskDialog {
                             }
 
                             Label { text: "Startup Behavior:" }
-                            ComboBox {
+                            OptCombo {
                                 id: startupCombo
-                                Layout.fillWidth: true
                                 readonly property var values: ["blank", "restore"]
                                 model: ["New Blank Tab", "Restore Previous Session Tabs"]
                                 currentIndex: root._indexOf(values, AppPreferencesService.startupBehavior)
@@ -416,46 +442,46 @@ TaskDialog {
                             }
                         }
 
-                        CheckBox {
+                        OptCheck {
                             id: reducedMotionCheck
                             text: "Reduced motion (minimize UI animations)"
                             checked: AppPreferencesService.reducedMotion
                             onToggled: AppPreferencesService.reducedMotion = checked
                         }
 
-                        Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: Theme.outline }
+                        Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; Layout.topMargin: 2; Layout.bottomMargin: 2; color: Theme.outline }
 
                         Text {
                             text: "Default Workspace Overlays (New Tabs)"
                             color: Theme.textPrimary
-                            font { family: Theme.fontDisplay; pixelSize: Theme.fontSizeBody; bold: true }
+                            font { family: Theme.fontFamily; pixelSize: Theme.fontSizeBody; weight: Font.DemiBold }
                         }
 
                         GridLayout {
                             Layout.fillWidth: true
                             columns: 2
-                            rowSpacing: 6
+                            rowSpacing: 2
                             columnSpacing: 16
 
-                            CheckBox {
+                            OptCheck {
                                 id: showRulersCheck
                                 text: "Show Rulers"
                                 checked: AppPreferencesService.defaultShowRulers
                                 onToggled: AppPreferencesService.defaultShowRulers = checked
                             }
-                            CheckBox {
+                            OptCheck {
                                 id: showGridCheck
                                 text: "Show Grid"
                                 checked: AppPreferencesService.defaultShowGrid
                                 onToggled: AppPreferencesService.defaultShowGrid = checked
                             }
-                            CheckBox {
+                            OptCheck {
                                 id: showPageFrameCheck
                                 text: "Show Page Frame (Paged Mode)"
                                 checked: AppPreferencesService.defaultShowPageFrame
                                 onToggled: AppPreferencesService.defaultShowPageFrame = checked
                             }
-                            CheckBox {
+                            OptCheck {
                                 id: showInspectorCheck
                                 text: "Show Properties Pane"
                                 checked: AppPreferencesService.defaultShowInspector
@@ -470,6 +496,7 @@ TaskDialog {
 
                         Text {
                             Layout.fillWidth: true
+                            Layout.topMargin: 2
                             wrapMode: Text.WordWrap
                             textFormat: Text.PlainText
                             text: "Exports (PDF, SVG, PNG, Copy as Image) always render publication black/standard-CPK strokes on a white or transparent background regardless of Dark Mode."
@@ -482,24 +509,23 @@ TaskDialog {
 
                     // ── Category 1: Editing & Chemistry ──────────────────────
                     ColumnLayout {
-                        spacing: 12
+                        spacing: 6
 
                         Text {
                             text: "Editing & Chemistry"
                             color: Theme.textPrimary
-                            font { family: Theme.fontDisplay; pixelSize: Theme.fontSizeHeadline; bold: true }
+                            font { family: Theme.fontFamily; pixelSize: Theme.fontSizeHeadline; weight: Font.DemiBold }
                         }
 
                         GridLayout {
                             Layout.fillWidth: true
                             columns: 2
-                            rowSpacing: 10
-                            columnSpacing: 14
+                            rowSpacing: 5
+                            columnSpacing: 12
 
                             Label { text: "Default Style Preset (Ctrl+N):" }
-                            ComboBox {
+                            OptCombo {
                                 id: defaultPresetCombo
-                                Layout.fillWidth: true
                                 model: SettingsService.presetNames
                                 currentIndex: {
                                     const names = SettingsService.presetNames
@@ -515,9 +541,8 @@ TaskDialog {
                             }
 
                             Label { text: "Functional Group Placement:" }
-                            ComboBox {
+                            OptCombo {
                                 id: fgPlacementCombo
-                                Layout.fillWidth: true
                                 model: ["Expanded (full structure)", "Contracted (abbreviation)"]
                                 currentIndex: AppPreferencesService.defaultFgExpanded ? 0 : 1
                                 onActivated: {
@@ -538,24 +563,24 @@ TaskDialog {
                             font { family: Theme.fontFamily; pixelSize: Theme.fontSizeCaption }
                         }
 
-                        Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: Theme.outline }
+                        Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; Layout.topMargin: 2; Layout.bottomMargin: 2; color: Theme.outline }
 
                         Text {
                             text: "Undo History Budget"
                             color: Theme.textPrimary
-                            font { family: Theme.fontDisplay; pixelSize: Theme.fontSizeBody; bold: true }
+                            font { family: Theme.fontFamily; pixelSize: Theme.fontSizeBody; weight: Font.DemiBold }
                         }
 
                         GridLayout {
                             Layout.fillWidth: true
                             columns: 2
-                            rowSpacing: 8
-                            columnSpacing: 14
+                            rowSpacing: 5
+                            columnSpacing: 12
 
                             // Staged: lowering a limit trims every open document's undo history for
                             // good, so the values apply only on Apply (with a confirmation when they trim).
                             Label { text: "Max Undo Steps (25\u2013500):" }
-                            SpinBox {
+                            OptSpin {
                                 id: undoStepsSpin
                                 from: 25
                                 to: 500
@@ -564,7 +589,7 @@ TaskDialog {
                             }
 
                             Label { text: "Memory Budget (MiB, 16\u2013256):" }
-                            SpinBox {
+                            OptSpin {
                                 id: undoMemorySpin
                                 from: 16
                                 to: 256
@@ -574,15 +599,15 @@ TaskDialog {
 
                             Item { Layout.preferredWidth: 1 }
                             RowLayout {
-                                spacing: 8
-                                Button {
+                                spacing: 6
+                                OptBtn {
                                     id: applyUndoLimitsButton
                                     text: "Apply Undo Limits"
                                     enabled: undoStepsSpin.value !== AppPreferencesService.undoMaxSteps
                                              || undoMemorySpin.value !== AppPreferencesService.undoMaxMemoryMiB
                                     onClicked: root.applyUndoLimits(false)
                                 }
-                                Button {
+                                OptBtn {
                                     text: "Revert"
                                     enabled: applyUndoLimitsButton.enabled
                                     onClicked: {
@@ -593,24 +618,23 @@ TaskDialog {
                             }
                         }
 
-                        Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: Theme.outline }
+                        Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; Layout.topMargin: 2; Layout.bottomMargin: 2; color: Theme.outline }
 
                         Text {
                             text: "Canvas Navigation & Snapping"
                             color: Theme.textPrimary
-                            font { family: Theme.fontDisplay; pixelSize: Theme.fontSizeBody; bold: true }
+                            font { family: Theme.fontFamily; pixelSize: Theme.fontSizeBody; weight: Font.DemiBold }
                         }
 
                         GridLayout {
                             Layout.fillWidth: true
                             columns: 2
-                            rowSpacing: 8
-                            columnSpacing: 14
+                            rowSpacing: 5
+                            columnSpacing: 12
 
                             Label { text: "Mouse Wheel Mode:" }
-                            ComboBox {
+                            OptCombo {
                                 id: wheelModeCombo
-                                Layout.fillWidth: true
                                 readonly property var values: ["zoom", "pan"]
                                 model: ["Wheel zooms at cursor", "Ctrl+Wheel zooms, Wheel pans"]
                                 currentIndex: root._indexOf(values, AppPreferencesService.wheelMode)
@@ -620,6 +644,7 @@ TaskDialog {
                             Label { text: "Zoom Speed Factor:" }
                             RowLayout {
                                 Layout.fillWidth: true
+                                Layout.maximumWidth: 270
                                 spacing: 8
                                 Slider {
                                     id: wheelZoomSlider
@@ -632,7 +657,7 @@ TaskDialog {
                                 }
                                 Text {
                                     textFormat: Text.PlainText
-                                    Layout.preferredWidth: 46
+                                    Layout.preferredWidth: 42
                                     text: wheelZoomSlider.value.toFixed(2) + "\u00D7"
                                     color: Theme.textSecondary
                                     font { family: Theme.fontMono; pixelSize: Theme.fontSizeCaption }
@@ -640,7 +665,7 @@ TaskDialog {
                             }
 
                             Label { text: "Magnetic Atom-Snap Radius (px):" }
-                            SpinBox {
+                            OptSpin {
                                 id: snapRadiusSpin
                                 from: 6
                                 to: 28
@@ -650,24 +675,23 @@ TaskDialog {
                             }
                         }
 
-                        Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: Theme.outline }
+                        Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; Layout.topMargin: 2; Layout.bottomMargin: 2; color: Theme.outline }
 
                         Text {
                             text: "Chemical Validation"
                             color: Theme.textPrimary
-                            font { family: Theme.fontDisplay; pixelSize: Theme.fontSizeBody; bold: true }
+                            font { family: Theme.fontFamily; pixelSize: Theme.fontSizeBody; weight: Font.DemiBold }
                         }
 
                         GridLayout {
                             Layout.fillWidth: true
                             columns: 2
-                            rowSpacing: 8
-                            columnSpacing: 14
+                            rowSpacing: 5
+                            columnSpacing: 12
 
                             Label { text: "Validation Mode:" }
-                            ComboBox {
+                            OptCombo {
                                 id: validationModeCombo
-                                Layout.fillWidth: true
                                 readonly property var values: ["live", "on_demand"]
                                 model: ["Live While Drawing", "On Validate Click Only"]
                                 currentIndex: root._indexOf(values, AppPreferencesService.validationMode)
@@ -678,40 +702,40 @@ TaskDialog {
                         GridLayout {
                             Layout.fillWidth: true
                             columns: 2
-                            rowSpacing: 4
+                            rowSpacing: 2
                             columnSpacing: 16
 
-                            CheckBox {
+                            OptCheck {
                                 id: checkValenceBox
                                 text: "Valence"
                                 checked: AppPreferencesService.checkValence
                                 onToggled: AppPreferencesService.checkValence = checked
                             }
-                            CheckBox {
+                            OptCheck {
                                 id: checkStereoBox
                                 text: "Stereo / Chirality"
                                 checked: AppPreferencesService.checkStereo
                                 onToggled: AppPreferencesService.checkStereo = checked
                             }
-                            CheckBox {
+                            OptCheck {
                                 id: checkOverlapAtomsBox
                                 text: "Overlapping Atoms"
                                 checked: AppPreferencesService.checkOverlapAtoms
                                 onToggled: AppPreferencesService.checkOverlapAtoms = checked
                             }
-                            CheckBox {
+                            OptCheck {
                                 id: checkOverlapBondsBox
                                 text: "Overlapping Bonds"
                                 checked: AppPreferencesService.checkOverlapBonds
                                 onToggled: AppPreferencesService.checkOverlapBonds = checked
                             }
-                            CheckBox {
+                            OptCheck {
                                 id: checkRadicalsBox
                                 text: "Radicals"
                                 checked: AppPreferencesService.checkRadicals
                                 onToggled: AppPreferencesService.checkRadicals = checked
                             }
-                            CheckBox {
+                            OptCheck {
                                 id: checkQueryRGroupsBox
                                 text: "Query / Pseudoatoms / R-Groups"
                                 checked: AppPreferencesService.checkQueryRGroups
@@ -724,24 +748,23 @@ TaskDialog {
 
                     // ── Category 2: Files & Export ───────────────────────────
                     ColumnLayout {
-                        spacing: 12
+                        spacing: 6
 
                         Text {
                             text: "Files & Export"
                             color: Theme.textPrimary
-                            font { family: Theme.fontDisplay; pixelSize: Theme.fontSizeHeadline; bold: true }
+                            font { family: Theme.fontFamily; pixelSize: Theme.fontSizeHeadline; weight: Font.DemiBold }
                         }
 
                         GridLayout {
                             Layout.fillWidth: true
                             columns: 2
-                            rowSpacing: 10
-                            columnSpacing: 14
+                            rowSpacing: 5
+                            columnSpacing: 12
 
                             Label { text: "Crash-Recovery Autosave:" }
-                            ComboBox {
+                            OptCombo {
                                 id: autosaveCombo
-                                Layout.fillWidth: true
                                 readonly property var values: [30, 60, 300, 0]
                                 model: ["Every 30 seconds", "Every 1 minute", "Every 5 minutes", "Off"]
                                 currentIndex: root._indexOf(values, AppPreferencesService.crashRecoveryIntervalSec)
@@ -749,24 +772,24 @@ TaskDialog {
                             }
                         }
 
-                        CheckBox {
+                        OptCheck {
                             id: autoSaveInPlaceCheck
                             text: "Auto-save already-saved .qtsketch files in place"
                             checked: AppPreferencesService.autoSaveSavedFilesInPlace
                             onToggled: AppPreferencesService.autoSaveSavedFilesInPlace = checked
                         }
 
-                        Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: Theme.outline }
+                        Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; Layout.topMargin: 2; Layout.bottomMargin: 2; color: Theme.outline }
 
                         Text {
                             text: "Custom Library Paths"
                             color: Theme.textPrimary
-                            font { family: Theme.fontDisplay; pixelSize: Theme.fontSizeBody; bold: true }
+                            font { family: Theme.fontFamily; pixelSize: Theme.fontSizeBody; weight: Font.DemiBold }
                         }
 
                         ColumnLayout {
                             Layout.fillWidth: true
-                            spacing: 6
+                            spacing: 4
                             Label { text: "User Templates Folder:" }
                             RowLayout {
                                 Layout.fillWidth: true
@@ -774,12 +797,15 @@ TaskDialog {
                                 TextField {
                                     id: templatesDirField
                                     Layout.fillWidth: true
+                                    implicitHeight: 28
+                                    topPadding: 3
+                                    bottomPadding: 3
                                     placeholderText: "Bundled default"
                                     text: AppPreferencesService.customTemplatesDir
                                     onEditingFinished: AppPreferencesService.customTemplatesDir = text
                                 }
-                                Button { text: "Browse\u2026"; onClicked: templatesFolderDialog.open() }
-                                Button { text: "Reset"; enabled: AppPreferencesService.customTemplatesDir !== ""; onClicked: AppPreferencesService.customTemplatesDir = "" }
+                                OptBtn { text: "Browse\u2026"; onClicked: templatesFolderDialog.open() }
+                                OptBtn { text: "Reset"; enabled: AppPreferencesService.customTemplatesDir !== ""; onClicked: AppPreferencesService.customTemplatesDir = "" }
                             }
                             Label { text: "Custom Monomer Library (.ket):" }
                             RowLayout {
@@ -788,33 +814,35 @@ TaskDialog {
                                 TextField {
                                     id: monomerKetField
                                     Layout.fillWidth: true
+                                    implicitHeight: 28
+                                    topPadding: 3
+                                    bottomPadding: 3
                                     placeholderText: "Bundled default monomer_library.ket"
                                     text: AppPreferencesService.customMonomerKetPath
                                     onEditingFinished: AppPreferencesService.customMonomerKetPath = text
                                 }
-                                Button { text: "Browse\u2026"; onClicked: monomerKetDialog.open() }
-                                Button { text: "Reset"; enabled: AppPreferencesService.customMonomerKetPath !== ""; onClicked: AppPreferencesService.customMonomerKetPath = "" }
+                                OptBtn { text: "Browse\u2026"; onClicked: monomerKetDialog.open() }
+                                OptBtn { text: "Reset"; enabled: AppPreferencesService.customMonomerKetPath !== ""; onClicked: AppPreferencesService.customMonomerKetPath = "" }
                             }
                         }
 
-                        Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: Theme.outline }
+                        Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; Layout.topMargin: 2; Layout.bottomMargin: 2; color: Theme.outline }
 
                         Text {
                             text: "Export Defaults"
                             color: Theme.textPrimary
-                            font { family: Theme.fontDisplay; pixelSize: Theme.fontSizeBody; bold: true }
+                            font { family: Theme.fontFamily; pixelSize: Theme.fontSizeBody; weight: Font.DemiBold }
                         }
 
                         GridLayout {
                             Layout.fillWidth: true
                             columns: 2
-                            rowSpacing: 10
-                            columnSpacing: 14
+                            rowSpacing: 5
+                            columnSpacing: 12
 
                             Label { text: "PNG Resolution (DPI):" }
-                            ComboBox {
+                            OptCombo {
                                 id: pngDpiCombo
-                                Layout.fillWidth: true
                                 readonly property var values: [150, 300, 600, 1200]
                                 model: ["150 DPI", "300 DPI", "600 DPI", "1200 DPI"]
                                 currentIndex: root._indexOf(values, AppPreferencesService.exportPngDpi)
@@ -822,9 +850,8 @@ TaskDialog {
                             }
 
                             Label { text: "PNG Background:" }
-                            ComboBox {
+                            OptCombo {
                                 id: pngBgCombo
-                                Layout.fillWidth: true
                                 readonly property var values: ["white", "transparent"]
                                 model: ["White", "Transparent"]
                                 currentIndex: root._indexOf(values, AppPreferencesService.exportPngBackground)
@@ -832,7 +859,7 @@ TaskDialog {
                             }
 
                             Label { text: "Tight-Crop Margin (pt):" }
-                            SpinBox {
+                            OptSpin {
                                 id: cropMarginSpin
                                 from: 0
                                 to: 36
@@ -842,39 +869,39 @@ TaskDialog {
                             }
                         }
 
-                        Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: Theme.outline }
+                        Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; Layout.topMargin: 2; Layout.bottomMargin: 2; color: Theme.outline }
 
                         Text {
                             text: "Clipboard Copy Formats (Ctrl+C)"
                             color: Theme.textPrimary
-                            font { family: Theme.fontDisplay; pixelSize: Theme.fontSizeBody; bold: true }
+                            font { family: Theme.fontFamily; pixelSize: Theme.fontSizeBody; weight: Font.DemiBold }
                         }
 
                         GridLayout {
                             Layout.fillWidth: true
                             columns: 2
-                            rowSpacing: 4
+                            rowSpacing: 2
                             columnSpacing: 16
 
-                            CheckBox {
+                            OptCheck {
                                 id: clipPngCheck
                                 text: "PNG (high-DPI image)"
                                 checked: AppPreferencesService.clipboardCopyPng
                                 onToggled: AppPreferencesService.clipboardCopyPng = checked
                             }
-                            CheckBox {
+                            OptCheck {
                                 id: clipSvgCheck
                                 text: "SVG (vector graphic)"
                                 checked: AppPreferencesService.clipboardCopySvg
                                 onToggled: AppPreferencesService.clipboardCopySvg = checked
                             }
-                            CheckBox {
+                            OptCheck {
                                 id: clipMolCheck
                                 text: "Molfile (V2000/V3000)"
                                 checked: AppPreferencesService.clipboardCopyMolfile
                                 onToggled: AppPreferencesService.clipboardCopyMolfile = checked
                             }
-                            CheckBox {
+                            OptCheck {
                                 id: clipSmilesCheck
                                 text: "SMILES (plain text)"
                                 checked: AppPreferencesService.clipboardCopySmiles
@@ -896,17 +923,17 @@ TaskDialog {
 
                     // ── Category 3: Privacy & Network ────────────────────────
                     ColumnLayout {
-                        spacing: 12
+                        spacing: 6
 
                         Text {
                             text: "Privacy & Network"
                             color: Theme.textPrimary
-                            font { family: Theme.fontDisplay; pixelSize: Theme.fontSizeHeadline; bold: true }
+                            font { family: Theme.fontFamily; pixelSize: Theme.fontSizeHeadline; weight: Font.DemiBold }
                         }
 
                         Rectangle {
                             Layout.fillWidth: true
-                            implicitHeight: offlineCardCol.implicitHeight + 20
+                            implicitHeight: offlineCardCol.implicitHeight + 16
                             radius: Theme.radiusSurface
                             color: AppPreferencesService.strictOfflineMode ? Theme.accentLight : Theme.paneBackground
                             border.color: AppPreferencesService.strictOfflineMode ? Theme.accent : Theme.outline
@@ -915,10 +942,10 @@ TaskDialog {
                             ColumnLayout {
                                 id: offlineCardCol
                                 anchors.fill: parent
-                                anchors.margins: 10
-                                spacing: 6
+                                anchors.margins: 8
+                                spacing: 4
 
-                                CheckBox {
+                                OptCheck {
                                     id: strictOfflineCheck
                                     text: "Strict Offline Mode (block all outbound HTTP requests)"
                                     checked: AppPreferencesService.strictOfflineMode
@@ -936,7 +963,7 @@ TaskDialog {
                             }
                         }
 
-                        CheckBox {
+                        OptCheck {
                             id: allowPubChemCheck
                             text: "Allow online PubChem fallback in Name \u2192 Structure"
                             enabled: !AppPreferencesService.strictOfflineMode
@@ -976,22 +1003,23 @@ TaskDialog {
             Layout.fillWidth: true
             spacing: 8
 
-            Button {
+            OptBtn {
                 text: "Import Options\u2026"
                 onClicked: importPrefsDialog.open()
             }
-            Button {
+            OptBtn {
                 text: "Export Options\u2026"
                 onClicked: exportPrefsDialog.open()
             }
-            Button {
+            OptBtn {
                 text: "Reset Defaults"
                 onClicked: resetConfirmDialog.open()
             }
             Item { Layout.fillWidth: true }
-            Button {
+            OptBtn {
                 text: "Close"
                 highlighted: true
+                implicitWidth: 84
                 onClicked: root.close()
             }
         }

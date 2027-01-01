@@ -7,6 +7,6 @@ Text {
     textFormat: Text.PlainText
     property string title: ""
     text: title
-    color: Theme.textSecondary
-    font { pixelSize: Theme.fontSizeCaption; bold: true; letterSpacing: 1; family: Theme.fontDisplay }
+    color: Theme.textPrimary
+    font { pixelSize: Theme.fontSizeBody; weight: Font.DemiBold; family: Theme.fontFamily }
 }

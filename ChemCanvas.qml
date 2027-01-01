@@ -17,7 +17,7 @@ Item {
     property real viewportScrollX: 0
     property real viewportScrollY: 0
     property real viewportZoom: 1.0
-    property real bondLength: Theme.baseBondLength
+    property real bondLength: (96.0 / 25.4) * docModelToMm
     // Single source of truth for the canvas<->chem scale factor (mirrors chem-core.js's
     // Scale.canvasToModel/modelToCanvas, which isn't reachable here since chem-core.js only
     // runs inside the Node.js worker process, not the QML engine).
@@ -59,6 +59,7 @@ Item {
     readonly property bool isEditingText: inlineTextEditor.active
     readonly property bool isEditingFormula: inlineFormulaEditor.active
     readonly property int editingTextId: inlineTextEditor.active ? inlineTextEditor.textId : -1
+    readonly property string inlineEditorText: inlineTextEditor.currentText
     readonly property string inlineEditorFontFamily: inlineTextEditor.fontFamily
     readonly property real inlineEditorFontSizePt: inlineTextEditor.fontSizePt
     readonly property bool inlineEditorBold: inlineTextEditor.isBold
@@ -255,19 +256,27 @@ Item {
         const cx = inlineTextEditor.chemX
         const cy = inlineTextEditor.chemY
         const content = inlineTextEditor.text.trim()
+        const autoFmt = inlineTextEditor.autoFormatFormula
         const style = inlineTextEditor.currentStyleMap()
         inlineTextEditor.close()
+        let finalContent = content
+        if (content.length > 0 && sketch && autoFmt) {
+            const fInfo = sketch.identifyFormulaText(content, true)
+            if (fInfo && fInfo.valid && fInfo.formattedDisplay && fInfo.formattedDisplay.length > 0) {
+                finalContent = String(fInfo.formattedDisplay)
+            }
+        }
         if (sketch) {
             if (tid >= 0) {
-                if (content.length > 0) {
-                    sketch.updateTextStyled(tid, content, style)
+                if (finalContent.length > 0) {
+                    sketch.updateTextStyled(tid, finalContent, style)
                     selectedTextId = tid
                 } else {
                     sketch.deleteText(tid)
                     if (selectedTextId === tid) selectedTextId = -1
                 }
-            } else if (content.length > 0) {
-                const newId = sketch.addTextStyled(content, cx, cy, style)
+            } else if (finalContent.length > 0) {
+                const newId = sketch.addTextStyled(finalContent, cx, cy, style)
                 if (newId >= 0) selectedTextId = newId
             }
         }
@@ -373,15 +382,40 @@ Item {
         sketch.setTextStyle(t.id, patch)
     }
 
+    function toggleFormulaTextFormatting(id) {
+        const t = findTextPrim(id)
+        if (!t || !sketch) return
+        const fInfo = sketch.identifyFormulaText(String(t.content || ""), true)
+        if (fInfo && fInfo.valid && fInfo.formattedDisplay && fInfo.rawNormalized &&
+                fInfo.formattedDisplay !== fInfo.rawNormalized) {
+            const nextText = (t.content === fInfo.formattedDisplay)
+                ? String(fInfo.rawNormalized)
+                : String(fInfo.formattedDisplay)
+            if (nextText !== t.content) sketch.updateTextStyled(t.id, nextText, {})
+            return
+        }
+        const nextText = TextFormatting.toggleFormulaSubscripts(t.content)
+        if (nextText !== t.content) sketch.updateTextStyled(t.id, nextText, {})
+    }
+
+    function expandFormulaTextTo2D(id) {
+        commitInlineTextEdit()
+        if (!sketch || id < 0) return false
+        const res = sketch.expandFormulaTextTo2D(id)
+        if (res && res.ok) {
+            if (selectedTextId === id) selectedTextId = -1
+            refresh()
+            return true
+        }
+        return false
+    }
+
     function applySelectedOrEditingSubscript() {
         if (inlineTextEditor.active) {
             inlineTextEditor.applySubscript()
             return
         }
-        const t = findTextPrim(selectedTextId)
-        if (!t || !sketch) return
-        const nextText = TextFormatting.toggleFormulaSubscripts(t.content)
-        if (nextText !== t.content) sketch.updateTextStyled(t.id, nextText, {})
+        if (selectedTextId >= 0) toggleFormulaTextFormatting(selectedTextId)
     }
 
     function applySelectedOrEditingSuperscript() {
@@ -1225,10 +1259,10 @@ Item {
             const pad = 0.70
             const sx = w > 0.01 ? (root.width  * pad) / (w * bondLength) : 999
             const sy = h > 0.01 ? (root.height * pad) / (h * bondLength) : 999
-            // Ceiling 1.5: "fit" may shrink a large molecule to view, but must not
-            // blow a small one up to fill the page (a lone ring is not a poster).
+            // Ceiling 1.0: "fit" may shrink a large molecule to view, but must not
+            // blow a small one up past 100% physical scale.
             // Floor 0.005: allow full ±5000 model-coordinate canvases to fit in view.
-            newScale = Math.max(0.005, Math.min(1.5, Math.min(sx, sy)))
+            newScale = Math.max(0.005, Math.min(1.0, Math.min(sx, sy)))
         }
         scale = newScale
         const chemCenterX = (bb.minX + bb.maxX) / 2
@@ -2727,10 +2761,27 @@ Item {
     Menu {
         id: textContextMenu
         property var _hitText: null
+        readonly property var _hitFormulaInfo: (_hitText !== null && sketch)
+            ? sketch.identifyFormulaText(String(_hitText.content || ""), true)
+            : ({ valid: false })
 
         MenuItem {
             text: "Edit Text"
             onTriggered: if (textContextMenu._hitText !== null) root.startInlineTextEdit(textContextMenu._hitText)
+        }
+        MenuItem {
+            text: "Toggle Formula Subscripts"
+            visible: !!(textContextMenu._hitFormulaInfo && textContextMenu._hitFormulaInfo.valid &&
+                        textContextMenu._hitFormulaInfo.formattedDisplay !== textContextMenu._hitFormulaInfo.rawNormalized)
+            height: visible ? implicitHeight : 0
+            onTriggered: if (textContextMenu._hitText !== null) root.toggleFormulaTextFormatting(textContextMenu._hitText.id)
+        }
+        MenuItem {
+            text: "Expand to 2D Structure"
+            visible: !!(textContextMenu._hitFormulaInfo && textContextMenu._hitFormulaInfo.valid &&
+                        textContextMenu._hitFormulaInfo.canExpand2D)
+            height: visible ? implicitHeight : 0
+            onTriggered: if (textContextMenu._hitText !== null) root.expandFormulaTextTo2D(textContextMenu._hitText.id)
         }
         MenuItem {
             text: "Copy Text"

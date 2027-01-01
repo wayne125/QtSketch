@@ -9,7 +9,7 @@ TaskDialog {
     id: root
     title: "Name / Formula \u2192 Structure"
     standardButtons: Dialog.NoButton
-    width: candidatesModel.length > 1 ? Theme.dialogWidthLarge : Theme.dialogWidthMedium
+    width: candidatesModel.length > 1 ? Theme.dialogWidthLarge : 484
 
     required property var win
 
@@ -57,12 +57,12 @@ TaskDialog {
         const items = []
         for (let i = 0; i < rawList.length; ++i) {
             const c = rawList[i]
-            let imgSource = ""
+            let imgKey = ""
             if (c.smiles) {
                 const key = DocumentManager.retainTransientDepiction(String(c.smiles))
                 if (key && key.length > 0) {
                     newKeys.push(key)
-                    imgSource = "image://chem/" + key
+                    imgKey = key
                 }
             }
             items.push({
@@ -71,7 +71,7 @@ TaskDialog {
                 formula: String(c.formula || ""),
                 mw: Number(c.mw || 0),
                 source: String(c.source || ""),
-                imgSource: imgSource
+                imgKey: imgKey
             })
         }
         _retainedDepictionKeys = newKeys
@@ -170,7 +170,7 @@ TaskDialog {
 
     ColumnLayout {
         width: parent.width
-        spacing: 8
+        spacing: 6
 
         RowLayout {
             Layout.fillWidth: true
@@ -179,6 +179,9 @@ TaskDialog {
             TextField {
                 id: queryInput
                 Layout.fillWidth: true
+                implicitHeight: 28
+                topPadding: 3
+                bottomPadding: 3
                 placeholderText: "e.g. aspirin, CH3CH2COOH, (CH3)3COH, C9H8O4, C2H6O, CaCO3"
                 enabled: !root.searching
                 Keys.onReturnPressed: root._triggerIdentify()
@@ -195,6 +198,9 @@ TaskDialog {
 
             Button {
                 text: root.searching ? "Searching\u2026" : "Identify"
+                implicitHeight: 28
+                topPadding: 3
+                bottomPadding: 3
                 enabled: !root.searching && queryInput.text.trim().length > 0
                 onClicked: root._triggerIdentify()
             }
@@ -222,6 +228,10 @@ TaskDialog {
 
         CheckBox {
             id: pubchemFallbackCheck
+            Layout.fillWidth: true
+            implicitHeight: 24
+            topPadding: 1
+            bottomPadding: 1
             text: "Allow online PubChem lookup (names & molecular formula isomers)"
             enabled: !AppPreferencesService.strictOfflineMode && !root.searching
             checked: !AppPreferencesService.strictOfflineMode && AppPreferencesService.allowPubChemNameLookup
@@ -321,7 +331,9 @@ TaskDialog {
                             Image {
                                 anchors.fill: parent
                                 anchors.margins: 2
-                                source: modelData.imgSource
+                                source: modelData.imgKey
+                                        ? ("image://chem/" + modelData.imgKey + "?dark=" + (Theme.darkCanvasActive ? "1" : "0"))
+                                        : ""
                                 fillMode: Image.PreserveAspectFit
                                 asynchronous: true
                                 cache: false
@@ -337,7 +349,7 @@ TaskDialog {
                                 text: modelData.title
                                 textFormat: Text.PlainText
                                 elide: Text.ElideRight
-                                font { family: Theme.fontDisplay; pixelSize: Theme.fontSizeBody; bold: true }
+                                font { family: Theme.fontFamily; pixelSize: Theme.fontSizeBody; weight: Font.DemiBold }
                                 color: Theme.textPrimary
                             }
 
@@ -347,7 +359,7 @@ TaskDialog {
                                       (modelData.mw > 0 ? ("  \u00B7  " + modelData.mw.toFixed(2) + " g/mol") : "")
                                 textFormat: Text.PlainText
                                 elide: Text.ElideRight
-                                font { family: Theme.fontDisplay; pixelSize: Theme.fontSizeCaption }
+                                font { family: Theme.fontFamily; pixelSize: Theme.fontSizeCaption }
                                 color: Theme.textSecondary
                             }
                         }
@@ -409,6 +421,9 @@ TaskDialog {
             Button {
                 text: "Load Selected"
                 highlighted: true
+                implicitHeight: 28
+                topPadding: 3
+                bottomPadding: 3
                 visible: root.candidatesModel.length > 1
                 enabled: !root.searching && root.selectedIndex >= 0
                 onClicked: root._loadSelectedCandidate()
@@ -416,6 +431,9 @@ TaskDialog {
 
             Button {
                 text: "Cancel"
+                implicitHeight: 28
+                topPadding: 3
+                bottomPadding: 3
                 onClicked: {
                     root.cancelActiveRequest()
                     root.close()

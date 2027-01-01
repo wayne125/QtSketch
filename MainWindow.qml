@@ -42,8 +42,9 @@ ApplicationWindow {
     palette.light: Theme.hover
     palette.mid: Theme.outline
     palette.dark: Theme.outline
+    palette.accent: Theme.accent
     palette.highlight: Theme.accent
-    palette.highlightedText: "#FFFFFF"
+    palette.highlightedText: Theme.isDark ? "#0F1419" : "#FFFFFF"
 
     // Fluent's SmokeFillColorDefault: the scrim behind a modal content dialog.
     Overlay.modal: Rectangle { color: Theme.smokeFill }
@@ -3922,6 +3923,23 @@ ApplicationWindow {
         height: 420
         visible: uiSettings.panelState === "floating"
         flags: Qt.Window
+        color: Theme.paneBackground
+
+        palette.window: Theme.paneBackground
+        palette.windowText: Theme.textPrimary
+        palette.base: Theme.surface
+        palette.alternateBase: Theme.paneBackground
+        palette.text: Theme.textPrimary
+        palette.button: Theme.paneBackground
+        palette.buttonText: Theme.textPrimary
+        palette.brightText: Theme.textPrimary
+        palette.placeholderText: Theme.textTertiary
+        palette.light: Theme.hover
+        palette.mid: Theme.outline
+        palette.dark: Theme.outline
+        palette.accent: Theme.accent
+        palette.highlight: Theme.accent
+        palette.highlightedText: Theme.isDark ? "#0F1419" : "#FFFFFF"
 
         Component.onCompleted: {
             if (uiSettings.floatingPanelX < 0 || uiSettings.floatingPanelY < 0) return
@@ -3967,7 +3985,7 @@ ApplicationWindow {
     property bool stoichiometryPanelVisible: false
     property real stoichiometryPanelHeight: 230
     property bool biopolymerWorkspaceVisible: false
-    property real biopolymerWorkspaceHeight: 280
+    property real biopolymerWorkspaceHeight: 310
 
     function toggleBiopolymerWorkspace() {
         biopolymerWorkspaceVisible = !biopolymerWorkspaceVisible

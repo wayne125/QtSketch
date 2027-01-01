@@ -39,8 +39,14 @@ Item {
                         const pCanvas = canvas.chemToCanvas(atom.x, atom.y)
 
                         if (atom.isSgroup) {
-                            const fontSize = Math.max(8, Theme.baseFontSize * root.scale)
-                            ctx.font = "bold " + fontSize + "px " + Theme.fontFamilyCss
+                            const ds = (canvas && canvas.docStyle) ? canvas.docStyle : ({})
+                            const atomPt = (ds.atomFontSizePt > 0) ? ds.atomFontSizePt : 10.0
+                            const ptPx = (canvas && canvas.ptToCanvasPx > 0) ? canvas.ptToCanvasPx : ((96.0 / 72.0) * root.scale)
+                            const fontSize = Math.max(1, Math.min(400, atomPt * ptPx))
+                            const atomFamily = (ds.atomFontFamily && ds.atomFontFamily.length > 0) ? ds.atomFontFamily : Theme.fontFamily
+                            const atomFamilyCss = '"' + String(atomFamily).replace(/["\\]/g, "") + '", sans-serif'
+                            const atomFontWeight = ds.atomFontBold ? "bold " : ""
+                            ctx.font = atomFontWeight + fontSize + "px " + atomFamilyCss
                             const tw = ctx.measureText(atom.label).width
                             const padX = 5 * root.scale
                             const padY = 3 * root.scale
@@ -374,8 +380,11 @@ Item {
                         for (let i = 0; i < canvas.sketch.overlayState.previewAtoms.length; i++) {
                             const pa = canvas.sketch.overlayState.previewAtoms[i]
                             const p = canvas.chemToCanvas(pa.x, pa.y)
+                            const previewAtomPt = (canvas && canvas.docStyle && canvas.docStyle.atomFontSizePt > 0) ? canvas.docStyle.atomFontSizePt : 10.0
+                            const previewPtPx = (canvas && canvas.ptToCanvasPx > 0) ? canvas.ptToCanvasPx : ((96.0 / 72.0) * root.scale)
+                            const previewAtomPx = Math.max(8, previewAtomPt * previewPtPx)
                             ctx.fillStyle = Theme.accent
-                            ctx.font = "bold " + Theme.clampFontSize(Theme.baseFontSize, root.scale) + "px " + Theme.fontFamilyCss
+                            ctx.font = "bold " + previewAtomPx + "px " + Theme.fontFamilyCss
                             ctx.textAlign = "center"
                             ctx.textBaseline = "middle"
                             if (pa.label) ctx.fillText(pa.label, p.x, p.y)

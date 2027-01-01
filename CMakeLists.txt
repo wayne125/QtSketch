@@ -748,6 +748,8 @@ add_library(molecule_model STATIC
     src/app/molecule/ChemicalFormulaTables.cpp
     src/app/molecule/ChemicalFormulaSingleAtom.cpp
     src/app/molecule/ChemicalFormulaParser.cpp
+    src/app/molecule/ChemicalFormulaText.h
+    src/app/molecule/ChemicalFormulaText.cpp
     src/app/molecule/ChemicalFormulaIdioms.cpp
     src/app/molecule/ChemicalFormulaCondensed.cpp
     src/app/molecule/TemplateLibrary.h

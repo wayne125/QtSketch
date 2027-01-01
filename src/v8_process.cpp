@@ -1398,6 +1398,28 @@ QVariantMap V8Process::applyTypedFormula(int targetId, const QString& formula, d
     if (ok) applyLocalState();
     return QVariantMap{{QStringLiteral("ok"), ok}, {QStringLiteral("error"), err}};
 }
+QVariantMap V8Process::identifyFormulaText(const QString& text, bool strictTextAnnotation) const {
+    if (!m_docState || !m_templateLibrary) return QVariantMap{{QStringLiteral("valid"), false}};
+    return m_docState->identifyFormulaText(*m_templateLibrary, text, strictTextAnnotation);
+}
+QVariantMap V8Process::applyTypedFormulaAsText(const QString& formula, double cx, double cy, bool autoFormat) {
+    if (!m_docState || !m_templateLibrary) {
+        return QVariantMap{{QStringLiteral("ok"), false}, {QStringLiteral("textId"), -1}, {QStringLiteral("error"), QStringLiteral("Document not ready.")}};
+    }
+    QString err;
+    const TextId id = m_docState->applyTypedFormulaAsText(*m_templateLibrary, formula, cx, cy, autoFormat, &err);
+    if (id >= 0) applyLocalState();
+    return QVariantMap{{QStringLiteral("ok"), id >= 0}, {QStringLiteral("textId"), id}, {QStringLiteral("error"), err}};
+}
+QVariantMap V8Process::expandFormulaTextTo2D(int textId) {
+    if (!m_docState || !m_templateLibrary) {
+        return QVariantMap{{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("Document not ready.")}};
+    }
+    QString err;
+    const bool ok = m_docState->expandFormulaTextTo2D(*m_templateLibrary, textId, &err);
+    if (ok) applyLocalState();
+    return QVariantMap{{QStringLiteral("ok"), ok}, {QStringLiteral("error"), err}};
+}
 void V8Process::setAtomMapping(int id, int mapping) {
     m_docState->setAtomMapping(id, mapping); applyLocalState(); return;
 }

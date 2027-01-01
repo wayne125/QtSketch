@@ -78,8 +78,14 @@ QtObject {
     // face, a system monospace face and the bundled Material Design Icons font.
     readonly property bool isWindows: Qt.platform.os === "windows"
     readonly property bool isMac: Qt.platform.os === "osx"
-    readonly property string fontFamily: isWindows ? "Segoe UI Variable Text" : Qt.application.font.family
-    readonly property string fontDisplay: isWindows ? "Segoe UI Variable Display" : Qt.application.font.family
+    readonly property string _winUiFont: {
+        if (!isWindows) return Qt.application.font.family
+        const fams = Qt.fontFamilies()
+        if (fams.indexOf("Segoe UI Variable") >= 0) return "Segoe UI Variable"
+        return "Segoe UI"
+    }
+    readonly property string fontFamily: isWindows ? _winUiFont : Qt.application.font.family
+    readonly property string fontDisplay: isWindows ? _winUiFont : Qt.application.font.family
     // Consolas rather than Fluent's Cascadia Mono: it ships on every Windows
     // back to Vista, and the monospace face carries no Fluent identity the way
     // Segoe UI Variable does — reliability is worth more here.
@@ -127,10 +133,10 @@ QtObject {
     // what made the ruler numerals and property labels feel cramped. Compact
     // density drops one step but never below Caption's 12px.
     readonly property real fontSizeCaption: 12   // Fluent Caption   12/16
-    readonly property real fontSizeLabel: compactDensity ? 12 : 13
-    readonly property real fontSizeBody: compactDensity ? 13 : 14   // Fluent Body 14/20
-    readonly property real fontSizeHeadline: 16  // Fluent Body Large 18/24, tightened
-    readonly property real fontSizeDisplay: 20   // Fluent Subtitle  20/28
+    readonly property real fontSizeLabel: 12
+    readonly property real fontSizeBody: 13      // Crisp desktop UI body
+    readonly property real fontSizeHeadline: 15  // Section / dialog heading
+    readonly property real fontSizeDisplay: 18   // Prominent title
 
     // Selection and Overlays
     readonly property color selectionOverlay: "#330078D4"
@@ -171,12 +177,12 @@ QtObject {
     readonly property real spacingLarge: 12
 
     // Dialog width scale — replaces the ad-hoc 300/360/380/420/480 spread.
-    readonly property real dialogWidthSmall: 320   // single field + buttons
-    readonly property real dialogWidthMedium: 420  // multi-field form
-    readonly property real dialogWidthLarge: 520   // results, lists, tables
+    readonly property real dialogWidthSmall: 360   // single field + buttons
+    readonly property real dialogWidthMedium: 440  // multi-field form
+    readonly property real dialogWidthLarge: 540   // results, lists, tables
     readonly property real dialogHeightLarge: 560
-    readonly property real dialogPadding: marginLarge
-    readonly property real dialogSpacing: spacingLarge
+    readonly property real dialogPadding: 14
+    readonly property real dialogSpacing: 8
 
     // ── Interaction states ──────────────────────────────────────────────────
     // Icons render at full strength when enabled and `disabledOpacity` when
@@ -203,7 +209,7 @@ QtObject {
     property real selectionWidth: 5.8
     property real hoverWidth: 6.7
     property real baseFontSize: 7.7
-    property real baseBondLength: 19.2
+    property real baseBondLength: 12.8
 
     // Stroke-width clamping: prevents lines from vanishing at low zoom or bloating at high zoom.
     readonly property real strokeWidthMin: 0.4

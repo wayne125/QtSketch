@@ -209,6 +209,9 @@ QJsonObject ReactionAnalysisResult::toJson() const {
         QJsonArray aids;
         for (AtomId aid : c.atomIds) aids.append(aid);
         co.insert(QStringLiteral("atomIds"), aids);
+        if (c.textId >= 0) {
+            co.insert(QStringLiteral("textId"), c.textId);
+        }
         comps.append(co);
     }
     obj.insert(QStringLiteral("components"), comps);

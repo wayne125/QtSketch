@@ -15,7 +15,9 @@ Item {
     property real chemX: 0
     property real chemY: 0
     property bool expandGroup: AppController.fgFullStructure
-    property var previewInfo: ({ valid: false, summary: "", formula: "", mw: 0, canContract: false, error: "" })
+    property bool placeAsText: false
+    property bool _placeAsTextUserTouched: false
+    property var previewInfo: ({ valid: false, summary: "", formula: "", mw: 0, canContract: false, canPlace2D: false, canPlaceText: false, preferText: false, error: "" })
     property var suggestions: []
     property int highlightedIdx: -1
     property string submitError: ""
@@ -82,6 +84,8 @@ Item {
         chemX = cx
         chemY = cy
         expandGroup = AppController.fgFullStructure
+        placeAsText = false
+        _placeAsTextUserTouched = false
         highlightedIdx = -1
         submitError = ""
         formulaInput.text = String(initialText || "")
@@ -101,10 +105,12 @@ Item {
 
     function close() {
         active = false
+        placeAsText = false
+        _placeAsTextUserTouched = false
         highlightedIdx = -1
         submitError = ""
         suggestions = []
-        previewInfo = ({ valid: false, summary: "", formula: "", mw: 0, canContract: false, error: "" })
+        previewInfo = ({ valid: false, summary: "", formula: "", mw: 0, canContract: false, canPlace2D: false, canPlaceText: false, preferText: false, error: "" })
     }
 
     function _refreshEvaluation() {
@@ -112,12 +118,20 @@ Item {
         const txt = formulaInput.text.trim()
         submitError = ""
         if (txt.length === 0) {
-            previewInfo = ({ valid: false, summary: "", formula: "", mw: 0, canContract: false, error: "" })
+            previewInfo = ({ valid: false, summary: "", formula: "", mw: 0, canContract: false, canPlace2D: false, canPlaceText: false, preferText: false, error: "" })
             suggestions = []
             highlightedIdx = -1
+            if (targetId < 0 && !_placeAsTextUserTouched) placeAsText = false
             return
         }
         previewInfo = canvas.sketch.previewTypedFormula(targetId, txt)
+        if (targetId < 0 && previewInfo && previewInfo.valid) {
+            if (!previewInfo.canPlace2D && previewInfo.canPlaceText) {
+                placeAsText = true
+            } else if (!_placeAsTextUserTouched) {
+                placeAsText = !!previewInfo.preferText
+            }
+        }
         suggestions = canvas.sketch.suggestTypedFormulas(targetId, txt)
         if (highlightedIdx >= suggestions.length) highlightedIdx = -1
     }
@@ -137,6 +151,24 @@ Item {
             close()
             cancelled()
             return
+        }
+        if (targetId < 0) {
+            const curEval = canvas.sketch.previewTypedFormula(-1, txt)
+            const useText = (curEval && curEval.valid && !curEval.canPlace2D && curEval.canPlaceText)
+                ? true
+                : (root._placeAsTextUserTouched ? root.placeAsText : !!(curEval && curEval.preferText))
+            if (useText) {
+                const textRes = canvas.sketch.applyTypedFormulaAsText(txt, chemX, chemY, true)
+                if (textRes && textRes.ok) {
+                    canvas.selectedTextId = textRes.textId
+                    close()
+                    applied()
+                } else {
+                    submitError = (textRes && textRes.error) ? String(textRes.error) : "Invalid chemical formula."
+                    formulaInput.forceActiveFocus()
+                }
+                return
+            }
         }
         const res = canvas.sketch.applyTypedFormula(targetId, txt, chemX, chemY, expandGroup)
         if (res && res.ok) {
@@ -182,10 +214,12 @@ Item {
                     id: formulaInput
                     Layout.fillWidth: true
                     implicitHeight: 28
-                    font { family: Theme.fontDisplay; pixelSize: 13 }
+                    topPadding: 3
+                    bottomPadding: 3
+                    font { family: Theme.fontFamily; pixelSize: 13 }
                     placeholderText: root.targetId >= 0
                         ? "Atom / group (COOH, CF3, Fe2+)…"
-                        : "Formula (CH3CH2OH, H2SO4, Boc)…"
+                        : "Formula (K2CO3, Pd(PPh3)4, CH3CH2OH)…"
                     selectByMouse: true
                     onTextChanged: {
                         root.highlightedIdx = -1
@@ -230,8 +264,31 @@ Item {
                 }
 
                 ToolButton {
+                    id: placementModeBtn
+                    visible: root.targetId < 0 && !!(root.previewInfo && root.previewInfo.valid && root.previewInfo.canPlaceText)
+                    enabled: !!(root.previewInfo && root.previewInfo.canPlace2D)
+                    implicitHeight: 28
+                    implicitWidth: 44
+                    leftPadding: 4; rightPadding: 4; topPadding: 0; bottomPadding: 0
+                    checkable: true
+                    checked: root.placeAsText
+                    text: root.placeAsText ? "Text" : "2D"
+                    font.pixelSize: Theme.fontSizeCaption
+                    Accessible.name: "Toggle formula text or 2D structure placement"
+                    ToolTip.visible: hovered
+                    ToolTip.text: enabled
+                        ? (root.placeAsText ? "Insert as identified formula text (click for 2D structure)" : "Insert as 2D structure (click for formula text)")
+                        : "Insert as identified chemical formula text"
+                    onToggled: {
+                        root._placeAsTextUserTouched = true
+                        root.placeAsText = checked
+                        formulaInput.forceActiveFocus()
+                    }
+                }
+
+                ToolButton {
                     id: expandToggleBtn
-                    visible: !!(root.previewInfo && root.previewInfo.canContract)
+                    visible: !!(root.previewInfo && root.previewInfo.canContract) && !(root.targetId < 0 && root.placeAsText)
                     implicitHeight: 28
                     implicitWidth: 52
                     leftPadding: 4; rightPadding: 4; topPadding: 0; bottomPadding: 0
@@ -255,7 +312,7 @@ Item {
                 visible: root.submitError.length > 0 || formulaInput.text.trim().length > 0
                 textFormat: Text.PlainText
                 wrapMode: Text.WordWrap
-                font { family: Theme.fontDisplay; pixelSize: Theme.fontSizeCaption }
+                font { family: Theme.fontFamily; pixelSize: Theme.fontSizeCaption }
                 color: {
                     if (root.submitError.length > 0) return Theme.error
                     if (root.previewInfo && root.previewInfo.valid) return Theme.accent
@@ -305,7 +362,7 @@ Item {
                                 Text {
                                     text: TextFormatting.toggleFormulaSubscripts(String(modelData.token || ""))
                                     textFormat: Text.PlainText
-                                    font { family: Theme.fontDisplay; pixelSize: Theme.fontSizeLabel; bold: true }
+                                    font { family: Theme.fontFamily; pixelSize: Theme.fontSizeLabel; weight: Font.DemiBold }
                                     color: Theme.textPrimary
                                 }
                                 Text {
@@ -313,13 +370,13 @@ Item {
                                     text: String(modelData.title || "")
                                     textFormat: Text.PlainText
                                     elide: Text.ElideRight
-                                    font { family: Theme.fontDisplay; pixelSize: Theme.fontSizeCaption }
+                                    font { family: Theme.fontFamily; pixelSize: Theme.fontSizeCaption }
                                     color: Theme.textSecondary
                                 }
                                 Text {
                                     text: String(modelData.category || "")
                                     textFormat: Text.PlainText
-                                    font { family: Theme.fontDisplay; pixelSize: 10 }
+                                    font { family: Theme.fontFamily; pixelSize: 10 }
                                     color: Theme.accent
                                 }
                             }

@@ -911,6 +911,7 @@ void RenderScene::paintBonds(QPainter* painter, double ptToModel) const {
 
         if (!startFound || !endFound) continue;
 
+        const QPointF rawStart = startPos;
         const QPointF d = endPos - startPos;
         auto hidden = [&](const AtomPrim& atomPrim, const QString& label, double dirY) {
             if (label.isEmpty()) return 0.0;
@@ -989,8 +990,14 @@ void RenderScene::paintBonds(QPainter* painter, double ptToModel) const {
                         offset = -offset;
                     }
                 }
-                const QPointF cut = (endPos - startPos) * kDoubleBondShrink;
-                painter->drawLine(startPos + offset + cut, endPos + offset - cut);
+                double innerT0 = std::max(t0, kDoubleBondShrink);
+                double innerT1 = std::max(t1, kDoubleBondShrink);
+                if (innerT0 + innerT1 >= 0.90) {
+                    innerT0 = t0;
+                    innerT1 = t1;
+                }
+                painter->drawLine(rawStart + d * innerT0 + offset,
+                                  rawStart + d * (1.0 - innerT1) + offset);
             }
             if (bond.type == 3) {
                 const QPointF offset1 = computeDoubleBondOffset(startPos, endPos, bondLength);

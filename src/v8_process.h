@@ -141,6 +141,9 @@ public:
     Q_INVOKABLE QVariantMap previewTypedFormula(int targetId, const QString& formula) const;
     Q_INVOKABLE QVariantList suggestTypedFormulas(int targetId, const QString& prefix) const;
     Q_INVOKABLE QVariantMap applyTypedFormula(int targetId, const QString& formula, double cx, double cy, bool expandFullStructure = false);
+    Q_INVOKABLE QVariantMap identifyFormulaText(const QString& text, bool strictTextAnnotation = true) const;
+    Q_INVOKABLE QVariantMap applyTypedFormulaAsText(const QString& formula, double cx, double cy, bool autoFormat = true);
+    Q_INVOKABLE QVariantMap expandFormulaTextTo2D(int textId);
     Q_INVOKABLE void setAtomMapping(int id, int mapping);
     Q_INVOKABLE void changeBondType(int id, int type, int stereo = 0);
     Q_INVOKABLE int atomCharge(int id) const;

@@ -37,6 +37,12 @@ Rectangle {
 
     readonly property var availableFonts: TextFormatting.curatedFontList(SettingsService.getAvailableFonts())
     readonly property var sizePresets: TextFormatting.fontSizePresets()
+    readonly property var targetFormulaInfo: {
+        if (!hasTarget || !canvas || !canvas.sketch) return ({ valid: false })
+        const txt = editing ? String(inlineEditor.currentText || "") : (targetPrim ? String(targetPrim.content || "") : "")
+        if (txt.trim().length === 0) return ({ valid: false })
+        return canvas.sketch.identifyFormulaText(txt, true)
+    }
 
     readonly property var targetBBox: {
         if (!canvas || !hasTarget) return null
@@ -271,18 +277,30 @@ Rectangle {
 
         BarButton {
             text: "X\u2082"
+            activeState: !!(root.targetFormulaInfo && root.targetFormulaInfo.valid &&
+                            (root.editing
+                                ? root.inlineEditor.autoFormatFormula
+                                : (root.targetPrim && root.targetPrim.content === root.targetFormulaInfo.formattedDisplay)))
             ToolTip.visible: hovered
-            ToolTip.text: "Subscript / toggle formula subscripts (Ctrl+=)"
+            ToolTip.text: (root.targetFormulaInfo && root.targetFormulaInfo.valid)
+                ? "Toggle formatted chemical formula / raw text (Ctrl+=)"
+                : "Subscript / toggle formula subscripts (Ctrl+=)"
             onClicked: {
                 if (root.editing) {
-                    root.inlineEditor.applySubscript()
+                    root.inlineEditor.toggleFormulaFormat()
                 } else if (root.canvas && root.targetPrim) {
-                    const nextText = TextFormatting.toggleFormulaSubscripts(root.targetPrim.content)
-                    if (nextText !== root.targetPrim.content && root.canvas.sketch) {
-                        root.canvas.sketch.updateTextStyled(root.targetPrim.id, nextText, {})
-                    }
+                    root.canvas.toggleFormulaTextFormatting(root.targetPrim.id)
                 }
             }
+        }
+        BarButton {
+            text: "2D"
+            implicitWidth: 28
+            visible: !root.editing && root.targetPrim !== null &&
+                     !!(root.targetFormulaInfo && root.targetFormulaInfo.valid && root.targetFormulaInfo.canExpand2D)
+            ToolTip.visible: hovered
+            ToolTip.text: "Expand formula text to 2D structure"
+            onClicked: if (root.canvas && root.targetPrim) root.canvas.expandFormulaTextTo2D(root.targetPrim.id)
         }
         BarButton {
             text: "X\u00B2"

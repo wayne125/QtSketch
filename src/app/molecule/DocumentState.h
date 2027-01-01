@@ -733,6 +733,11 @@ public:
     QVariantList suggestTypedFormulas(const TemplateLibrary& lib, int targetId, const QString& prefix) const;
     bool applyTypedFormula(const TemplateLibrary& lib, int targetId, const QString& rawFormula,
                            double cx, double cy, bool expandFullStructure, QString* errorOut = nullptr);
+    QVariantMap identifyFormulaText(const TemplateLibrary& lib, const QString& rawText,
+                                    bool strictTextAnnotation = true) const;
+    TextId applyTypedFormulaAsText(const TemplateLibrary& lib, const QString& rawFormula,
+                                   double cx, double cy, bool autoFormat = true, QString* errorOut = nullptr);
+    bool expandFormulaTextTo2D(const TemplateLibrary& lib, TextId textId, QString* errorOut = nullptr);
 
 private:
     // Fills an unset modelToMmScale from the document and clamps a CHANGED bond length to
@@ -756,6 +761,7 @@ private:
         int templateAttachIdx = -1;
         bool graft = false;
         bool useRotation = false;
+        double scale = 1.0;
         double cosR = 1.0, sinR = 0.0;
         double attachX = 0, attachY = 0, targetX = 0, targetY = 0;
         double attachTargetX = 0, attachTargetY = 0;

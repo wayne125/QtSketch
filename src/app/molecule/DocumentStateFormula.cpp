@@ -246,17 +246,25 @@ TemplateGeom inspectMolfileGeometry(const QString& molfile, int attachIdx) {
     if (bIt >= 0) {
         for (int b = indigoNext(bIt); b > 0; b = indigoNext(bIt)) {
             const int s = indigoSource(b), d = indigoDestination(b);
-            const float* sxyz = (s >= 0) ? indigoXYZ(s) : nullptr;
-            const float* dxyz = (d >= 0) ? indigoXYZ(d) : nullptr;
-            if (sxyz && dxyz) {
-                const double len = std::hypot(dxyz[0] - sxyz[0], dxyz[1] - sxyz[1]);
+            double sx = 0.0, sy = 0.0;
+            bool haveS = false;
+            if (s >= 0) {
+                if (const float* sxyz = indigoXYZ(s)) { sx = sxyz[0]; sy = sxyz[1]; haveS = true; }
+            }
+            double dx = 0.0, dy = 0.0;
+            bool haveD = false;
+            if (d >= 0) {
+                if (const float* dxyz = indigoXYZ(d)) { dx = dxyz[0]; dy = dxyz[1]; haveD = true; }
+            }
+            if (haveS && haveD) {
+                const double len = std::hypot(dx - sx, dy - sy);
                 if (std::isfinite(len) && len > 1e-4) lengths.push_back(len);
                 if (haveAttach) {
                     if (indigoIndex(s) == attachIdx) {
-                        const double ang = std::atan2(dxyz[1] - sxyz[1], dxyz[0] - sxyz[0]);
+                        const double ang = std::atan2(dy - sy, dx - sx);
                         sumX += std::cos(ang); sumY += std::sin(ang); anyAttachNbr = true;
                     } else if (indigoIndex(d) == attachIdx) {
-                        const double ang = std::atan2(sxyz[1] - dxyz[1], sxyz[0] - dxyz[0]);
+                        const double ang = std::atan2(sy - dy, sx - dx);
                         sumX += std::cos(ang); sumY += std::sin(ang); anyAttachNbr = true;
                     }
                 }
@@ -359,6 +367,10 @@ QVariantMap DocumentState::previewTypedFormula(const TemplateLibrary& lib,
     out[QStringLiteral("mw")] = res.molecularWeight;
     out[QStringLiteral("displayLabel")] = res.group.displayLabel;
     out[QStringLiteral("canContract")] = (res.kind == ChemicalFormulaParser::FormulaKind::SubstituentGroup);
+    out[QStringLiteral("canPlace2D")] = res.isValid();
+    out[QStringLiteral("canPlaceText")] = false;
+    out[QStringLiteral("preferText")] = false;
+    out[QStringLiteral("formattedDisplay")] = QString();
     out[QStringLiteral("error")] = res.error;
     if (res.kind == ChemicalFormulaParser::FormulaKind::SingleAtom) {
         out[QStringLiteral("kind")] = QStringLiteral("atom");
@@ -368,6 +380,27 @@ QVariantMap DocumentState::previewTypedFormula(const TemplateLibrary& lib,
         out[QStringLiteral("kind")] = QStringLiteral("molecule");
     } else {
         out[QStringLiteral("kind")] = QStringLiteral("invalid");
+    }
+
+    if (!tInfo.found) {
+        const ChemicalFormulaParser::TextFormulaIdentity textId =
+            ChemicalFormulaParser::identifyTextFormula(rawFormula, &lib, /*strictTextAnnotationMode=*/false);
+        if (textId.valid) {
+            out[QStringLiteral("canPlaceText")] = true;
+            out[QStringLiteral("formattedDisplay")] = textId.formattedDisplay;
+            out[QStringLiteral("preferText")] = (!res.isValid() || textId.preferTextMode);
+            if (!res.isValid()) {
+                out[QStringLiteral("valid")] = true;
+                out[QStringLiteral("formula")] = textId.hillFormula;
+                out[QStringLiteral("mw")] = textId.molecularWeight;
+                out[QStringLiteral("displayLabel")] = textId.formattedDisplay;
+                out[QStringLiteral("summary")] = !textId.title.isEmpty()
+                    ? QStringLiteral("%1 (%2)").arg(textId.title, textId.formattedDisplay)
+                    : QStringLiteral("Formula: %1 (%2)").arg(textId.formattedDisplay, textId.hillFormula);
+                out[QStringLiteral("kind")] = QStringLiteral("formula_text");
+                out[QStringLiteral("error")] = QString();
+            }
+        }
     }
     return out;
 }
@@ -515,6 +548,165 @@ bool DocumentState::applyTypedFormula(const TemplateLibrary& lib,
                 if (!displayLabel.isEmpty()) mol.setSGroupLabel(sg, displayLabel);
             }
         }
+    };
+    cmd.invert = [&mol, before]() { mol.restore(*before); };
+    snapTx.commit();
+    executeCommand(std::move(cmd));
+    return true;
+}
+
+QVariantMap DocumentState::identifyFormulaText(const TemplateLibrary& lib,
+                                               const QString& rawText,
+                                               bool strictTextAnnotation) const {
+    const QString trimmed = rawText.trimmed();
+    if (trimmed.isEmpty()) {
+        return QVariantMap{{QStringLiteral("valid"), false}};
+    }
+
+    static QHash<QString, QVariantMap> s_cache;
+    const QString cacheKey = (strictTextAnnotation ? QStringLiteral("S:") : QStringLiteral("L:")) + trimmed;
+    const auto it = s_cache.constFind(cacheKey);
+    if (it != s_cache.constEnd()) return it.value();
+
+    const ChemicalFormulaParser::TextFormulaIdentity id =
+        ChemicalFormulaParser::identifyTextFormula(trimmed, &lib, strictTextAnnotation);
+
+    QVariantMap out;
+    out[QStringLiteral("valid")] = id.valid;
+    if (id.valid) {
+        out[QStringLiteral("rawNormalized")] = id.rawNormalized;
+        out[QStringLiteral("formattedDisplay")] = id.formattedDisplay;
+        out[QStringLiteral("hillFormula")] = id.hillFormula;
+        out[QStringLiteral("title")] = id.title;
+        out[QStringLiteral("netCharge")] = id.netCharge;
+        out[QStringLiteral("totalAtoms")] = id.totalAtoms;
+        out[QStringLiteral("heavyAtoms")] = id.heavyAtoms;
+        out[QStringLiteral("mw")] = id.molecularWeight;
+        out[QStringLiteral("exactMass")] = id.monoisotopicMass;
+        out[QStringLiteral("canExpand2D")] = id.canExpand2D;
+        out[QStringLiteral("preferText")] = id.preferTextMode;
+    }
+
+    if (s_cache.size() >= 512) s_cache.clear();
+    s_cache.insert(cacheKey, out);
+    return out;
+}
+
+TextId DocumentState::applyTypedFormulaAsText(const TemplateLibrary& lib,
+                                              const QString& rawFormula,
+                                              double cx,
+                                              double cy,
+                                              bool autoFormat,
+                                              QString* errorOut) {
+    if (!std::isfinite(cx) || !std::isfinite(cy)) {
+        if (errorOut) *errorOut = QStringLiteral("Invalid placement coordinates.");
+        return -1;
+    }
+    const ChemicalFormulaParser::TextFormulaIdentity id =
+        ChemicalFormulaParser::identifyTextFormula(rawFormula, &lib, /*strictTextAnnotationMode=*/false);
+    if (!id.valid) {
+        if (errorOut) *errorOut = QStringLiteral("Unrecognized chemical formula: \"%1\".").arg(rawFormula.trimmed());
+        return -1;
+    }
+    TextAnnotation ann;
+    ann.x = std::clamp(cx, kPlaceMinX, kPlaceMaxX);
+    ann.y = std::clamp(cy, kPlaceMinY, kPlaceMaxY);
+    ann.content = (autoFormat && !id.formattedDisplay.isEmpty()) ? id.formattedDisplay : id.rawNormalized;
+    ann.bold = m_drawingStyle.captionFontBold;
+    return addText(ann);
+}
+
+bool DocumentState::expandFormulaTextTo2D(const TemplateLibrary& lib,
+                                          TextId textId,
+                                          QString* errorOut) {
+    TextAnnotation oldAnn;
+    if (!m_molecule.textAnnotation(textId, oldAnn)) {
+        if (errorOut) *errorOut = QStringLiteral("Text annotation no longer exists.");
+        return false;
+    }
+    const ChemicalFormulaParser::TextFormulaIdentity id =
+        ChemicalFormulaParser::identifyTextFormula(oldAnn.content, &lib, /*strictTextAnnotationMode=*/false);
+    if (!id.valid || !id.canExpand2D) {
+        if (errorOut) *errorOut = QStringLiteral("No 2D structure expansion available for \"%1\".").arg(oldAnn.content);
+        return false;
+    }
+
+    ChemicalFormulaParser::FormulaResolution res = ChemicalFormulaParser::resolveStandalone(id.rawNormalized, &lib);
+    QString molfile;
+    bool isSingleAtom = false;
+    ChemicalFormulaParser::SingleAtomSpec singleSpec;
+
+    if (res.isValid()) {
+        if (res.kind == ChemicalFormulaParser::FormulaKind::SingleAtom) {
+            isSingleAtom = true;
+            singleSpec = res.singleAtom;
+        } else {
+            molfile = res.group.molfile;
+            if (molfile.isEmpty() && !res.group.fgTemplateName.isEmpty()) {
+                const int h = lib.functionalGroup(res.group.fgTemplateName);
+                if (h >= 0) molfile = lib.molfileText(h);
+            }
+        }
+    } else if (!id.smiles2D.isEmpty()) {
+        ChemicalFormulaParser::detail::SynthesizedGroup syn;
+        if (ChemicalFormulaParser::detail::synthesizeGroupMolfile(id.smiles2D, {}, id.rawNormalized, false, {}, syn)) {
+            molfile = syn.molfile;
+        }
+    }
+
+    if (!isSingleAtom && molfile.isEmpty()) {
+        if (errorOut) *errorOut = QStringLiteral("Could not synthesize 2D structure for \"%1\".").arg(oldAnn.content);
+        return false;
+    }
+
+    EditableMolecule& mol = m_molecule;
+    const double docBondLen = m_drawingStyle.bondLength;
+    const double destX = std::clamp(oldAnn.x, kPlaceMinX, kPlaceMaxX);
+    const double destY = std::clamp(oldAnn.y, kPlaceMinY, kPlaceMaxY);
+
+    if (isSingleAtom) {
+        EditableMolecule::PendingSnapshotTransaction snapTx(mol);
+        auto before = std::make_shared<MoleculeSnapshot>(mol.snapshot());
+        EditCommand cmd;
+        cmd.execute = [this, &mol, textId, singleSpec, destX, destY]() {
+            mol.removeTextAnnotation(textId);
+            const AtomId aid = mol.addAtom(singleSpec.symbol, destX, destY);
+            if (aid >= 0) {
+                mol.setAtomCharge(aid, singleSpec.charge);
+                mol.setAtomIsotope(aid, singleSpec.isotope);
+                mol.setAtomExplicitValence(aid, singleSpec.explicitValence);
+                m_selection.clear();
+                m_selection.atoms.insert(aid);
+            }
+        };
+        cmd.invert = [&mol, before]() { mol.restore(*before); };
+        snapTx.commit();
+        executeCommand(std::move(cmd));
+        return true;
+    }
+
+    const TemplateGeom geom = inspectMolfileGeometry(molfile, 0);
+    if (!geom.valid) {
+        if (errorOut) *errorOut = QStringLiteral("Invalid 2D geometry for \"%1\".").arg(oldAnn.content);
+        return false;
+    }
+    const double scale = (geom.medianBondLen > 1e-4) ? (docBondLen / geom.medianBondLen) : 1.0;
+    const double refX = geom.centerX;
+    const double refY = geom.centerY;
+
+    EditableMolecule::PendingSnapshotTransaction snapTx(mol);
+    auto before = std::make_shared<MoleculeSnapshot>(mol.snapshot());
+    EditCommand cmd;
+    cmd.execute = [this, &mol, textId, molfile, refX, refY, destX, destY, scale]() {
+        mol.removeTextAnnotation(textId);
+        const EditableMolecule::InsertResult ins = mol.insertStructure(
+            molfile,
+            [refX, refY, destX, destY, scale](double x, double y) {
+                return QPointF((x - refX) * scale + destX, (y - refY) * scale + destY);
+            });
+        m_selection.clear();
+        for (AtomId aid : ins.createdAtoms) m_selection.atoms.insert(aid);
+        for (BondId bid : ins.createdBonds) m_selection.bonds.insert(bid);
     };
     cmd.invert = [&mol, before]() { mol.restore(*before); };
     snapTx.commit();

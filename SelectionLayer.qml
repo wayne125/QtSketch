@@ -16,10 +16,14 @@ Item {
     function hitTestAtom(cx, cy) {
         const atoms = canvas.sketch.primitives.atoms || []
         const prefSnap = AppPreferencesService.atomSnapRadiusPx
-        const maxSafe = (canvas && canvas.chemScale > 0) ? Math.max(6, canvas.chemScale * 0.45) : 28
+        const bondPx = (canvas && canvas.chemScale > 0) ? (canvas.docBondLength * canvas.chemScale) : 19.2
+        const maxSafe = Math.max(6, bondPx * 0.45)
         const radius = Math.max(6, Math.min(prefSnap, maxSafe))
         const r2 = radius * radius
-        const fontSize = Math.max(12, 16 * scale)
+        const ds = (canvas && canvas.docStyle) ? canvas.docStyle : ({})
+        const atomPt = (ds.atomFontSizePt > 0) ? ds.atomFontSizePt : 10.0
+        const ptPx = (canvas && canvas.ptToCanvasPx > 0) ? canvas.ptToCanvasPx : ((96.0 / 72.0) * scale)
+        const fontSize = Math.max(1, Math.min(400, atomPt * ptPx))
         const padX = 5 * scale
         const padY = 3 * scale
         // Scan back-to-front: LabelLayer draws atoms[0] first (bottom) and the
@@ -213,8 +217,14 @@ Item {
                             ctx.fillStyle = Theme.selectionOverlay
                             if (sa.isSgroup) {
                                 // Pill outline matching LabelLayer pill size
-                                const fontSize = Math.max(8, Theme.baseFontSize * root.scale)
-                                ctx.font = "bold " + fontSize + "px " + Theme.fontFamilyCss
+                                const ds = (canvas && canvas.docStyle) ? canvas.docStyle : ({})
+                                const atomPt = (ds.atomFontSizePt > 0) ? ds.atomFontSizePt : 10.0
+                                const ptPx = (canvas && canvas.ptToCanvasPx > 0) ? canvas.ptToCanvasPx : ((96.0 / 72.0) * root.scale)
+                                const fontSize = Math.max(1, Math.min(400, atomPt * ptPx))
+                                const atomFamily = (ds.atomFontFamily && ds.atomFontFamily.length > 0) ? ds.atomFontFamily : Theme.fontFamily
+                                const atomFamilyCss = '"' + String(atomFamily).replace(/["\\]/g, "") + '", sans-serif'
+                                const atomFontWeight = ds.atomFontBold ? "bold " : ""
+                                ctx.font = atomFontWeight + fontSize + "px " + atomFamilyCss
                                 const tw = ctx.measureText(sa.label).width
                                 const padX = 5 * root.scale
                                 const padY = 3 * root.scale
@@ -224,7 +234,7 @@ Item {
                                 drawRoundedRect(ctx, sp.x - pillW / 2, sp.y - pillH / 2, pillW, pillH, pillH / 2)
                                 ctx.fill()
                             } else {
-                                const selRadius = Math.max(Theme.atomRadius * root.scale, Math.min(AppPreferencesService.atomSnapRadiusPx * 0.65, (canvas && canvas.chemScale > 0) ? canvas.chemScale * 0.32 : 12))
+                                const selRadius = Math.max(Theme.atomRadius * root.scale, Math.min(AppPreferencesService.atomSnapRadiusPx * 0.65, (canvas && canvas.chemScale > 0) ? (canvas.docBondLength * canvas.chemScale * 0.32) : 12))
                                 ctx.beginPath()
                                 ctx.arc(sp.x, sp.y, selRadius, 0, 2*Math.PI)
                                 ctx.fill()

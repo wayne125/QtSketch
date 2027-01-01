@@ -69,7 +69,7 @@ AppMenuBar {
             text: "Copy as"
             color: Theme.textSecondary
             leftPadding: 10
-            font { pixelSize: Theme.fontSizeCaption; bold: true; family: Theme.fontDisplay }
+            font { pixelSize: Theme.fontSizeCaption; weight: Font.DemiBold; family: Theme.fontFamily }
         }
         MenuItemRow { text: "Copy SMILES" + (Selection.hasChemistry(root.win.activeSketch) ? " (selection)" : ""); onTriggered: if (root.win.activeSketch) root.win.activeSketch.requestSerialize("smiles") }
         MenuItemRow { text: "Copy Canonical SMILES" + (Selection.hasChemistry(root.win.activeSketch) ? " (selection)" : ""); onTriggered: if (root.win.activeSketch) root.win.activeSketch.requestSerialize("canonical_smiles") }
@@ -127,7 +127,7 @@ AppMenuBar {
             Text {
                 text: "Arrow style"
                 color: Theme.textSecondary
-                font { pixelSize: Theme.fontSizeCaption; bold: true; family: Theme.fontDisplay }
+                font { pixelSize: Theme.fontSizeCaption; weight: Font.DemiBold; family: Theme.fontFamily }
             }
             Repeater {
                 model: [
@@ -172,7 +172,7 @@ AppMenuBar {
                         anchors { left: amRowIcon.right; leftMargin: 6; verticalCenter: parent ? parent.verticalCenter : undefined }
                         text: amRow.modelData.label
                         color: !!(root.win.activeCanvas && root.win.activeCanvas.currentArrowMode === amRow.modelData.mode) ? Theme.accent : Theme.textPrimary
-                        font { pixelSize: Theme.fontSizeLabel; family: Theme.fontDisplay }
+                        font { pixelSize: Theme.fontSizeLabel; family: Theme.fontFamily }
                     }
                     MouseArea {
                         id: amRowMouse
@@ -191,7 +191,7 @@ AppMenuBar {
             Text {
                 text: "Atom mapping"
                 color: Theme.textSecondary
-                font { pixelSize: Theme.fontSizeCaption; bold: true; family: Theme.fontDisplay }
+                font { pixelSize: Theme.fontSizeCaption; weight: Font.DemiBold; family: Theme.fontFamily }
             }
             MenuItemRow {
                 Layout.fillWidth: true

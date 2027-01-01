@@ -5,6 +5,7 @@
 #include <QList>
 #include <QMap>
 #include <QString>
+#include "ChemicalFormulaText.h"
 
 class TemplateLibrary;
 

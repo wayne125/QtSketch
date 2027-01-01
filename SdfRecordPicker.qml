@@ -45,37 +45,58 @@ AnchoredPicker {
 
             Button {
                 Layout.fillWidth: true
+                implicitHeight: 26
+                topPadding: 2
+                bottomPadding: 2
                 text: "Find Common Scaffold"
                 onClicked: root.findScaffoldRequested()
             }
             Button {
                 Layout.fillWidth: true
+                implicitHeight: 26
+                topPadding: 2
+                bottomPadding: 2
                 text: "Align to Common Scaffold"
                 onClicked: root.alignToScaffoldRequested()
             }
             Button {
                 Layout.fillWidth: true
+                implicitHeight: 26
+                topPadding: 2
+                bottomPadding: 2
                 text: "Decompose to R-Groups"
                 onClicked: root.decomposeRequested()
             }
             Button {
                 Layout.fillWidth: true
+                implicitHeight: 26
+                topPadding: 2
+                bottomPadding: 2
                 text: "Per-Molecule R-Groups"
                 onClicked: root.decomposePerMoleculeRequested()
             }
             Button {
                 Layout.fillWidth: true
+                implicitHeight: 26
+                topPadding: 2
+                bottomPadding: 2
                 text: "Rank by Similarity"
                 onClicked: root.rankBySimilarityRequested()
             }
             Button {
                 Layout.fillWidth: true
+                implicitHeight: 26
+                topPadding: 2
+                bottomPadding: 2
                 text: "Export Image Grid…"
                 onClicked: root.exportGridRequested()
             }
             Button {
                 Layout.fillWidth: true
                 Layout.columnSpan: 2
+                implicitHeight: 26
+                topPadding: 2
+                bottomPadding: 2
                 text: "Export Batch to File…"
                 onClicked: root.exportBatchFileRequested()
             }

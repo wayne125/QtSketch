@@ -345,13 +345,13 @@ Rectangle {
                                 height: seqGrid.cardHeight
                                 radius: 4
                                 color: {
-                                    if (!cellWrap.isValid) return "#fde7e9"
+                                    if (!cellWrap.isValid) return Theme.isDark ? "#44191E" : "#FDE7E9"
                                     if (cellWrap.isSelected) return Theme.accent
-                                    return cellWrap.polymerType === "PEPTIDE" ? Theme.surface : "#eef4fb"
+                                    return cellWrap.polymerType === "PEPTIDE" ? Theme.surface : (Theme.isDark ? "#1E2F42" : "#EEF4FB")
                                 }
                                 Behavior on color { ColorAnimation { duration: Theme.selectionFeedbackDuration } }
                                 border.color: {
-                                    if (!cellWrap.isValid) return "#a4262c"
+                                    if (!cellWrap.isValid) return Theme.error
                                     if (cellWrap.isAnchor || cellWrap.isSelected) return Theme.accent
                                     return Theme.outline
                                 }
@@ -363,14 +363,14 @@ Rectangle {
                                     Label {
                                         anchors.horizontalCenter: parent.horizontalCenter
                                         font.pixelSize: 9
-                                        color: cellWrap.isSelected && cellWrap.isValid ? "#ffffff" : Theme.textSecondary
+                                        color: cellWrap.isSelected && cellWrap.isValid ? (Theme.isDark ? "#0F1419" : "#FFFFFF") : Theme.textSecondary
                                         text: cellWrap.position
                                     }
                                     Label {
                                         anchors.horizontalCenter: parent.horizontalCenter
                                         font.pixelSize: root.viewMode === 0 ? 12 : 11
-                                        font.bold: true
-                                        color: cellWrap.isSelected && cellWrap.isValid ? "#ffffff" : Theme.textPrimary
+                                        font.weight: Font.DemiBold
+                                        color: cellWrap.isSelected && cellWrap.isValid ? (Theme.isDark ? "#0F1419" : "#FFFFFF") : Theme.textPrimary
                                         text: root.viewMode === 0 ? cellWrap.symbol : cellWrap.alias
                                     }
                                 }
@@ -397,7 +397,7 @@ Rectangle {
                     id: ioDrawer
                     visible: root.drawerOpen
                     Layout.fillWidth: true
-                    Layout.preferredHeight: root.drawerOpen ? 216 : 0
+                    Layout.preferredHeight: root.drawerOpen ? 184 : 0
                     Behavior on Layout.preferredHeight { NumberAnimation { duration: Theme.effectiveDurationFast } }
                     sketch: root.sketch
                     onCloseRequested: root.drawerOpen = false

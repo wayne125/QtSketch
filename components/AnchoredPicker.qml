@@ -19,9 +19,34 @@ Popup {
     parent: Overlay.overlay
     x: parent ? (parent.width - width) / 2 : 0
     y: parent ? (parent.height - height) / 2 : 0
-    padding: Theme.marginSmall
+    padding: 12
     focus: true
     closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+    font.family: Theme.fontFamily
+    font.pixelSize: 13
+
+    palette.window: Theme.surface
+    palette.windowText: Theme.textPrimary
+    palette.base: Theme.surface
+    palette.alternateBase: Theme.paneBackground
+    palette.text: Theme.textPrimary
+    palette.button: Theme.paneBackground
+    palette.buttonText: Theme.textPrimary
+    palette.brightText: Theme.textPrimary
+    palette.placeholderText: Theme.textTertiary
+    palette.light: Theme.hover
+    palette.mid: Theme.outline
+    palette.dark: Theme.outline
+    palette.accent: Theme.accent
+    palette.highlight: Theme.accent
+    palette.highlightedText: Theme.isDark ? "#0F1419" : "#FFFFFF"
+
+    background: Rectangle {
+        color: Theme.surface
+        border.color: Theme.outline
+        border.width: 1
+        radius: Theme.radiusSurface
+    }
 
     enter: Transition {
         NumberAnimation { property: "opacity"; from: 0; to: 1; duration: Theme.durationFast; easing.type: Easing.BezierSpline; easing.bezierCurve: Theme.easingDecelerate }
@@ -37,7 +62,7 @@ Popup {
     default property alias body: bodyContainer.data
 
     contentItem: ColumnLayout {
-        spacing: 4
+        spacing: 8
 
         PopupHeader {
             title: root.title

@@ -8200,6 +8200,187 @@ static void test_phase3SnapshotLeakAndCommitMoveBytes() {
     }
 }
 
+static void test_freeFloatingLibraryTemplateScalesToDocBondLength() {
+    std::printf("--- Test: free-floating library templates scale to document bond length ---\n");
+    TemplateLibrary lib(
+        QStringLiteral(SKETCH_SOURCE_DIR "/templates/fg.sdf"),
+        QStringLiteral(SKETCH_SOURCE_DIR "/templates/library.sdf"),
+        QStringLiteral(SKETCH_SOURCE_DIR "/templates/salts-and-solvents.sdf"));
+
+    auto medianBondLen = [](const DocumentState& d) -> double {
+        QVector<double> lens;
+        for (BondId bid : d.molecule().bondIds()) {
+            AtomId a1 = -1, a2 = -1;
+            if (!d.molecule().bondEndpoints(bid, a1, a2)) continue;
+            double x1 = 0, y1 = 0, x2 = 0, y2 = 0;
+            if (!d.molecule().atomPos(a1, x1, y1) || !d.molecule().atomPos(a2, x2, y2)) continue;
+            lens.append(std::hypot(x2 - x1, y2 - y1));
+        }
+        if (lens.isEmpty()) return 0.0;
+        std::sort(lens.begin(), lens.end());
+        const int mid = lens.size() / 2;
+        return (lens.size() % 2 == 1) ? lens[mid] : 0.5 * (lens[mid - 1] + lens[mid]);
+    };
+
+    {
+        DocumentState doc;
+        const PlacementResult preview = doc.getFunctionalGroupPreview(lib, QStringLiteral("LIB_Pyridine"), 5.0, -3.0, -1);
+        CHECK(preview.valid && preview.atoms.size() == 6 && preview.bonds.size() == 6,
+              "LIB_Pyridine preview has 6 atoms and 6 bonds");
+
+        doc.insertFunctionalGroup(lib, QStringLiteral("LIB_Pyridine"), 5.0, -3.0);
+        CHECK(doc.molecule().atomCount() == 6 && doc.molecule().bondCount() == 6,
+              "LIB_Pyridine inserts 6 atoms and 6 bonds");
+
+        bool allMatch = true;
+        for (BondId bid : doc.molecule().bondIds()) {
+            AtomId a1 = -1, a2 = -1;
+            double x1 = 0, y1 = 0, x2 = 0, y2 = 0;
+            if (!doc.molecule().bondEndpoints(bid, a1, a2) ||
+                !doc.molecule().atomPos(a1, x1, y1) ||
+                !doc.molecule().atomPos(a2, x2, y2)) {
+                allMatch = false;
+                break;
+            }
+            if (std::abs(std::hypot(x2 - x1, y2 - y1) - 1.5) > 0.02) {
+                allMatch = false;
+                break;
+            }
+        }
+        CHECK(allMatch, "every LIB_Pyridine bond matches default document bondLength (1.5)");
+
+        double pMinX = 1e9, pMaxX = -1e9, pMinY = 1e9, pMaxY = -1e9;
+        for (const PreviewAtom& pa : preview.atoms) {
+            pMinX = std::min(pMinX, pa.pos.x());
+            pMaxX = std::max(pMaxX, pa.pos.x());
+            pMinY = std::min(pMinY, pa.pos.y());
+            pMaxY = std::max(pMaxY, pa.pos.y());
+        }
+        double cMinX = 1e9, cMaxX = -1e9, cMinY = 1e9, cMaxY = -1e9;
+        for (AtomId aid : doc.molecule().atomIds()) {
+            double x = 0, y = 0;
+            doc.molecule().atomPos(aid, x, y);
+            cMinX = std::min(cMinX, x);
+            cMaxX = std::max(cMaxX, x);
+            cMinY = std::min(cMinY, y);
+            cMaxY = std::max(cMaxY, y);
+        }
+        CHECK(std::abs(pMinX - cMinX) < 0.01 && std::abs(pMaxX - cMaxX) < 0.01 &&
+              std::abs(pMinY - cMinY) < 0.01 && std::abs(pMaxY - cMaxY) < 0.01,
+              "LIB_Pyridine preview matches committed scaled bounds");
+    }
+
+    {
+        const double acdBondLen = 5.0 / (5.08 / 1.5);
+        DocumentState docFuran;
+        DrawingStyle ds = docFuran.drawingStyle();
+        ds.bondLength = acdBondLen;
+        docFuran.setDrawingStyle(ds);
+        docFuran.insertFunctionalGroup(lib, QStringLiteral("LIB_Furan"), 0.0, 0.0);
+        CHECK(docFuran.molecule().atomCount() == 5 && docFuran.molecule().bondCount() == 5,
+              "LIB_Furan inserts 5 atoms and 5 bonds");
+        CHECK(std::abs(medianBondLen(docFuran) - acdBondLen) < 0.02,
+              "LIB_Furan median bond length matches custom ACD/ChemSketch bondLength");
+
+        DocumentState docPyr;
+        docPyr.setDrawingStyle(ds);
+        docPyr.insertFunctionalGroup(lib, QStringLiteral("LIB_Pyridine"), 0.0, 0.0);
+        CHECK(std::abs(medianBondLen(docPyr) - acdBondLen) < 0.02,
+              "LIB_Pyridine median bond length matches custom ACD/ChemSketch bondLength");
+    }
+}
+
+static void test_reactionAnalysisFormulaTextComponents() {
+    std::printf("--- Test: Reaction Analysis with Formula Text Annotations & Arrow Conditions ---\n");
+
+    // 1. Mixed 2D structures + formula-text byproduct ("CH3COOH" text balances Aspirin synthesis)
+    {
+        DocumentState doc;
+        addLaidOutAt(doc.molecule(), "OC(=O)c1ccccc1O", -10.0, 0.0);
+        addLaidOutAt(doc.molecule(), "CC(=O)OC(=O)C", -4.5, 0.0);
+        doc.molecule().addRxnArrow(-1.0, 0.0, 2.0, 0.0);
+        addLaidOutAt(doc.molecule(), "CC(=O)Oc1ccccc1C(=O)O", 6.0, 0.0);
+        const TextId bypId = doc.addText(QStringLiteral("CH3COOH"), 11.5, 0.0, false, false);
+
+        const QJsonObject obj = QJsonDocument::fromJson(doc.analyzeReactionJson().toUtf8()).object();
+        CHECK(obj.value("valid").toBool(), "mixed formula-text reaction is valid");
+        CHECK(obj.value("balanced").toBool(), "mixed 2D + CH3COOH text annotation balances Aspirin synthesis");
+        CHECK(obj.value("reactantCount").toInt() == 2 && obj.value("productCount").toInt() == 2,
+              "mixed reaction reports 2 reactants and 2 products");
+        bool sawByproductText = false;
+        for (const QJsonValue& v : obj.value("components").toArray()) {
+            const QJsonObject c = v.toObject();
+            if (c.value("textId").toInt(-1) == bypId) {
+                sawByproductText = (c.value("roleCode").toInt(-1) == 1 &&
+                                    c.value("formula").toString() == QLatin1String("C2H4O2"));
+            }
+        }
+        CHECK(sawByproductText, "CH3COOH product component serializes textId and formula C2H4O2");
+    }
+
+    // 2. Arrow conditions + catalyst-zone text box + linked structure caption exclusion
+    {
+        DocumentState doc;
+        addLaidOutAt(doc.molecule(), "OC(=O)c1ccccc1O", -10.0, 0.0);
+        const QList<AtomId> reactantAtoms = doc.molecule().atomIds();
+        addLaidOutAt(doc.molecule(), "CC(=O)OC(=O)C", -4.5, 0.0);
+        const RxnArrowId aid = doc.molecule().addRxnArrow(-1.0, 0.0, 2.0, 0.0);
+        doc.setRxnArrowConditions(aid, QStringLiteral("Pd(PPh3)4 (5 mol%), K2CO3"), QStringLiteral("DMF, 80 C"));
+        // Catalyst-zone text boxes: left-anchored above arrow midpoint + wide centered below arrow
+        doc.addText(QStringLiteral("Pd(OAc)2 (2 mol%)"), 0.5, 3.0, false, false);
+        doc.addText(QStringLiteral("Cs2CO3 (2 equiv)"), -2.5, -3.0, false, false);
+        addLaidOutAt(doc.molecule(), "CC(=O)Oc1ccccc1C(=O)O", 6.0, 0.0);
+        addLaidOutAt(doc.molecule(), "CC(=O)O", 11.5, 0.0);
+
+        // Linked structure caption containing a valid formula must NOT double-count as a reactant!
+        doc.placeStructureAnnotations(DocumentState::AnnotationKind::Name,
+                                      {{reactantAtoms, QStringLiteral("C6H6"), 2.0, 0.4}});
+
+        const QJsonObject obj = QJsonDocument::fromJson(doc.analyzeReactionJson().toUtf8()).object();
+        CHECK(obj.value("valid").toBool() && obj.value("balanced").toBool(),
+              "arrow conditions + catalyst text keep reaction balanced and exclude linked caption");
+        CHECK(obj.value("reactantCount").toInt() == 2 && obj.value("productCount").toInt() == 2,
+              "linked structure caption ('C6H6') is excluded and does not inflate reactantCount");
+
+        bool hasPdPPh3 = false, hasK2CO3 = false, hasDmf = false, hasPdOAc2 = false, hasCs2CO3 = false, hasC6H6 = false;
+        for (const QJsonValue& v : obj.value("components").toArray()) {
+            const QJsonObject c = v.toObject();
+            const QString f = c.value("formula").toString();
+            const int role = c.value("roleCode").toInt(-1);
+            const double mw = c.value("mw").toDouble();
+            if (f == QLatin1String("C6H6")) hasC6H6 = true;
+            if (role == 2 && f == QLatin1String("C72H60P4Pd") && std::abs(mw - 1155.56) < 0.3) hasPdPPh3 = true;
+            if (role == 2 && f == QLatin1String("CK2O3") && std::abs(mw - 138.205) < 0.1) hasK2CO3 = true;
+            if (role == 2 && f == QLatin1String("C3H7NO") && std::abs(mw - 73.095) < 0.1) hasDmf = true;
+            if (role == 2 && f == QLatin1String("C4H6O4Pd") && std::abs(mw - 224.51) < 0.2) hasPdOAc2 = true;
+            if (role == 2 && f == QLatin1String("CCs2O3") && std::abs(mw - 325.82) < 0.2) hasCs2CO3 = true;
+        }
+        CHECK(hasPdPPh3 && hasK2CO3 && hasDmf && hasPdOAc2 && hasCs2CO3,
+              "catalysts extracted from arrow conditions and catalyst-zone boxes with exact formulas & MWs");
+        CHECK(!hasC6H6, "linked structure annotation caption never appears in reaction components");
+    }
+
+    // 3. Pure inorganic formula-text reaction (0 atoms in EditableMolecule!)
+    {
+        DocumentState doc;
+        doc.addText(QStringLiteral("AgNO3"), -8.0, 0.0, false, false);
+        doc.addText(QStringLiteral("NaCl"), -4.0, 0.0, false, false);
+        doc.molecule().addRxnArrow(-1.0, 0.0, 2.0, 0.0);
+        doc.addText(QStringLiteral("AgCl"), 5.0, 0.0, false, false);
+        doc.addText(QStringLiteral("NaNO3"), 9.0, 0.0, false, false);
+
+        CHECK(doc.molecule().atomCount() == 0, "pure formula-text reaction has 0 drawn atoms");
+        const QJsonObject obj = QJsonDocument::fromJson(doc.analyzeReactionJson().toUtf8()).object();
+        CHECK(obj.value("valid").toBool() && obj.value("balanced").toBool(),
+              "pure formula-text AgNO3 + NaCl -> AgCl + NaNO3 analyzes as valid and balanced");
+        CHECK(obj.value("reactantCount").toInt() == 2 && obj.value("productCount").toInt() == 2,
+              "pure formula-text reaction reports 2 reactants and 2 products");
+        CHECK(obj.value("reactantFormula").toString() == QLatin1String("AgClNNaO3") &&
+                  obj.value("productFormula").toString() == QLatin1String("AgClNNaO3"),
+              "pure formula-text reaction sums to AgClNNaO3 on both sides");
+    }
+}
+
 int main() {
     test_pr31ChemistryAndAnnotationRegressions();
     test_newAtomDoesNotInheritFromDeletedAtom();
@@ -8458,6 +8639,8 @@ int main() {
     }
     test_phase3DualUndoBudget();
     test_phase3SnapshotLeakAndCommitMoveBytes();
+    test_freeFloatingLibraryTemplateScalesToDocBondLength();
+    test_reactionAnalysisFormulaTextComponents();
     std::printf("Summary: %d passed, %d failed.\n", g_pass, g_fail);
     return g_fail == 0 ? 0 : 1;
 }

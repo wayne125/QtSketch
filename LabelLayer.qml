@@ -515,9 +515,14 @@ Item {
                         const pillW = totalWidth + padX * 2
                         const pillH = fontSize * 1.1 + padY * 2
 
+                        const marginPadPx = Math.max(0.0, (ds.marginWidthPt !== undefined ? ds.marginWidthPt : 1.6) * ptPx)
+                        const knockPad = Math.min(marginPadPx * 0.45, 1.5 * root.scale)
+                        const bgRx = totalWidth / 2 + knockPad
+                        const bgRy = fontSize * 0.38 + knockPad
+
                         ctx.fillStyle = Theme.canvasPaperColor
                         ctx.beginPath()
-                        ctx.ellipse(p.x, p.y, pillW / 2, pillH / 2, 0, 0, Math.PI * 2)
+                        ctx.ellipse(p.x, p.y, bgRx, bgRy, 0, 0, Math.PI * 2)
                         ctx.fill()
 
                         const colorStr = (colorMode === "cpk") ? Theme.getCanvasElementColor(a.element, a.color) : fgColor

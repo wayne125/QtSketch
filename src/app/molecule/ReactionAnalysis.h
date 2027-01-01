@@ -9,6 +9,7 @@
 #include <QList>
 #include <QMap>
 #include <QRectF>
+#include <QSet>
 #include <QString>
 
 struct ReactionComponentInfo {
@@ -21,6 +22,7 @@ struct ReactionComponentInfo {
     int netCharge = 0;         // Sum of formal charges across atoms
     QMap<QString, int> counts; // Element symbol -> atom count (including implicit + explicit H)
     QList<AtomId> atomIds;
+    int textId = -1;           // >= 0 when component originates from a standalone formula TextAnnotation
     QRectF bbox;
 };
 
@@ -57,7 +59,8 @@ namespace ReactionAnalysis {
     QString formatHillFormula(const QMap<QString, int>& counts);
     ReactionAnalysisResult analyzeWithLinks(const EditableMolecule& mol,
                                             double bondLength,
-                                            const QList<ReactionNameLink>& nameLinks);
+                                            const QList<ReactionNameLink>& nameLinks,
+                                            const QSet<TextId>& excludedCaptionTextIds = {});
     ReactionAnalysisResult analyze(const EditableMolecule& mol,
                                    double bondLength,
                                    const QHash<int, QString>& linkedNamesByStructIdx = {});

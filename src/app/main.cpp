@@ -12,6 +12,8 @@
 #include <QStandardPaths>
 #include <QDir>
 #include <QFileInfo>
+#include <QFont>
+#include <QFontDatabase>
 #include <QIcon>
 #include <mutex>
 #ifdef Q_OS_MACOS
@@ -120,6 +122,17 @@ int main(int argc, char *argv[])
     app.setApplicationName("sketch");
     // Apply persisted Fluent Light/Dark/System color scheme before QML loads.
     AppPreferencesService::applyStartupColorScheme();
+
+#ifdef Q_OS_WIN
+    {
+        const QStringList fams = QFontDatabase::families();
+        QFont uiFont(fams.contains(QStringLiteral("Segoe UI Variable"))
+                         ? QStringLiteral("Segoe UI Variable")
+                         : QStringLiteral("Segoe UI"));
+        uiFont.setPixelSize(13);
+        app.setFont(uiFont);
+    }
+#endif
 
     QIcon appIcon;
     appIcon.addFile(":/qt/qml/Sketch/App/icons/app_icon_16.png", QSize(16, 16));

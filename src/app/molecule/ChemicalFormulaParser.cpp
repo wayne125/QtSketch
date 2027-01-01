@@ -432,6 +432,10 @@ QList<FormulaSuggestion> suggest(const QString& prefix,
     }
 
     if (ctx.incomingBondCount == 0) {
+        for (const auto& r : suggestCuratedReagents(norm, limit)) {
+            addUnique(r.token, r.title, r.category);
+            if (out.size() >= limit) return out;
+        }
         for (const auto& e : detail::allStandaloneInorganics()) {
             const QString k = QString::fromLatin1(e.key);
             if (k.toLower().startsWith(low)) {
