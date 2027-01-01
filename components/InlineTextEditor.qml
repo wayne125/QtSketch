@@ -33,6 +33,8 @@ Item {
     property string textColor: ""
     property string textAlign: "left"
     property bool autoFormatFormula: true
+    property var _toggleSnap: ({ active: false, preText: "", preAuto: true, postText: "", postAuto: true })
+    property bool _inProgrammaticToggle: false
     property alias text: editorArea.text
     readonly property string currentText: editorArea.text
     readonly property var formulaInfo: (root.active && canvas && canvas.sketch && editorArea.text.trim().length > 0)
@@ -113,6 +115,8 @@ Item {
         autoFormatFormula = !(fInfo && fInfo.valid &&
                               existingContent.trim() === fInfo.rawNormalized &&
                               fInfo.formattedDisplay !== fInfo.rawNormalized)
+        _toggleSnap = ({ active: false, preText: "", preAuto: autoFormatFormula, postText: "", postAuto: autoFormatFormula })
+        _inProgrammaticToggle = false
         editorArea.text = existingContent
         editorFlick.contentX = 0
         editorFlick.contentY = 0
@@ -140,6 +144,8 @@ Item {
         textColor = ""
         textAlign = "left"
         autoFormatFormula = true
+        _toggleSnap = ({ active: false, preText: "", preAuto: true, postText: "", postAuto: true })
+        _inProgrammaticToggle = false
         editorArea.text = String(initialText || "")
         editorFlick.contentX = 0
         editorFlick.contentY = 0
@@ -170,12 +176,22 @@ Item {
         if (replacement.length > 0) editorArea.insert(s, replacement)
     }
 
+    function effectiveAutoFormatForCommit(trimmedText) {
+        if (_toggleSnap && _toggleSnap.active) {
+            const trimmed = String(trimmedText || "")
+            if (trimmed === String(_toggleSnap.preText || "").trim()) return !!_toggleSnap.preAuto
+            if (trimmed === String(_toggleSnap.postText || "").trim()) return !!_toggleSnap.postAuto
+        }
+        return autoFormatFormula
+    }
+
     function toggleFormulaFormat() {
         if (!active) return
         const s = Math.min(editorArea.selectionStart, editorArea.selectionEnd)
         const e = Math.max(editorArea.selectionStart, editorArea.selectionEnd)
         if (e > s && (s > 0 || e < editorArea.text.length)) {
             autoFormatFormula = false
+            _toggleSnap = ({ active: false, preText: "", preAuto: false, postText: "", postAuto: false })
             applySubscript()
             return
         }
@@ -184,13 +200,27 @@ Item {
             applySubscript()
             return
         }
-        autoFormatFormula = !autoFormatFormula
-        const targetText = autoFormatFormula
+        const beforeText = editorArea.text
+        const prevAuto = autoFormatFormula
+        const nextAuto = !prevAuto
+        const targetText = nextAuto
             ? String(info.formattedDisplay || info.rawNormalized || "")
             : String(info.rawNormalized || "")
-        if (targetText.length > 0 && targetText !== editorArea.text) {
-            _replaceRange(0, editorArea.text.length, targetText)
+        autoFormatFormula = nextAuto
+        if (targetText.length > 0 && targetText !== beforeText) {
+            _toggleSnap = ({
+                active: true,
+                preText: beforeText,
+                preAuto: prevAuto,
+                postText: targetText,
+                postAuto: nextAuto
+            })
+            _inProgrammaticToggle = true
+            _replaceRange(0, beforeText.length, targetText)
+            _inProgrammaticToggle = false
             editorArea.cursorPosition = targetText.length
+        } else {
+            _toggleSnap = ({ active: false, preText: "", preAuto: nextAuto, postText: "", postAuto: nextAuto })
         }
         editorArea.forceActiveFocus()
     }
@@ -266,6 +296,8 @@ Item {
         explicitFontSizePt = 0
         fontFamilyTouched = false
         fontSizeTouched = false
+        _toggleSnap = ({ active: false, preText: "", preAuto: true, postText: "", postAuto: true })
+        _inProgrammaticToggle = false
         editorArea.text = ""
         editorFlick.contentX = 0
         editorFlick.contentY = 0
@@ -379,6 +411,13 @@ Item {
             background: Item {}
             selectByMouse: true
             wrapMode: TextArea.NoWrap
+            onTextChanged: {
+                if (!root._inProgrammaticToggle && root._toggleSnap && root._toggleSnap.active) {
+                    const next = TextFormatting.syncFormulaToggleState(root._toggleSnap, editorArea.text, root.autoFormatFormula)
+                    root._toggleSnap = next
+                    root.autoFormatFormula = next.autoFormat
+                }
+            }
             onCursorRectangleChanged: editorFlick.ensureCursorVisible(cursorRectangle)
         color: {
             const raw = String(root.textColor || "").trim()

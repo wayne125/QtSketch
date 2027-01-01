@@ -1,6 +1,7 @@
 // src/app/molecule/ChemicalFormulaTextFormat.cpp
 #include "ChemicalFormulaTextInternal.h"
 #include "ChemicalFormulaParser.h"
+#include "ChemicalFormulaTables.h"
 #include "ElementData.h"
 #include "ReactionAnalysis.h"
 
@@ -127,7 +128,20 @@ QString formatBodySubscripts(const QString& body) {
 
 bool consumeSuperRun(const QString& s, int& i, QString& out) {
     const QChar ch = s[i];
-    if (!isSuperDigit(ch) && !isSuperSign(ch)) return false;
+    if (isSuperSign(ch)) {
+        const QChar sign = superCharToAscii(ch);
+        int j = i + 1;
+        QString digits;
+        while (j < s.size() && isSuperDigit(s[j])) {
+            digits.append(superCharToAscii(s[j]));
+            ++j;
+        }
+        if (!digits.isEmpty()) out.append(QLatin1Char('^')).append(digits);
+        out.append(sign);
+        i = j;
+        return true;
+    }
+    if (!isSuperDigit(ch)) return false;
 
     int j = i;
     QString digits;
@@ -137,26 +151,14 @@ bool consumeSuperRun(const QString& s, int& i, QString& out) {
     }
     if (j < s.size() && isSuperSign(s[j])) {
         const QChar sign = superCharToAscii(s[j++]);
-        if (!digits.isEmpty()) out.append(QLatin1Char('^')).append(digits);
-        out.append(sign);
+        out.append(QLatin1Char('^')).append(digits).append(sign);
         i = j;
         return true;
     }
-    if (!digits.isEmpty() && j < s.size() && s[j].isUpper()) {
+    if (j < s.size() && s[j].isUpper()) {
         // Superscript isotope mass number immediately before an element symbol (e.g. ¹³C -> 13C).
         out.append(digits);
         i = j;
-        return true;
-    }
-    if (isSuperSign(ch)) {
-        const QChar sign = superCharToAscii(ch);
-        ++i;
-        while (i < s.size() && isSuperDigit(s[i])) {
-            digits.append(superCharToAscii(s[i]));
-            ++i;
-        }
-        if (!digits.isEmpty()) out.append(QLatin1Char('^')).append(digits);
-        out.append(sign);
         return true;
     }
     return false;
@@ -342,9 +344,15 @@ void computeMassesAndFlags(TextFormulaIdentity& out, const ParsedComposition& co
         out.canExpand2D = true;
     } else if (!comp.hadAdduct) {
         const FormulaResolution standalone = resolveStandalone(out.rawNormalized, lib);
-        out.canExpand2D = standalone.isValid() &&
-                          (standalone.kind == FormulaKind::StandaloneMolecule ||
-                           standalone.kind == FormulaKind::SingleAtom);
+        if (standalone.kind == FormulaKind::StandaloneMolecule) {
+            out.canExpand2D = standalone.isValid();
+        } else if (standalone.kind == FormulaKind::SingleAtom) {
+            SingleAtomSpec exactAtom;
+            out.canExpand2D = detail::resolveExactSingleAtomFromComposition(
+                out.rawNormalized, out.counts, out.netCharge, exactAtom);
+        } else {
+            out.canExpand2D = false;
+        }
     } else {
         out.canExpand2D = false;
     }

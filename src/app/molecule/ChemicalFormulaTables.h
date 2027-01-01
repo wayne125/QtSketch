@@ -4,6 +4,7 @@
 
 #include "ChemicalFormulaParser.h"
 #include <QList>
+#include <QMap>
 #include <QString>
 
 namespace ChemicalFormulaParser::detail {
@@ -45,6 +46,7 @@ int maxAllowedValenceForElement(int atomicNumber, int charge);
 int defaultNeutralValenceForElement(const QString& symbol);
 double exactNuclideMass(int atomicNumber, const QString& symbol, int massNumber, bool* outValid = nullptr);
 QString indigoGrossFormulaString(int molHandle);
+QString subtractGrossHydrogens(const QString& indigoGross, int removeH);
 
 struct SynthesizedGroup {
     QString molfile;
@@ -61,6 +63,10 @@ bool synthesizeGroupMolfile(const QString& smiles,
                             SynthesizedGroup& out);
 
 bool tryMatchSingleAtom(const QString& rawNorm, const FormulaContext& ctx, FormulaResolution& out);
+bool resolveExactSingleAtomFromComposition(const QString& rawNorm,
+                                           const QMap<QString, int>& counts,
+                                           int netCharge,
+                                           SingleAtomSpec& outSpec);
 
 FormulaResolution tryParseCondensedFormula(const QString& normalized,
                                            const FormulaContext& ctx,

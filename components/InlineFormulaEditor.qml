@@ -15,6 +15,8 @@ Item {
     property real chemX: 0
     property real chemY: 0
     property bool expandGroup: AppController.fgFullStructure
+    property bool _expandUserTouched: false
+    property string initialText: ""
     property bool placeAsText: false
     property bool _placeAsTextUserTouched: false
     property var previewInfo: ({ valid: false, summary: "", formula: "", mw: 0, canContract: false, canPlace2D: false, canPlaceText: false, preferText: false, error: "" })
@@ -79,16 +81,18 @@ Item {
         }
     }
 
-    function openForAtom(id, cx, cy, initialText) {
+    function openForAtom(id, cx, cy, initialTextArg) {
         targetId = id
         chemX = cx
         chemY = cy
         expandGroup = AppController.fgFullStructure
+        _expandUserTouched = false
+        initialText = String(initialTextArg || "").trim()
         placeAsText = false
         _placeAsTextUserTouched = false
         highlightedIdx = -1
         submitError = ""
-        formulaInput.text = String(initialText || "")
+        formulaInput.text = String(initialTextArg || "")
         active = true
         _refreshEvaluation()
         Qt.callLater(function() {
@@ -105,6 +109,8 @@ Item {
 
     function close() {
         active = false
+        _expandUserTouched = false
+        initialText = ""
         placeAsText = false
         _placeAsTextUserTouched = false
         highlightedIdx = -1
@@ -148,6 +154,12 @@ Item {
             txt = String(suggestions[highlightedIdx].token || "").trim()
         }
         if (txt.length === 0) {
+            close()
+            cancelled()
+            return
+        }
+        const explicitPickOrToggle = (overrideText !== undefined) || (highlightedIdx >= 0) || _expandUserTouched
+        if (TextFormatting.isNoOpAtomFormulaCommit(targetId, initialText, txt, explicitPickOrToggle)) {
             close()
             cancelled()
             return
@@ -300,6 +312,7 @@ Item {
                     ToolTip.visible: hovered
                     ToolTip.text: checked ? "Insert expanded 2D atoms" : "Insert contracted formula abbreviation"
                     onToggled: {
+                        root._expandUserTouched = true
                         root.expandGroup = checked
                         formulaInput.forceActiveFocus()
                     }

@@ -174,4 +174,197 @@ void test_pr37ReviewChemistryRegressions(const TemplateLibrary& lib) {
                   doc.molecule().atomSymbol(c1) == QLatin1String("O"),
               "target atom radical is cleared to 0 and live drag committed");
     }
+
+    // 6. Group molecularFormula excludes attachment hydrogens (synthesized + template-backed + divalent)
+    {
+        const ChemicalFormulaParser::FormulaContext deg1{1, 1, {1}};
+        const ChemicalFormulaParser::FormulaContext deg2{2, 2, {1, 1}};
+        const auto etRes = resolveForTarget(QStringLiteral("Et"), deg1, &lib);
+        const auto cf3Res = resolveForTarget(QStringLiteral("CF3"), deg1, &lib);
+        const auto acRes = resolveForTarget(QStringLiteral("Ac"), deg1, &lib);
+        const auto buRes = resolveForTarget(QStringLiteral("Bu"), deg1, &lib);
+        const auto divRes = resolveForTarget(QStringLiteral("CMe2"), deg2, &lib);
+        const auto divCf2 = resolveForTarget(QStringLiteral("CF2"), deg2, &lib);
+        const auto standEthane = resolveStandalone(QStringLiteral("CH3CH3"), &lib);
+        CHECK(etRes.isValid() && etRes.molecularFormula == QLatin1String("C2 H5") &&
+                  std::abs(etRes.molecularWeight - 29.06) < 0.05,
+              "attached -Et reports group formula C2 H5 consistent with 29.06 Da mass");
+        CHECK(cf3Res.isValid() && cf3Res.molecularFormula == QLatin1String("C F3"),
+              "attached -CF3 removes capped H completely to report C F3");
+        CHECK(acRes.isValid() && acRes.molecularFormula == QLatin1String("C2 H3 O") &&
+                  buRes.isValid() && buRes.molecularFormula == QLatin1String("C4 H9"),
+              "template-backed -Ac and -Bu exclude attachment H from molecularFormula");
+        CHECK(divRes.isValid() && divRes.molecularFormula == QLatin1String("C3 H6") &&
+                  divCf2.isValid() && divCf2.molecularFormula == QLatin1String("C F2"),
+              "divalent -CMe2- and -CF2- exclude 2 attachment hydrogens to report C3 H6 and C F2");
+        CHECK(standEthane.isValid() && standEthane.molecularFormula == QLatin1String("C2 H6"),
+              "standalone CH3CH3 keeps full formula C2 H6");
+
+        DocumentState prevDoc;
+        prevDoc.addBondBetweenCoords(0.0, 0.0, 1.5, 0.0, 1, 0);
+        const AtomId targetAtom = prevDoc.molecule().atomIds()[1];
+        const QVariantMap prevEt = prevDoc.previewTypedFormula(lib, targetAtom, QStringLiteral("Et"));
+        CHECK(prevEt.value(QStringLiteral("valid")).toBool() &&
+                  prevEt.value(QStringLiteral("formula")).toString() == QLatin1String("C2 H5") &&
+                  std::abs(prevEt.value(QStringLiteral("mw")).toDouble() - 29.06) < 0.05,
+              "previewTypedFormula exposes corrected group formula C2 H5 and mass consistently");
+    }
+
+    // 7. Catalyst slash splitting, sign-first superscripts, charged element ions (Pr3+/Ac3+/Ts+)
+    {
+        const auto pdH2 = extractConditionFormulas(QStringLiteral("Pd/C/H2"), &lib);
+        CHECK(pdH2.size() == 2 && pdH2[0].hillFormula == QLatin1String("Pd") &&
+                  pdH2[1].hillFormula == QLatin1String("H2"),
+              "Pd/C/H2 splits into Pd/C and H2 rather than swallowing the second slash");
+        const auto ptMix = extractConditionFormulas(QStringLiteral("Pt/C/EtOH/H2"), &lib);
+        CHECK(ptMix.size() == 3 && ptMix[0].hillFormula == QLatin1String("Pt") &&
+                  ptMix[1].hillFormula == QLatin1String("C2H6O") && ptMix[2].hillFormula == QLatin1String("H2"),
+              "Pt/C/EtOH/H2 extracts Pt/C, EtOH, and H2 separately");
+        const auto pdDcm = extractConditionFormulas(QStringLiteral("Pd/CH2Cl2"), &lib);
+        CHECK(pdDcm.size() == 2 && pdDcm[0].hillFormula == QLatin1String("Pd") &&
+                  pdDcm[1].hillFormula == QLatin1String("CH2Cl2"),
+              "Pd/CH2Cl2 does not misread CH2Cl2 as carbon support /C");
+
+        const auto feSignFirst = identifyTextFormula(QString::fromUtf8("Fe\xE2\x81\xBA\xC2\xB2"), &lib, true);
+        const auto feDigitFirst = identifyTextFormula(QString::fromUtf8("Fe\xC2\xB2\xE2\x81\xBA"), &lib, true);
+        const auto so4SignFirst = identifyTextFormula(QString::fromUtf8("SO\xE2\x82\x84\xE2\x81\xBB\xC2\xB2"), &lib, true);
+        CHECK(feSignFirst.valid && feSignFirst.hillFormula == QLatin1String("Fe") &&
+                  feSignFirst.netCharge == 2 &&
+                  feSignFirst.formattedDisplay == QString::fromUtf8("Fe\xC2\xB2\xE2\x81\xBA"),
+              "sign-first Unicode Fe+2 normalizes and identifies as Fe(2+)");
+        CHECK(feDigitFirst.valid && feDigitFirst.netCharge == 2,
+              "digit-first Unicode Fe2+ remains valid");
+        CHECK(so4SignFirst.valid && so4SignFirst.hillFormula == QLatin1String("O4S") &&
+                  so4SignFirst.netCharge == -2,
+              "sign-first Unicode SO4-2 identifies as sulfate(2-)");
+
+        const auto pr3 = identifyTextFormula(QStringLiteral("Pr3+"), &lib, true);
+        const auto prSignFirst = identifyTextFormula(QString::fromUtf8("Pr\xE2\x81\xBA\xC2\xB3"), &lib, true);
+        const auto ac3 = identifyTextFormula(QStringLiteral("Ac3+"), &lib, true);
+        const auto ts1 = identifyTextFormula(QStringLiteral("Ts+"), &lib, true);
+        const auto prNeutral = identifyTextFormula(QStringLiteral("Pr"), &lib, false);
+        const auto acoMinus = identifyTextFormula(QStringLiteral("AcO-"), &lib, true);
+        CHECK(pr3.valid && pr3.hillFormula == QLatin1String("Pr") && pr3.netCharge == 3 &&
+                  std::abs(pr3.monoisotopicMass - 140.90766) < 0.01,
+              "Pr3+ parses as Praseodymium(3+) element ion, not propyl C3H7");
+        CHECK(prSignFirst.valid && prSignFirst.hillFormula == QLatin1String("Pr") && prSignFirst.netCharge == 3,
+              "sign-first Pr+3 parses as Praseodymium(3+)");
+        CHECK(ac3.valid && ac3.hillFormula == QLatin1String("Ac") && ac3.netCharge == 3 &&
+                  ts1.valid && ts1.hillFormula == QLatin1String("Ts") && ts1.netCharge == 1,
+              "Ac3+ and Ts+ parse as single-element ions");
+        CHECK(prNeutral.valid && prNeutral.hillFormula == QLatin1String("C3H7") &&
+                  acoMinus.valid && acoMinus.hillFormula == QLatin1String("C2H3O2") && acoMinus.netCharge == -1,
+              "uncharged Pr stays propyl C3H7 and AcO- stays acetate C2H3O2-");
+    }
+
+    // 8. Annotation link remapping across applyTypedFormula replacement + undo/redo
+    {
+        DocumentState doc;
+        const AtomId isoC = doc.molecule().addAtom(QStringLiteral("C"), 0.0, 0.0);
+        const QList<TextId> placed = doc.placeStructureAnnotations(
+            DocumentState::AnnotationKind::Name, {{{isoC}, QStringLiteral("Methane"), 2.0, 0.4}});
+        CHECK(placed.size() == 1 && doc.annotationLinks().size() == 1, "setup: isolated atom caption linked");
+        QString err;
+        CHECK(doc.applyTypedFormula(lib, isoC, QStringLiteral("THF"), 0.0, 0.0, true, &err),
+              "isolated atom replaced by THF");
+        const QList<AtomId> thfAtoms = doc.molecule().atomIds();
+        const int textsBefore = doc.molecule().textAnnotationIds().size();
+        const QList<TextId> regen = doc.placeStructureAnnotations(
+            DocumentState::AnnotationKind::Name, {{thfAtoms, QStringLiteral("Tetrahydrofuran"), 3.0, 0.4}});
+        TextAnnotation ann;
+        CHECK(regen.size() == 1 && regen.first() == placed.first() &&
+                  doc.molecule().textAnnotationIds().size() == textsBefore &&
+                  doc.molecule().textAnnotation(regen.first(), ann) &&
+                  ann.content == QLatin1String("Tetrahydrofuran"),
+              "regenerating caption after isolated atom -> THF updates existing caption in place");
+        doc.undo(); // undo caption update
+        doc.undo(); // undo THF replacement
+        CHECK(doc.annotationLinks().size() == 1 &&
+                  doc.annotationLinks().first().lastAtomIds == QList<AtomId>({isoC}),
+              "undo of THF replacement restores prior annotation link to original atom");
+
+        // Substituent replacement on toluene keeps remaining ring atom IDs plus new COOH atom IDs
+        DocumentState tolDoc;
+        const QList<AtomId> ring = tolDoc.molecule().addBenzeneRing(0.0, 0.0);
+        const AtomId meC = tolDoc.molecule().addAtom(QStringLiteral("C"), 3.0, 0.0);
+        tolDoc.molecule().addBond(ring.first(), meC, 1);
+        const QList<AtomId> beforeTolAtoms = tolDoc.molecule().atomIds();
+        const QList<TextId> tolCap = tolDoc.placeStructureAnnotations(
+            DocumentState::AnnotationKind::Name, {{beforeTolAtoms, QStringLiteral("Toluene"), 2.0, 0.4}});
+        CHECK(tolDoc.applyTypedFormula(lib, meC, QStringLiteral("COOH"), 3.0, 0.0, true, &err),
+              "substituent methyl replaced by COOH on toluene");
+        const QList<AtomId> benzAtoms = tolDoc.molecule().atomIds();
+        const int tolTextsBefore = tolDoc.molecule().textAnnotationIds().size();
+        const QList<TextId> benzRegen = tolDoc.placeStructureAnnotations(
+            DocumentState::AnnotationKind::Name, {{benzAtoms, QStringLiteral("Benzoic acid"), 3.0, 0.4}});
+        CHECK(benzRegen.size() == 1 && benzRegen.first() == tolCap.first() &&
+                  tolDoc.molecule().textAnnotationIds().size() == tolTextsBefore,
+              "substituent replacement preserves full molecule annotation link without duplicating caption");
+    }
+
+    // 9. Exact hydrogen-count preservation on expandFormulaTextTo2D ([13C]+ keeps 0 H, Na+/Cl-/NH4+/CH4 preserved)
+    {
+        const auto c13PlusId = identifyTextFormula(QStringLiteral("[13C]+"), &lib, false);
+        CHECK(c13PlusId.valid && c13PlusId.canExpand2D,
+              "[13C]+ (0 H) is 2D-expandable with explicitValence=0 preserving zero hydrogens");
+        DocumentState doc;
+        QString err;
+        const TextId tid = doc.applyTypedFormulaAsText(lib, QStringLiteral("[13C]+"), 0.0, 0.0, false, &err);
+        CHECK(tid >= 0 && doc.expandFormulaTextTo2D(lib, tid, &err) && doc.molecule().atomCount() == 1,
+              "expandFormulaTextTo2D expands [13C]+ to one atom");
+        const AtomId expandedC = doc.molecule().atomIds().first();
+        CHECK(doc.molecule().atomSymbol(expandedC) == QLatin1String("C") &&
+                  doc.molecule().atomIsotope(expandedC) == 13 &&
+                  doc.molecule().atomCharge(expandedC) == 1 &&
+                  doc.molecule().atomExplicitValence(expandedC) == 0 &&
+                  doc.molecule().implicitHydrogenCount(expandedC) == 0,
+              "expanded [13C]+ preserves isotope=13, charge=+1, explicitValence=0, and 0 implicit hydrogens");
+
+        const auto naId = identifyTextFormula(QStringLiteral("Na+"), &lib, false);
+        const auto clId = identifyTextFormula(QStringLiteral("Cl-"), &lib, false);
+        const auto nh4Id = identifyTextFormula(QStringLiteral("NH4+"), &lib, false);
+        const auto ch4Id = identifyTextFormula(QStringLiteral("CH4"), &lib, false);
+        CHECK(naId.valid && naId.canExpand2D && clId.valid && clId.canExpand2D &&
+                  nh4Id.valid && nh4Id.canExpand2D && ch4Id.valid && ch4Id.canExpand2D,
+              "Na+, Cl-, NH4+, and CH4 remain 2D-expandable with exact H counts");
+        DocumentState nh4Doc;
+        const TextId nh4Tid = nh4Doc.applyTypedFormulaAsText(lib, QStringLiteral("NH4+"), 0.0, 0.0, false, &err);
+        CHECK(nh4Tid >= 0 && nh4Doc.expandFormulaTextTo2D(lib, nh4Tid, &err) &&
+                  nh4Doc.molecule().atomCount() == 1 &&
+                  nh4Doc.molecule().implicitHydrogenCount(nh4Doc.molecule().atomIds().first()) == 4,
+              "expandFormulaTextTo2D('NH4+') preserves exact 4 hydrogens");
+    }
+
+    // 10. Single-atom conflicting charges / zero isotopes & condensed bond-order validation
+    {
+        const ChemicalFormulaParser::FormulaContext deg0{0, 0, {}};
+        const ChemicalFormulaParser::FormulaContext deg1{1, 1, {1}};
+        CHECK(!resolveForTarget(QStringLiteral("+HO-"), deg1, &lib).isValid(),
+              "single-atom parser rejects simultaneous leading and trailing charges (+HO-)");
+        CHECK(resolveForTarget(QStringLiteral("HO-"), deg0, &lib).isValid() &&
+                  resolveForTarget(QStringLiteral("+H3N"), deg1, &lib).isValid(),
+              "single-atom parser keeps trailing-only HO- and leading-only +H3N valid");
+        CHECK(!resolveForTarget(QStringLiteral("0C"), deg0, &lib).isValid() &&
+                  !resolveForTarget(QStringLiteral("[0C]"), deg0, &lib).isValid() &&
+                  !resolveForTarget(QStringLiteral("H0C"), deg1, &lib).isValid() &&
+                  !resolveForTarget(QStringLiteral("H120C"), deg1, &lib).isValid(),
+              "single-atom parser rejects explicit zero isotopes 0C, [0C], H0C, H120C");
+        CHECK(!identifyTextFormula(QStringLiteral("[0C]"), &lib, true).valid,
+              "text parser rejects bracketed explicit zero isotope [0C]");
+        CHECK(resolveForTarget(QStringLiteral("CH0"), deg0, &lib).isValid() ||
+                  resolveForTarget(QStringLiteral("C"), deg0, &lib).isValid(),
+              "forward carbon notation remains valid");
+
+        CHECK(!resolveStandalone(QStringLiteral("CH3CH3="), &lib).isValid() &&
+                  !resolveStandalone(QStringLiteral("CH2=Me2"), &lib).isValid() &&
+                  !resolveStandalone(QStringLiteral("CH2=Cl2"), &lib).isValid() &&
+                  !resolveStandalone(QStringLiteral("CH2==CH2"), &lib).isValid(),
+              "condensed parser rejects trailing bond CH3CH3=, multi-bond repeated CH2=Me2 / CH2=Cl2, and CH2==CH2");
+        CHECK(resolveStandalone(QStringLiteral("CH2Me2"), &lib).isValid() &&
+                  resolveStandalone(QStringLiteral("CH2-Me2"), &lib).isValid() &&
+                  resolveStandalone(QStringLiteral("CH2Cl2"), &lib).isValid() &&
+                  resolveStandalone(QStringLiteral("CH2-Cl2"), &lib).isValid() &&
+                  resolveForTarget(QStringLiteral("CH3CH2-"), deg1, &lib).isValid(),
+              "condensed parser keeps CH2Me2, CH2-Me2, CH2Cl2, CH2-Cl2, and terminal attachment CH3CH2- valid");
+    }
 }

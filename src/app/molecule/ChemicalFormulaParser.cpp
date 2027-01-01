@@ -33,6 +33,26 @@ QString indigoGrossFormulaString(int molHandle) {
     return out;
 }
 
+QString subtractGrossHydrogens(const QString& indigoGross, int removeH) {
+    if (removeH <= 0 || indigoGross.isEmpty()) return indigoGross;
+    QStringList toks = indigoGross.split(QLatin1Char(' '), Qt::SkipEmptyParts);
+    for (int i = 0; i < toks.size(); ++i) {
+        const QString& t = toks[i];
+        if (!t.startsWith(QLatin1Char('H'))) continue;
+        bool digitsOnly = true;
+        for (int k = 1; k < t.size(); ++k) {
+            if (!t[k].isDigit()) { digitsOnly = false; break; }
+        }
+        if (!digitsOnly) continue;
+        const int curH = (t.size() == 1) ? 1 : t.mid(1).toInt();
+        const int remH = std::max(0, curH - removeH);
+        if (remH == 0) toks.removeAt(i);
+        else toks[i] = (remH == 1) ? QStringLiteral("H") : QStringLiteral("H%1").arg(remH);
+        break;
+    }
+    return toks.join(QLatin1Char(' '));
+}
+
 bool synthesizeGroupMolfile(const QString& smiles,
                             const QList<int>& attachIndices,
                             const QString& displayLabel,
@@ -61,6 +81,7 @@ bool synthesizeGroupMolfile(const QString& smiles,
     out.molecularFormula = indigoGrossFormulaString(m);
     double mw = indigoMolecularWeight(m);
     if (createSuperatom && ctx.incomingBondOrderSum > 0) {
+        out.molecularFormula = subtractGrossHydrogens(out.molecularFormula, ctx.incomingBondOrderSum);
         mw = std::max(0.0, mw - 1.00794 * static_cast<double>(ctx.incomingBondOrderSum));
     }
     out.molecularWeight = mw;
@@ -158,6 +179,21 @@ bool parseFormulaCompositionRec(const QString& s, int& pos, QMap<QString, int>& 
     return true;
 }
 
+void populateGroupMolMetrics(const QString& mf, int removeH, QString& outFormula, double& outMw) {
+    detail::ScratchIndigoSession sess;
+    const int probe = indigoLoadMoleculeFromString(mf.toUtf8().constData());
+    if (probe < 0) return;
+    QString formula = detail::indigoGrossFormulaString(probe);
+    double mw = indigoMolecularWeight(probe);
+    if (removeH > 0) {
+        formula = detail::subtractGrossHydrogens(formula, removeH);
+        mw = std::max(0.0, mw - 1.00794 * static_cast<double>(removeH));
+    }
+    outFormula = formula;
+    outMw = mw;
+    indigoFree(probe);
+}
+
 FormulaResolution resolveAliasEntry(const detail::GroupAliasEntry& entry,
                                     const FormulaContext& ctx,
                                     const TemplateLibrary* lib) {
@@ -179,17 +215,7 @@ FormulaResolution resolveAliasEntry(const detail::GroupAliasEntry& entry,
         const int h = lib->functionalGroup(tplName);
         if (h >= 0) {
             const QString mf = lib->molfileText(h);
-            detail::ScratchIndigoSession sess;
-            const int probe = indigoLoadMoleculeFromString(mf.toUtf8().constData());
-            if (probe >= 0) {
-                res.molecularFormula = detail::indigoGrossFormulaString(probe);
-                double mw = indigoMolecularWeight(probe);
-                if (ctx.incomingBondOrderSum > 0) {
-                    mw = std::max(0.0, mw - 1.00794 * static_cast<double>(ctx.incomingBondOrderSum));
-                }
-                res.molecularWeight = mw;
-                indigoFree(probe);
-            }
+            populateGroupMolMetrics(mf, ctx.incomingBondOrderSum, res.molecularFormula, res.molecularWeight);
             res.group.fgTemplateName = tplName;
             res.group.molfile = mf;
             res.kind = FormulaKind::SubstituentGroup;
@@ -380,6 +406,7 @@ FormulaResolution resolveForTarget(const QString& raw,
         const int h = lib->functionalGroup(norm);
         res.group.fgTemplateName = norm;
         res.group.molfile = lib->molfileText(h);
+        populateGroupMolMetrics(res.group.molfile, ctx.incomingBondOrderSum, res.molecularFormula, res.molecularWeight);
         res.group.displayLabel = norm;
         res.group.attachAtomIndices = {0};
         res.group.attachFreeValence = 1;

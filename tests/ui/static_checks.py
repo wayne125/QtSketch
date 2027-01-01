@@ -4,40 +4,16 @@ import re
 import sys
 import xml.etree.ElementTree as ET
 
-
-def require(condition, message=""):
-    """Fail the current check. Unlike assert, this still runs under python -O."""
-    if not condition:
-        raise AssertionError(message)
-
-ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-RULES = []
-
-
-def rule(fn):
-    RULES.append(fn)
-    return fn
-
-
-def read(relpath):
-    path = os.path.join(ROOT, relpath.replace("/", os.sep))
-    with open(path, encoding="utf-8") as f:
-        return f.read()
-
-
-def all_qml_files():
-    excluded = {"dist", "archive", "indigo", "imago", "zlib", "Testing"}
-    out = []
-    for dirpath, dirnames, filenames in os.walk(ROOT):
-        dirnames[:] = [
-            d for d in dirnames
-            if not d.startswith("build") and not d.startswith(".") and d not in excluded
-        ]
-        for fn in filenames:
-            if fn.endswith(".qml"):
-                rel = os.path.relpath(os.path.join(dirpath, fn), ROOT).replace("\\", "/")
-                out.append(rel)
-    return sorted(out)
+from static_checks_common import (
+    ROOT,
+    RULES,
+    all_qml_files,
+    qml_block,
+    qml_enclosing_block,
+    read,
+    require,
+    rule,
+)
 
 
 @rule
@@ -148,17 +124,6 @@ def property_panel_body_is_scrollable():
     require("ScrollView {" in panel and "id: propScroll" in panel)
 
 
-def qml_block(src, start):
-    """Text from `start` to the brace that closes its first block."""
-    i = src.index(start)
-    depth = 0
-    for j in range(src.index("{", i), len(src)):
-        depth += {"{": 1, "}": -1}.get(src[j], 0)
-        if depth == 0:
-            return src[i:j + 1]
-    raise AssertionError(f"unclosed block: {start}")
-
-
 @rule
 def tab_switch_disarms_paste():
     # A click on the canvas after a tab switch must not paste (KNOWN_ISSUES 2.2 until 12/2026).
@@ -191,29 +156,6 @@ def copy_as_image_uses_the_export_renderer():
     require("grabToImage" not in src)
     require("sketch.copyAsImage()" in qml_block(src, "function copyAsImage()"))
     require("RenderScene scene" in read("src/v8_process.cpp").split("bool V8Process::copyAsImage()")[1])
-
-
-def qml_enclosing_block(src, marker):
-    """Text of the QML object block enclosing `marker`."""
-    idx = src.index(marker)
-    depth = 0
-    start = -1
-    for j in range(idx - 1, -1, -1):
-        c = src[j]
-        if c == "}":
-            depth += 1
-        elif c == "{":
-            if depth == 0:
-                start = j
-                break
-            depth -= 1
-    require(start >= 0, f"no enclosing block for {marker}")
-    depth = 0
-    for j in range(start, len(src)):
-        depth += {"{": 1, "}": -1}.get(src[j], 0)
-        if depth == 0:
-            return src[start:j + 1]
-    raise AssertionError(f"unclosed enclosing block for {marker}")
 
 
 @rule
@@ -458,7 +400,7 @@ def phase3_shortcuts_checks_and_clipboard_wired():
 
 from static_checks_formula import register_formula_checks
 
-register_formula_checks(rule, read, require, all_qml_files, qml_block, qml_enclosing_block, ROOT)
+register_formula_checks()
 
 
 def main():

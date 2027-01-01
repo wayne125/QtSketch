@@ -291,3 +291,67 @@ function boxesOverlap(ax, ay, aHalfW, aHalfH, bx, by, bHalfW, bHalfH) {
     return Math.abs(ax - bx) < aHalfW + bHalfW - eps &&
            Math.abs(ay - by) < aHalfH + bHalfH - eps
 }
+
+function formatInitialAtomFormula(prim) {
+    if (!prim) return ""
+    if (prim.isSgroup || prim.isRGroup || prim.isAtomList) return String(prim.label || "")
+    var elem = String(prim.element || "")
+    var iso = Number(prim.isotope || 0)
+    var chg = Number(prim.charge || 0)
+    var expVal = (prim.explicitValence !== undefined) ? Number(prim.explicitValence) : -1
+    var impH = Number(prim.implicitHCount || 0)
+    var isoPrefix = ""
+    var base = ""
+    if (elem === "H" && iso === 2) {
+        base = "D"
+    } else if (elem === "H" && iso === 3) {
+        base = "T"
+    } else {
+        isoPrefix = (iso > 0) ? String(iso) : ""
+        if (expVal >= 0 && elem.length > 0 && elem !== "H") {
+            base = elem + (impH <= 0 ? "H0" : (impH === 1 ? "H" : ("H" + impH)))
+        } else {
+            base = String(prim.label || elem)
+        }
+    }
+    var chgSuffix = chg === 0 ? ""
+        : (chg === 1 ? "+" : (chg === -1 ? "-" : (chg > 1 ? (String(chg) + "+") : (String(-chg) + "-"))))
+    var spec = isoPrefix + base + chgSuffix
+    if (elem === "Ac" || elem === "Pr") spec = "[" + spec + "]"
+    return spec
+}
+
+function isNoOpAtomFormulaCommit(targetId, initialText, submittedText, explicitOverrideOrExpandChange) {
+    if (targetId === undefined || targetId === null || Number(targetId) < 0) return false
+    if (explicitOverrideOrExpandChange) return false
+    return String(submittedText || "").trim() === String(initialText || "").trim()
+}
+
+function syncFormulaToggleState(toggleSnap, currentText, currentAutoFormat) {
+    var autoFmt = !!currentAutoFormat
+    if (!toggleSnap || !toggleSnap.active) {
+        return { active: false, preText: "", preAuto: autoFmt, postText: "", postAuto: autoFmt, autoFormat: autoFmt }
+    }
+    var cur = String(currentText || "")
+    if (cur === String(toggleSnap.preText || "")) {
+        return {
+            active: true,
+            preText: String(toggleSnap.preText || ""),
+            preAuto: !!toggleSnap.preAuto,
+            postText: String(toggleSnap.postText || ""),
+            postAuto: !!toggleSnap.postAuto,
+            autoFormat: !!toggleSnap.preAuto
+        }
+    }
+    if (cur === String(toggleSnap.postText || "")) {
+        return {
+            active: true,
+            preText: String(toggleSnap.preText || ""),
+            preAuto: !!toggleSnap.preAuto,
+            postText: String(toggleSnap.postText || ""),
+            postAuto: !!toggleSnap.postAuto,
+            autoFormat: !!toggleSnap.postAuto
+        }
+    }
+    return { active: false, preText: "", preAuto: autoFmt, postText: "", postAuto: autoFmt, autoFormat: autoFmt }
+}

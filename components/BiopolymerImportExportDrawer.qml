@@ -289,6 +289,7 @@ Rectangle {
                 visible: root.importPreview && root.importPreview.issues && root.importPreview.issues.length > 0
                 Layout.fillWidth: true
                 Layout.preferredHeight: Math.min(72, count * 20)
+                Layout.minimumHeight: Math.min(72, count * 20)
                 clip: true
                 model: root.importPreview ? root.importPreview.issues : []
                 delegate: Label {
@@ -442,7 +443,7 @@ Rectangle {
             ScrollView {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
-                Layout.minimumHeight: 68
+                Layout.minimumHeight: 48
                 TextArea {
                     id: exportArea
                     readOnly: true

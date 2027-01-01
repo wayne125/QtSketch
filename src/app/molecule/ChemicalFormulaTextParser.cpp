@@ -89,9 +89,14 @@ bool tryParseBracketedSingleAtom(const QString& s, int& pos, ParsedComposition& 
     if (!m.hasMatch()) return true;
 
     QString sym = m.captured(2);
-    int massNum = m.captured(1).isEmpty() ? 0 : m.captured(1).toInt();
-    if (sym == QLatin1String("D") && massNum == 0) { sym = QStringLiteral("H"); massNum = 2; }
-    else if (sym == QLatin1String("T") && massNum == 0) { sym = QStringLiteral("H"); massNum = 3; }
+    const bool hasIso = !m.captured(1).isEmpty();
+    int massNum = hasIso ? m.captured(1).toInt() : 0;
+    if (hasIso && massNum <= 0) {
+        matched = true;
+        return false;
+    }
+    if (sym == QLatin1String("D") && !hasIso) { sym = QStringLiteral("H"); massNum = 2; }
+    else if (sym == QLatin1String("T") && !hasIso) { sym = QStringLiteral("H"); massNum = 3; }
 
     const auto* eInfo = ElementData::infoFor(sym);
     if (!eInfo) return true;
@@ -433,9 +438,15 @@ bool parseFullAdductFormula(const QString& norm, ParsedComposition& out) {
         if (!splitTrailingCharge(seg, body, charge)) return false;
 
         ParsedComposition segComp;
-        int pos = 0;
-        if (!parseSegmentBodyRec(body, pos, 0, false, segComp) || pos != body.size() || segComp.counts.isEmpty()) {
-            return false;
+        if (charge != 0 && ElementData::infoFor(body) != nullptr) {
+            QMap<QString, int> elem;
+            elem.insert(body, 1);
+            if (!addCountsChecked(segComp.counts, elem, 1, segComp.totalAtoms)) return false;
+        } else {
+            int pos = 0;
+            if (!parseSegmentBodyRec(body, pos, 0, false, segComp) || pos != body.size() || segComp.counts.isEmpty()) {
+                return false;
+            }
         }
         if (charge != 0 && segComp.hadExplicitCharge) return false;
         if (segComp.isBareSquareBracketMacro && charge == 0 && !segComp.hadExplicitCharge) return false;

@@ -270,8 +270,10 @@ bool DocumentState::expandFormulaTextTo2D(const TemplateLibrary& lib,
         const ChemicalFormulaParser::FormulaResolution res =
             ChemicalFormulaParser::resolveStandalone(id.rawNormalized, &lib);
         if (res.kind == ChemicalFormulaParser::FormulaKind::SingleAtom) {
-            isSingleAtom = true;
-            singleSpec = res.singleAtom;
+            if (ChemicalFormulaParser::detail::resolveExactSingleAtomFromComposition(
+                    id.rawNormalized, id.counts, id.netCharge, singleSpec)) {
+                isSingleAtom = true;
+            }
         } else if (res.kind == ChemicalFormulaParser::FormulaKind::StandaloneMolecule) {
             molfile = res.group.molfile;
         }

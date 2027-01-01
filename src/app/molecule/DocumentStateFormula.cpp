@@ -228,6 +228,27 @@ void reconnectIncidentLinks(EditableMolecule& mol,
     }
 }
 
+void remapLinksForReplacedAtoms(QList<DocumentState::AnnotationLink>& links,
+                                const QList<AtomId>& doomedAtoms,
+                                const QList<AtomId>& createdAtoms) {
+    if (links.isEmpty() || doomedAtoms.isEmpty() || createdAtoms.isEmpty()) return;
+    const QSet<AtomId> doomedSet(doomedAtoms.cbegin(), doomedAtoms.cend());
+    for (auto& link : links) {
+        bool hit = false;
+        QList<AtomId> next;
+        next.reserve(link.lastAtomIds.size() + createdAtoms.size());
+        for (AtomId id : link.lastAtomIds) {
+            if (doomedSet.contains(id)) hit = true;
+            else next.append(id);
+        }
+        if (!hit) continue;
+        for (AtomId id : createdAtoms) next.append(id);
+        std::sort(next.begin(), next.end());
+        next.erase(std::unique(next.begin(), next.end()), next.end());
+        link.lastAtomIds = next;
+    }
+}
+
 } // namespace DocumentStateFormulaDetail
 
 bool DocumentState::applyTypedFormula(const TemplateLibrary& lib,
@@ -282,7 +303,9 @@ bool DocumentState::applyTypedFormula(const TemplateLibrary& lib,
         } else {
             const double px = tInfo.found ? tInfo.anchorX : std::clamp(cx, kPlaceMinX, kPlaceMaxX);
             const double py = tInfo.found ? tInfo.anchorY : std::clamp(cy, kPlaceMinY, kPlaceMaxY);
-            cmd.execute = [&mol, tInfo, sp, px, py]() {
+            const QList<AnnotationLink> beforeLinks = m_annotationLinks;
+            cmd.execute = [this, &mol, tInfo, sp, px, py, beforeLinks]() {
+                m_annotationLinks = beforeLinks;
                 for (AtomId d : tInfo.doomedAtoms) mol.removeAtom(d);
                 const AtomId aid = mol.addAtom(sp.symbol, px, py);
                 if (aid >= 0) {
@@ -291,8 +314,16 @@ bool DocumentState::applyTypedFormula(const TemplateLibrary& lib,
                     mol.setAtomRadical(aid, sp.radical);
                     mol.setAtomExplicitValence(aid, sp.explicitValence);
                     reconnectIncidentLinks(mol, tInfo.links, {aid});
+                    remapLinksForReplacedAtoms(m_annotationLinks, tInfo.doomedAtoms, {aid});
                 }
             };
+            cmd.invert = [this, &mol, before, beforeLinks]() {
+                mol.restore(*before);
+                m_annotationLinks = beforeLinks;
+            };
+            snapTx.commit();
+            executeCommand(std::move(cmd));
+            return true;
         }
         cmd.invert = [&mol, before]() { mol.restore(*before); };
         snapTx.commit();
@@ -332,9 +363,11 @@ bool DocumentState::applyTypedFormula(const TemplateLibrary& lib,
 
     EditableMolecule::PendingSnapshotTransaction snapTx(mol);
     auto before = std::make_shared<MoleculeSnapshot>(mol.snapshot());
+    const QList<AnnotationLink> beforeLinks = m_annotationLinks;
     EditCommand cmd;
-    cmd.execute = [&mol, tInfo, groupMolfile, attachSrcIndices, displayLabel, isSub, expandFullStructure,
-                   refX, refY, destX, destY, scale, cosR, sinR, useRot]() {
+    cmd.execute = [this, &mol, tInfo, groupMolfile, attachSrcIndices, displayLabel, isSub, expandFullStructure,
+                   refX, refY, destX, destY, scale, cosR, sinR, useRot, beforeLinks]() {
+        m_annotationLinks = beforeLinks;
         for (AtomId d : tInfo.doomedAtoms) mol.removeAtom(d);
         const EditableMolecule::InsertResult ins = mol.insertStructure(
             groupMolfile,
@@ -365,8 +398,12 @@ bool DocumentState::applyTypedFormula(const TemplateLibrary& lib,
                 if (!displayLabel.isEmpty()) mol.setSGroupLabel(sg, displayLabel);
             }
         }
+        remapLinksForReplacedAtoms(m_annotationLinks, tInfo.doomedAtoms, ins.createdAtoms);
     };
-    cmd.invert = [&mol, before]() { mol.restore(*before); };
+    cmd.invert = [this, &mol, before, beforeLinks]() {
+        mol.restore(*before);
+        m_annotationLinks = beforeLinks;
+    };
     snapTx.commit();
     executeCommand(std::move(cmd));
     return true;

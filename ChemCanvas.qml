@@ -256,7 +256,7 @@ Item {
         const cx = inlineTextEditor.chemX
         const cy = inlineTextEditor.chemY
         const content = inlineTextEditor.text.trim()
-        const autoFmt = inlineTextEditor.autoFormatFormula
+        const autoFmt = inlineTextEditor.effectiveAutoFormatForCommit(content)
         const style = inlineTextEditor.currentStyleMap()
         inlineTextEditor.close()
         let finalContent = content
@@ -296,32 +296,7 @@ Item {
     }
 
     function formatInitialAtomFormula(prim) {
-        if (!prim) return ""
-        if (prim.isSgroup || prim.isRGroup || prim.isAtomList) return String(prim.label || "")
-        const elem = String(prim.element || "")
-        const iso = Number(prim.isotope || 0)
-        const chg = Number(prim.charge || 0)
-        const expVal = (prim.explicitValence !== undefined) ? Number(prim.explicitValence) : -1
-        const impH = Number(prim.implicitHCount || 0)
-        let isoPrefix = ""
-        let base = ""
-        if (elem === "H" && iso === 2) {
-            base = "D"
-        } else if (elem === "H" && iso === 3) {
-            base = "T"
-        } else {
-            isoPrefix = (iso > 0) ? String(iso) : ""
-            if (expVal >= 0 && elem.length > 0 && elem !== "H") {
-                base = elem + (impH <= 0 ? "H0" : (impH === 1 ? "H" : ("H" + impH)))
-            } else {
-                base = String(prim.label || elem)
-            }
-        }
-        const chgSuffix = chg === 0 ? ""
-            : (chg === 1 ? "+" : (chg === -1 ? "-" : (chg > 1 ? (String(chg) + "+") : (String(-chg) + "-"))))
-        let spec = isoPrefix + base + chgSuffix
-        if (elem === "Ac" || elem === "Pr") spec = "[" + spec + "]"
-        return spec
+        return TextFormatting.formatInitialAtomFormula(prim)
     }
 
     function startInlineFormulaEdit(targetId) {

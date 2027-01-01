@@ -41,6 +41,13 @@ bool isAllowedStandaloneMetalInText(const QString& sym) {
     return kLabMetals.contains(sym);
 }
 
+bool isSupportedCatalystSlash(const QString& line, int segStart, int slashIdx) {
+    const QString left = line.mid(segStart, slashIdx - segStart).trimmed();
+    if (left != QLatin1String("Pd") && left != QLatin1String("Pt")) return false;
+    if (slashIdx + 1 >= line.size() || line[slashIdx + 1] != QLatin1Char('C')) return false;
+    return (slashIdx + 2 >= line.size()) || !line[slashIdx + 2].isLetterOrNumber();
+}
+
 QStringList splitConditionLineTokens(const QString& line) {
     QStringList rawTokens;
     int depth = 0;
@@ -52,11 +59,8 @@ QStringList splitConditionLineTokens(const QString& line) {
         else if (depth == 0) {
             const bool isSep = (c == QLatin1Char(',') || c == QLatin1Char(';')) || (c == QLatin1Char('/'));
             if (isSep) {
-                if (c == QLatin1Char('/')) {
-                    const QString around = line.mid(start, i - start + 2).trimmed();
-                    if (around.startsWith(QLatin1String("Pd/C")) || around.startsWith(QLatin1String("Pt/C"))) {
-                        continue;
-                    }
+                if (c == QLatin1Char('/') && isSupportedCatalystSlash(line, start, i)) {
+                    continue;
                 }
                 rawTokens.append(line.mid(start, i - start));
                 start = i + 1;

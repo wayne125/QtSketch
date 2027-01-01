@@ -55,9 +55,12 @@ SubFrag parseSegment(const QString& s, int depth) {
 
     while (pos < s.size()) {
         const QChar ch = s[pos];
-        if (ch == QLatin1Char('=')) { pendingBondOrder = 2; ++pos; continue; }
-        if (ch == QLatin1Char('#')) { pendingBondOrder = 3; ++pos; continue; }
-        if (ch == QLatin1Char('-')) { pendingBondOrder = 1; ++pos; continue; }
+        if (ch == QLatin1Char('=') || ch == QLatin1Char('#') || ch == QLatin1Char('-')) {
+            if (pendingBondOrder > 0 || lastTail < 0) return SubFrag{};
+            pendingBondOrder = (ch == QLatin1Char('=')) ? 2 : ((ch == QLatin1Char('#')) ? 3 : 1);
+            ++pos;
+            continue;
+        }
 
         if (ch == QLatin1Char('(')) {
             int depthParen = 0;
@@ -135,6 +138,7 @@ SubFrag parseSegment(const QString& s, int depth) {
                     pendingPrefixAtoms += unit.graph.atoms.size();
                 }
             } else if (rep > 1 && lastTail >= 0) {
+                if (pendingBondOrder > 1) return SubFrag{};
                 for (int r = 0; r < rep; ++r) {
                     const auto [sh, st] = out.graph.mergeSub(unit.graph, unit.head, unit.head);
                     out.graph.addBond(lastTail, sh, 1);
@@ -179,7 +183,7 @@ SubFrag parseSegment(const QString& s, int depth) {
         }
 
         if (count > 1 && isHalogen(sym) && lastTail >= 0) {
-            if (!canAddAtoms(count)) return SubFrag{};
+            if (pendingBondOrder > 1 || !canAddAtoms(count)) return SubFrag{};
             for (int r = 0; r < count; ++r) {
                 out.graph.addBond(lastTail, out.graph.addAtom(sym, 1, 0), 1);
             }
@@ -219,7 +223,7 @@ SubFrag parseSegment(const QString& s, int depth) {
         pendingBondOrder = 0;
     }
 
-    if (!pendingPrefix.isEmpty() || firstHead < 0 || lastTail < 0) return SubFrag{};
+    if (!pendingPrefix.isEmpty() || pendingBondOrder > 0 || firstHead < 0 || lastTail < 0) return SubFrag{};
     if (out.graph.anyOverValence()) return SubFrag{};
     out.head = firstHead;
     out.tail = lastTail;

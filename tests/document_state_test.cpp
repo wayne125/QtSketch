@@ -8374,10 +8374,16 @@ static void test_reactionAnalysisFormulaTextComponents() {
               "reloaded reaction keeps balance and excludes persisted linked caption C6H6");
         const int textsBefore = reloaded.molecule().textAnnotationIds().size();
         const QList<AtomId> reloadedFirst = reloaded.annotationLinks().first().lastAtomIds;
-        reloaded.placeStructureAnnotations(DocumentState::AnnotationKind::Name,
-                                           {{reloadedFirst, QStringLiteral("Salicylic acid"), 3.0, 0.4}});
-        CHECK(reloaded.molecule().textAnnotationIds().size() == textsBefore,
-              "placeStructureAnnotations updates persisted link in place instead of duplicating text");
+        const QList<TextId> updatedIds = reloaded.placeStructureAnnotations(
+            DocumentState::AnnotationKind::Name,
+            {{reloadedFirst, QStringLiteral("Salicylic acid"), 3.0, 0.4}});
+        TextAnnotation updatedAnn;
+        CHECK(updatedIds.size() == 1 &&
+                  updatedIds.first() == reloaded.annotationLinks().first().textId &&
+                  reloaded.molecule().textAnnotationIds().size() == textsBefore &&
+                  reloaded.molecule().textAnnotation(updatedIds.first(), updatedAnn) &&
+                  updatedAnn.content == QLatin1String("Salicylic acid"),
+              "placeStructureAnnotations updates persisted link in place with new content");
     }
 
     // 3. Pure inorganic formula-text reaction (0 atoms in EditableMolecule!)

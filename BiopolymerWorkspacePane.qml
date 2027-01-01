@@ -401,7 +401,7 @@ Rectangle {
                     visible: root.drawerOpen
                     Layout.fillWidth: true
                     Layout.preferredHeight: root.drawerOpen ? Math.max(220, ioDrawer.implicitHeight) : 0
-                    Layout.minimumHeight: root.drawerOpen ? Math.max(220, ioDrawer.implicitHeight) : 0
+                    Layout.minimumHeight: root.drawerOpen ? 180 : 0
                     Behavior on Layout.preferredHeight { NumberAnimation { duration: Theme.effectiveDurationFast } }
                     sketch: root.sketch
                     onCloseRequested: root.drawerOpen = false

@@ -296,6 +296,29 @@ static void test_textFormatting() {
         "var repLiveStale = consumeCheckIssuesReply(cm, 10, 0, 2);");
     CHECK(run(js, "!showA && repA.kind === 'ignore' && !repA.clearExplicit && !repA.clearPending && showB && repB.kind === 'explicit' && repB.rev === 1 && repMissing.kind === 'ignore' && liveKept && repLiveStale.kind === 'ignore'") == QLatin1String("true"),
           "check tracker rejects superseded/evicted/missing/stale replies fail-closed without touching active check");
+    CHECK(run(js,
+              "(function() {"
+              "  var init = formatInitialAtomFormula({ element: 'O', label: 'O', radical: 102, charge: 0, isotope: 0, implicitHCount: 0, explicitValence: -1 });"
+              "  return init === 'O' && isNoOpAtomFormulaCommit(5, init, 'O', false) === true &&"
+              "         isNoOpAtomFormulaCommit(5, init, 'OH', false) === false &&"
+              "         isNoOpAtomFormulaCommit(5, init, 'O', true) === false &&"
+              "         isNoOpAtomFormulaCommit(-1, '', '', false) === false;"
+              "})()") == QLatin1String("true"),
+          "unchanged alkoxy radical atom formula commit is detected as no-op while edits/overrides commit");
+    CHECK(run(js,
+              "(function() {"
+              "  var snap = { active: true, preText: 'H2O', preAuto: false, postText: 'H\\u2082O', postAuto: true };"
+              "  var undone = syncFormulaToggleState(snap, 'H2O', true);"
+              "  var redone = syncFormulaToggleState(undone, 'H\\u2082O', false);"
+              "  var edited = syncFormulaToggleState(redone, 'H2O2', true);"
+              "  var revSnap = { active: true, preText: 'H\\u2082O', preAuto: true, postText: 'H2O', postAuto: false };"
+              "  var revUndone = syncFormulaToggleState(revSnap, 'H\\u2082O', false);"
+              "  return undone.active && undone.autoFormat === false &&"
+              "         redone.active && redone.autoFormat === true &&"
+              "         !edited.active && edited.autoFormat === true &&"
+              "         revUndone.active && revUndone.autoFormat === true;"
+              "})()") == QLatin1String("true"),
+          "syncFormulaToggleState restores autoFormat on Ctrl+Z undo and Ctrl+Y redo in both directions");
 }
 
 // A CIP descriptor beside a labelled atom (e.g. the "H" of a CH stereocentre, which

@@ -185,14 +185,16 @@ bool tryMatchSingleAtom(const QString& rawNorm, const FormulaContext& ctx, Formu
         if (ElementData::infoFor(sym)) {
             SingleAtomSpec sp;
             sp.symbol = sym;
-            if (!m.captured(1).isEmpty()) sp.isotope = m.captured(1).toInt();
+            if (!m.captured(1).isEmpty()) {
+                sp.isotope = m.captured(1).toInt();
+                if (sp.isotope <= 0 || sp.isotope > 310) return false;
+            }
             if (!m.captured(3).isEmpty()) {
                 sp.explicitTypedH = m.captured(4).isEmpty() ? 1 : m.captured(4).toInt();
             }
             const bool hadInner = !m.captured(5).isEmpty();
             if (!parseChargeSuffix(m.captured(5), sp.charge)) return false;
             if (!applyOuterCharge(sp, hadInner, hasOuterCharge, outerCharge)) return false;
-            if (sp.isotope > 310) return false;
             out = validateSingleAtom(sp, ctx);
             return true;
         }
@@ -203,10 +205,15 @@ bool tryMatchSingleAtom(const QString& rawNorm, const FormulaContext& ctx, Formu
     if (const auto m = kRev.match(s); m.hasMatch()) {
         const QString sym = m.captured(5);
         if (ElementData::infoFor(sym) && sym != QLatin1String("H")) {
+            if (!m.captured(1).isEmpty() && !m.captured(6).isEmpty()) return false;
             SingleAtomSpec sp;
             sp.symbol = sym;
             sp.explicitTypedH = m.captured(3).isEmpty() ? 1 : m.captured(3).toInt();
-            if (!m.captured(4).isEmpty()) sp.isotope = m.captured(4).toInt();
+            if (sp.explicitTypedH <= 0) return false;
+            if (!m.captured(4).isEmpty()) {
+                sp.isotope = m.captured(4).toInt();
+                if (sp.isotope <= 0 || sp.isotope > 310) return false;
+            }
             const QString chgStr = !m.captured(6).isEmpty() ? m.captured(6) : m.captured(1);
             const bool hadInner = !chgStr.isEmpty();
             if (!parseChargeSuffix(chgStr, sp.charge)) return false;
@@ -229,6 +236,34 @@ bool tryMatchSingleAtom(const QString& rawNorm, const FormulaContext& ctx, Formu
         }
     }
     return false;
+}
+
+bool resolveExactSingleAtomFromComposition(const QString& rawNorm,
+                                           const QMap<QString, int>& counts,
+                                           int netCharge,
+                                           SingleAtomSpec& outSpec) {
+    FormulaResolution base;
+    const FormulaContext emptyCtx;
+    if (!tryMatchSingleAtom(rawNorm, emptyCtx, base) ||
+        base.kind != FormulaKind::SingleAtom ||
+        base.singleAtom.charge != netCharge) {
+        return false;
+    }
+    SingleAtomSpec req = base.singleAtom;
+    if (req.symbol == QLatin1String("H")) {
+        if (counts.size() != 1 || counts.value(QStringLiteral("H"), 0) != 1) return false;
+        req.explicitTypedH = 0;
+    } else {
+        const int elemCnt = counts.value(req.symbol, 0);
+        const int hCnt = counts.value(QStringLiteral("H"), 0);
+        const int expectedKeys = (hCnt > 0 ? 1 : 0) + 1;
+        if (elemCnt != 1 || counts.size() != expectedKeys) return false;
+        req.explicitTypedH = hCnt;
+    }
+    const FormulaResolution exact = validateSingleAtom(req, emptyCtx);
+    if (exact.kind != FormulaKind::SingleAtom) return false;
+    outSpec = exact.singleAtom;
+    return true;
 }
 
 } // namespace ChemicalFormulaParser::detail
