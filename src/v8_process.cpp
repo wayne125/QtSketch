@@ -1801,7 +1801,8 @@ void V8Process::requestProjectSerialization(const QString& reqId) {
         m_docState->molecule(),
         m_docState->drawingStyle(),
         m_docState->pageSettings(),
-        m_docState->biopolymerState());
+        m_docState->biopolymerState(),
+        m_docState->annotationLinks());
     if (json.isEmpty()) {
         emit structureReady(reqId, QString());
         return;
@@ -1818,12 +1819,14 @@ QVariantMap V8Process::loadProjectWithDiagnostics(const QUrl& fileUrl) {
     const QString filePath = fileUrl.isLocalFile() ? fileUrl.toLocalFile() : fileUrl.toString();
     DrawingStyle style = m_docState->drawingStyle();
     PageSettings page = m_docState->pageSettings();
+    QList<StructureAnnotationLink> loadedLinks;
     const ProjectFile::LoadDiagnostics diag = ProjectFile::loadProjectWithDiagnostics(
         filePath,
         m_docState->molecule(),
         style,
         page,
-        m_docState->biopolymerState());
+        m_docState->biopolymerState(),
+        &loadedLinks);
     QVariantMap out;
     out["ok"] = diag.ok;
     out["error"] = diag.errorMessage;
@@ -1842,6 +1845,7 @@ QVariantMap V8Process::loadProjectWithDiagnostics(const QUrl& fileUrl) {
     m_docState->clearSelection();
     m_docState->clearHistory();
     m_docState->markContentReplaced();
+    m_docState->setAnnotationLinks(loadedLinks);
     m_docState->markClean();
     applyLocalState();
     return out;
@@ -1890,7 +1894,8 @@ bool V8Process::saveProject(const QUrl& fileUrl) {
         m_docState->molecule(),
         m_docState->drawingStyle(),
         m_docState->pageSettings(),
-        m_docState->biopolymerState());
+        m_docState->biopolymerState(),
+        m_docState->annotationLinks());
 }
 
 QJsonObject V8Process::getDrawingStyle() const {

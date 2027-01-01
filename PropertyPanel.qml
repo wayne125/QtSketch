@@ -186,6 +186,13 @@ Rectangle {
             return ["formula", "mw"]
         }
     }
+    readonly property bool hasTickedFormulaProps: {
+        const supported = ["formula", "mw", "exact", "atoms", "heavyAtoms"]
+        for (let i = 0; i < supported.length; ++i) {
+            if (root.tickedPropKeys.indexOf(supported[i]) !== -1) return true
+        }
+        return false
+    }
     function isPropTicked(key) { return root.tickedPropKeys.indexOf(key) !== -1 }
     function setPropTicked(key, checked) {
         if (!root.win || !root.win.uiSettings) return
@@ -557,7 +564,7 @@ Rectangle {
                 Item { Layout.fillWidth: true }
                 Button {
                     text: "Copy to canvas"
-                    enabled: root.tickedPropKeys.length > 0
+                    enabled: root.hasTickedFormulaProps
                     font { pixelSize: Theme.fontSizeCaption; family: Theme.fontFamily }
                     ToolTip.visible: hovered
                     ToolTip.text: "Place ticked properties below this formula label"

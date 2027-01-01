@@ -8,6 +8,7 @@
 #include "BiopolymerEditInternal.h"
 #include "indigo.h"
 #include <cmath>
+#include <limits>
 #include <QFile>
 #include <QFileInfo>
 #include <QSaveFile>
@@ -55,6 +56,7 @@ namespace {
     const QString kEzIntentByOrd = QStringLiteral("ezIntentByOrd");
     const QString kSgroups = QStringLiteral("sgroups");
     const QString kAnnotations = QStringLiteral("annotations");
+    const QString kAnnotationLinks = QStringLiteral("annotationLinks");
     const QString kImages = QStringLiteral("images");
     const QString kRxnArrows = QStringLiteral("rxnArrows");
     const QString kRxnPluses = QStringLiteral("rxnPluses");
@@ -395,6 +397,91 @@ namespace {
         QRegularExpression molfilePattern(R"(^\s*\d+\s+\d+\s+\d+)", QRegularExpression::MultilineOption);
         return molfilePattern.match(data).hasMatch();
     }
+
+    QJsonArray serializeAnnotationLinks(const QJsonObject& json,
+                                        const EditableMolecule& molecule,
+                                        const QList<StructureAnnotationLink>& links) {
+        QJsonArray arr;
+        if (links.isEmpty() || !json.contains(kAnnotations)) return arr;
+        QHash<TextId, int> textToOrd;
+        const QJsonArray anns = json[kAnnotations].toArray();
+        for (int i = 0; i < anns.size(); ++i) {
+            const QJsonObject ann = anns[i].toObject();
+            if (ann.contains(kId)) textToOrd.insert(ann[kId].toInt(-1), i);
+        }
+        QHash<AtomId, int> atomToOrd;
+        const QList<AtomId> orderedAtoms = molecule.atomIdsInIndigoOrder();
+        for (int i = 0; i < orderedAtoms.size(); ++i) atomToOrd.insert(orderedAtoms[i], i);
+
+        for (const StructureAnnotationLink& link : links) {
+            if (!textToOrd.contains(link.textId)) continue;
+            QJsonArray atomOrds;
+            for (AtomId aid : link.lastAtomIds) {
+                if (atomToOrd.contains(aid)) atomOrds.append(atomToOrd.value(aid));
+            }
+            if (atomOrds.isEmpty()) continue;
+            QJsonObject obj;
+            obj[QStringLiteral("textOrd")] = textToOrd.value(link.textId);
+            obj[QStringLiteral("kind")] = (link.kind == StructureAnnotationKind::Properties)
+                ? QStringLiteral("properties") : QStringLiteral("name");
+            obj[QStringLiteral("atomOrds")] = atomOrds;
+            if (std::isfinite(link.placedAt.x()) && std::isfinite(link.placedAt.y())) {
+                obj[QStringLiteral("placedX")] = link.placedAt.x();
+                obj[QStringLiteral("placedY")] = link.placedAt.y();
+            }
+            arr.append(obj);
+        }
+        return arr;
+    }
+
+    void deserializeAnnotationLinks(const QJsonObject& json,
+                                    const EditableMolecule& molecule,
+                                    const QList<TextId>& annOrdToTextId,
+                                    QList<StructureAnnotationLink>& outLinks) {
+        outLinks.clear();
+        if (!json.contains(kAnnotationLinks) || !json[kAnnotationLinks].isArray()) return;
+        const QList<AtomId> loadedAtoms = molecule.atomIdsInIndigoOrder();
+        for (const QJsonValue& val : json[kAnnotationLinks].toArray()) {
+            if (!val.isObject()) continue;
+            const QJsonObject obj = val.toObject();
+            const int textOrd = obj[QStringLiteral("textOrd")].toInt(-1);
+            if (textOrd < 0 || textOrd >= annOrdToTextId.size() || annOrdToTextId[textOrd] < 0) continue;
+            const QString kindStr = obj[QStringLiteral("kind")].toString();
+            StructureAnnotationKind kind = StructureAnnotationKind::Name;
+            if (kindStr == QLatin1String("properties")) kind = StructureAnnotationKind::Properties;
+            else if (kindStr != QLatin1String("name")) continue;
+
+            QList<AtomId> mappedAtoms;
+            for (const QJsonValue& av : obj[QStringLiteral("atomOrds")].toArray()) {
+                const int ord = av.toInt(-1);
+                if (ord >= 0 && ord < loadedAtoms.size()) {
+                    const AtomId aid = loadedAtoms[ord];
+                    if (!mappedAtoms.contains(aid)) mappedAtoms.append(aid);
+                }
+            }
+            if (mappedAtoms.isEmpty()) continue;
+
+            StructureAnnotationLink link;
+            link.textId = annOrdToTextId[textOrd];
+            link.kind = kind;
+            link.lastAtomIds = std::move(mappedAtoms);
+            const double px = obj[QStringLiteral("placedX")].toDouble(std::numeric_limits<double>::quiet_NaN());
+            const double py = obj[QStringLiteral("placedY")].toDouble(std::numeric_limits<double>::quiet_NaN());
+            if (std::isfinite(px) && std::isfinite(py)) {
+                link.placedAt = QPointF(px, py);
+            } else {
+                TextAnnotation ta;
+                if (molecule.textAnnotation(link.textId, ta)) link.placedAt = QPointF(ta.x, ta.y);
+            }
+            outLinks.append(std::move(link));
+        }
+    }
+
+    bool fromJsonCore(const QJsonObject& json,
+                      EditableMolecule& molecule,
+                      DrawingStyle& drawingStyle,
+                      PageSettings& pageSettings,
+                      QList<TextId>* outAnnOrdToTextId);
 }
 
 bool ProjectFile::saveProject(const QString& filePath,
@@ -409,8 +496,10 @@ bool ProjectFile::saveProjectWithBiopolymer(const QString& filePath,
                                             const EditableMolecule& molecule,
                                             const DrawingStyle& drawingStyle,
                                             const PageSettings& pageSettings,
-                                            const BiopolymerState& biopolymerState) {
-    QJsonObject json = toJsonWithBiopolymer(molecule, drawingStyle, pageSettings, biopolymerState);
+                                            const BiopolymerState& biopolymerState,
+                                            const QList<StructureAnnotationLink>& annotationLinks) {
+    QJsonObject json = toJsonWithBiopolymer(
+        molecule, drawingStyle, pageSettings, biopolymerState, annotationLinks);
     if (json.isEmpty()) {
         qWarning() << "ProjectFile::saveProject: Refusing to overwrite file because molecule serialization failed:" << filePath;
         return false;
@@ -493,7 +582,8 @@ QString ProjectFile::loadProjectWithBiopolymer(const QString& filePath,
                                            EditableMolecule& molecule,
                                            DrawingStyle& drawingStyle,
                                            PageSettings& pageSettings,
-                                           BiopolymerState& biopolymerState) {
+                                           BiopolymerState& biopolymerState,
+                                           QList<StructureAnnotationLink>* outAnnotationLinks) {
     QByteArray data;
     QString readErr;
     if (!readBoundedFileBytes(filePath, data, readErr)) {
@@ -520,7 +610,7 @@ QString ProjectFile::loadProjectWithBiopolymer(const QString& filePath,
     }
 
     // Try to load with biopolymer support (commits state only after full validation succeeds)
-    if (!fromJsonWithBiopolymer(json, molecule, drawingStyle, pageSettings, biopolymerState)) {
+    if (!fromJsonWithBiopolymer(json, molecule, drawingStyle, pageSettings, biopolymerState, outAnnotationLinks)) {
         return QStringLiteral("Failed to parse project data from file");
     }
 
@@ -820,7 +910,8 @@ QJsonObject ProjectFile::toJson(const EditableMolecule& molecule,
 QJsonObject ProjectFile::toJsonWithBiopolymer(const EditableMolecule& molecule,
                                             const DrawingStyle& drawingStyle,
                                             const PageSettings& pageSettings,
-                                            const BiopolymerState& biopolymerState) {
+                                            const BiopolymerState& biopolymerState,
+                                            const QList<StructureAnnotationLink>& annotationLinks) {
     QJsonObject json = toJson(molecule, drawingStyle, pageSettings);
     
     if (json.isEmpty()) {
@@ -828,6 +919,11 @@ QJsonObject ProjectFile::toJsonWithBiopolymer(const EditableMolecule& molecule,
     }
     // Update to current format version
     json[kFormatVersion] = CurrentFormatVersion;
+
+    const QJsonArray linksArray = serializeAnnotationLinks(json, molecule, annotationLinks);
+    if (!linksArray.isEmpty()) {
+        json[kAnnotationLinks] = linksArray;
+    }
     
     if (!biopolymerState.hasBiopolymerData()) {
         return json;
@@ -931,8 +1027,18 @@ bool ProjectFile::fromJson(const QJsonObject& json,
                           EditableMolecule& molecule,
                           DrawingStyle& drawingStyle,
                           PageSettings& pageSettings) {
+    return fromJsonCore(json, molecule, drawingStyle, pageSettings, nullptr);
+}
+
+namespace {
+bool fromJsonCore(const QJsonObject& json,
+                  EditableMolecule& molecule,
+                  DrawingStyle& drawingStyle,
+                  PageSettings& pageSettings,
+                  QList<TextId>* outAnnOrdToTextId) {
+    if (outAnnOrdToTextId) outAnnOrdToTextId->clear();
     QString validationError;
-    if (!validateProjectJson(json, validationError)) {
+    if (!ProjectFile::validateProjectJson(json, validationError)) {
         return false;
     }
 
@@ -1137,7 +1243,10 @@ bool ProjectFile::fromJson(const QJsonObject& json,
             QJsonObject ann = val.toObject();
             double x = ann[kX].toDouble();
             double y = ann[kY].toDouble();
-            if (!std::isfinite(x) || !std::isfinite(y)) continue;
+            if (!std::isfinite(x) || !std::isfinite(y)) {
+                if (outAnnOrdToTextId) outAnnOrdToTextId->append(-1);
+                continue;
+            }
             TextAnnotation ta;
             ta.x = x;
             ta.y = y;
@@ -1149,7 +1258,8 @@ bool ProjectFile::fromJson(const QJsonObject& json,
             ta.fontSize = ann[kFontSize].toDouble(0.0);
             ta.color = ann[kTextColor].toString();
             ta.align = ann[kTextAlign].toString(QStringLiteral("left"));
-            molecule.addTextAnnotation(ta);
+            const TextId tid = molecule.addTextAnnotation(ta);
+            if (outAnnOrdToTextId) outAnnOrdToTextId->append(tid);
         }
     }
     
@@ -1284,7 +1394,6 @@ bool ProjectFile::fromJson(const QJsonObject& json,
     return true;
 }
 
-namespace {
 // The saved isValid flags are not trusted: the molecule block may have been changed outside the
 // app. Each chain that claims to be valid (with all its residues valid) is checked against the
 // loaded structure with the same validation the editor uses, and a mismatch marks the chain
@@ -1313,7 +1422,8 @@ bool ProjectFile::fromJsonWithBiopolymer(const QJsonObject& json,
                                        EditableMolecule& molecule,
                                        DrawingStyle& drawingStyle,
                                        PageSettings& pageSettings,
-                                       BiopolymerState& biopolymerState) {
+                                       BiopolymerState& biopolymerState,
+                                       QList<StructureAnnotationLink>* outAnnotationLinks) {
     const MoleculeSnapshot prevMol = molecule.untrackedSnapshot();
     const DrawingStyle prevStyle = drawingStyle;
     const PageSettings prevPage = pageSettings;
@@ -1323,14 +1433,18 @@ bool ProjectFile::fromJsonWithBiopolymer(const QJsonObject& json,
         pageSettings = prevPage;
     };
 
-    // First, load the base molecule data using the regular fromJson
-    if (!fromJson(json, molecule, drawingStyle, pageSettings)) {
+    // First, load the base molecule data using the regular fromJsonCore
+    QList<TextId> annOrdToTextId;
+    if (!fromJsonCore(json, molecule, drawingStyle, pageSettings, &annOrdToTextId)) {
         return false;
     }
     
     // Check if biopolymer data exists; replace destination state cleanly when absent
     if (!json.contains(kBiopolymer)) {
         biopolymerState = BiopolymerState();
+        if (outAnnotationLinks) {
+            deserializeAnnotationLinks(json, molecule, annOrdToTextId, *outAnnotationLinks);
+        }
         return true;
     }
     
@@ -1620,6 +1734,9 @@ bool ProjectFile::fromJsonWithBiopolymer(const QJsonObject& json,
     nextBioState.finalizeAfterDeserialization();
     revalidateLoadedBiopolymerMappings(molecule, nextBioState);
     biopolymerState = std::move(nextBioState);
+    if (outAnnotationLinks) {
+        deserializeAnnotationLinks(json, molecule, annOrdToTextId, *outAnnotationLinks);
+    }
     
     return true;
 }
@@ -1722,7 +1839,8 @@ ProjectFile::LoadDiagnostics ProjectFile::loadProjectWithDiagnostics(
     EditableMolecule& molecule,
     DrawingStyle& drawingStyle,
     PageSettings& pageSettings,
-    BiopolymerState& biopolymerState) {
+    BiopolymerState& biopolymerState,
+    QList<StructureAnnotationLink>* outAnnotationLinks) {
     LoadDiagnostics diag;
     QByteArray data;
     if (!readBoundedFileBytes(filePath, data, diag.errorMessage)) {
@@ -1749,10 +1867,12 @@ ProjectFile::LoadDiagnostics ProjectFile::loadProjectWithDiagnostics(
     DrawingStyle candStyle = drawingStyle;
     PageSettings candPage = pageSettings;
     BiopolymerState candBio;
-    if (fromJsonWithBiopolymer(json, molecule, candStyle, candPage, candBio)) {
+    QList<StructureAnnotationLink> candLinks;
+    if (fromJsonWithBiopolymer(json, molecule, candStyle, candPage, candBio, &candLinks)) {
         drawingStyle = candStyle;
         pageSettings = candPage;
         biopolymerState = std::move(candBio);
+        if (outAnnotationLinks) *outAnnotationLinks = std::move(candLinks);
         diag.ok = true;
         return diag;
     }
@@ -1780,7 +1900,8 @@ bool ProjectFile::recoverChemistryOnlyFromJson(
     DrawingStyle& drawingStyle,
     PageSettings& pageSettings,
     BiopolymerState& biopolymerState,
-    QString* outError) {
+    QString* outError,
+    QList<StructureAnnotationLink>* outAnnotationLinks) {
     QString validationError;
     if (!validateProjectJson(json, validationError)) {
         if (outError) *outError = validationError;
@@ -1794,7 +1915,8 @@ bool ProjectFile::recoverChemistryOnlyFromJson(
     const EditableMolecule::IdCounters savedCounters = molecule.idCounters();
     DrawingStyle candStyle = drawingStyle;
     PageSettings candPage = pageSettings;
-    if (!fromJson(stripped, molecule, candStyle, candPage)) {
+    QList<TextId> annOrdToTextId;
+    if (!fromJsonCore(stripped, molecule, candStyle, candPage, &annOrdToTextId)) {
         if (savedMol.isValid()) {
             molecule.restore(savedMol);
             molecule.setIdCounters(savedCounters);
@@ -1806,6 +1928,9 @@ bool ProjectFile::recoverChemistryOnlyFromJson(
     drawingStyle = candStyle;
     pageSettings = candPage;
     biopolymerState = BiopolymerState();
+    if (outAnnotationLinks) {
+        deserializeAnnotationLinks(stripped, molecule, annOrdToTextId, *outAnnotationLinks);
+    }
     return true;
 }
 
@@ -1814,7 +1939,8 @@ QString ProjectFile::recoverChemistryOnly(
     EditableMolecule& molecule,
     DrawingStyle& drawingStyle,
     PageSettings& pageSettings,
-    BiopolymerState& biopolymerState) {
+    BiopolymerState& biopolymerState,
+    QList<StructureAnnotationLink>* outAnnotationLinks) {
     QByteArray data;
     QString readErr;
     if (!readBoundedFileBytes(filePath, data, readErr)) {
@@ -1830,7 +1956,8 @@ QString ProjectFile::recoverChemistryOnly(
     }
 
     QString err;
-    if (!recoverChemistryOnlyFromJson(doc.object(), molecule, drawingStyle, pageSettings, biopolymerState, &err)) {
+    if (!recoverChemistryOnlyFromJson(
+            doc.object(), molecule, drawingStyle, pageSettings, biopolymerState, &err, outAnnotationLinks)) {
         return err.isEmpty() ? QStringLiteral("Chemistry recovery failed") : err;
     }
     return QString();
@@ -1854,7 +1981,9 @@ int ProjectFile::recoverChemistryIntoFreshTab(
 
     DrawingStyle style = doc->drawingStyle();
     PageSettings page = doc->pageSettings();
-    const QString err = recoverChemistryOnly(filePath, doc->molecule(), style, page, doc->biopolymerState());
+    QList<StructureAnnotationLink> loadedLinks;
+    const QString err = recoverChemistryOnly(
+        filePath, doc->molecule(), style, page, doc->biopolymerState(), &loadedLinks);
     if (!err.isEmpty()) {
         host.dropFreshTab(tabId);
         if (outError) *outError = err;
@@ -1866,6 +1995,7 @@ int ProjectFile::recoverChemistryIntoFreshTab(
     doc->syncAndClampBiopolymerHighWater();
     doc->clearHistory();
     doc->markContentReplaced();
+    doc->setAnnotationLinks(loadedLinks);
     doc->markDirty();
     host.activateTab(tabId);
     return tabId;

@@ -135,8 +135,10 @@ Canvas {
         // Shrink-to-fit: a structure larger than the preview at its nominal scale is zoomed
         // out uniformly (geometry, strokes and fonts together, so proportions stay WYSIWYG)
         // until its bounding box plus a label allowance fits with a margin on both axes.
+        const atomPt = (ds && ds.atomFontSizePt > 0) ? ds.atomFontSizePt : draftFontSize
         const nominalBasePx = previewScale * 22.0
-        const nominalAtomPx = Math.max(6, ((ds && ds.atomFontSizePt > 0) ? ds.atomFontSizePt : draftFontSize) * ptToModel * nominalBasePx)
+        const nominalPtPx = ptToModel * nominalBasePx
+        const nominalAtomPx = Math.max(6, atomPt * nominalPtPx)
         const fit = ext ? previewFitScale(ext.maxX - ext.minX, ext.maxY - ext.minY,
                                           nominalBasePx * geomScale, nominalAtomPx, width, height, 12) : 1.0
         const basePx = nominalBasePx * fit
@@ -149,13 +151,12 @@ Canvas {
         const fgColor = (rawCustomFg && !(Theme.darkCanvasActive && Theme.isDefaultBlackColor(rawCustomFg)))
             ? rawCustomFg
             : defaultStroke
-        const lineW = Math.max(0.4, (ds && ds.lineWidthPt > 0 ? ds.lineWidthPt : draftLineWidth) * ptPx)
-        const boldHalfW = Math.max(1.0, (ds && ds.boldWidthPt > 0 ? ds.boldWidthPt : 2.0) * ptPx)
+        const lineW = Math.max(0.25, Math.max(0.4, (ds && ds.lineWidthPt > 0 ? ds.lineWidthPt : draftLineWidth) * nominalPtPx) * fit)
+        const boldHalfW = Math.max(0.5, Math.max(1.0, (ds && ds.boldWidthPt > 0 ? ds.boldWidthPt : 2.0) * nominalPtPx) * fit)
         const spacingPct = (ds && ds.bondSpacingPct > 0) ? ds.bondSpacingPct : 18.0
-        const hashSpacingPx = Math.max(2.0, (ds && ds.hashSpacingPt > 0 ? ds.hashSpacingPt : 2.5) * ptPx)
+        const hashSpacingPx = Math.max(0.5, Math.max(2.0, (ds && ds.hashSpacingPt > 0 ? ds.hashSpacingPt : 2.5) * nominalPtPx) * fit)
         const atomFam = (ds && ds.atomFontFamily) ? ds.atomFontFamily : (draftFontFamily || "Arial")
         const safeAtomFam = '"' + String(atomFam).replace(/["\\]/g, "") + '", sans-serif'
-        const atomPt = (ds && ds.atomFontSizePt > 0) ? ds.atomFontSizePt : draftFontSize
         const atomBold = !!(ds && ds.atomFontBold)
         const capFam = (ds && ds.captionFontFamily) ? ds.captionFontFamily : atomFam
         const safeCapFam = '"' + String(capFam).replace(/["\\]/g, "") + '", sans-serif'
@@ -229,7 +230,7 @@ Canvas {
             return text
         }
 
-        const atomPx = Math.max(6, atomPt * ptPx)
+        const atomPx = Math.max(1, nominalAtomPx * fit)
         ctx.font = (atomBold ? "bold " : "") + atomPx + "px " + safeAtomFam
         const labelByAtomId = {}
         const retractHalfWByAtomId = {}
@@ -240,8 +241,8 @@ Canvas {
             labelByAtomId[a.id] = lbl
             if (lbl.length > 0) {
                 const halfW = ctx.measureText(lbl).width * 0.5
-                retractHalfWByAtomId[a.id] = a.isSgroup ? (halfW + 5 + marginPadPx) : (halfW + marginPadPx)
-                retractHalfHByAtomId[a.id] = a.isSgroup ? (atomPx * 0.5 + 3 + marginPadPx) : (atomPx * 0.38 + marginPadPx)
+                retractHalfWByAtomId[a.id] = a.isSgroup ? (halfW + 5 * fit + marginPadPx) : (halfW + marginPadPx)
+                retractHalfHByAtomId[a.id] = a.isSgroup ? (atomPx * 0.5 + 3 * fit + marginPadPx) : (atomPx * 0.38 + marginPadPx)
             } else {
                 retractHalfWByAtomId[a.id] = 0
                 retractHalfHByAtomId[a.id] = 0
@@ -317,7 +318,7 @@ Canvas {
                 ctx.lineTo(x2, y2)
                 ctx.stroke()
                 if ((b.type === 2 || b.type === 3) && len > 0) {
-                    const off = Math.max(0.5, bl * basePx * (spacingPct / 100.0))
+                    const off = Math.max(0.5, bl * nominalBasePx * (spacingPct / 100.0)) * fit
                     const perpX = -dy / len, perpY = dx / len
                     let sign = 1
                     if (b.type === 2 && b.ringCenterX !== undefined && b.ringCenterY !== undefined) {
@@ -363,14 +364,14 @@ Canvas {
             if (a.isSgroup) {
                 const tw = ctx.measureText(text).width
                 ctx.fillStyle = paperBg
-                ctx.fillRect(x - tw * 0.5 - 4, y - atomPx * 0.55, tw + 8, atomPx * 1.1)
+                ctx.fillRect(x - tw * 0.5 - 4 * fit, y - atomPx * 0.55, tw + 8 * fit, atomPx * 1.1)
             }
             ctx.fillStyle = (colorMode === "cpk") ? Theme.getCanvasElementColor(sym, a.color) : fgColor
             ctx.fillText(text, x, y)
         }
 
         // Draw displaced CIP labels beside outgoing wedge/hash bonds for skeletal bare chiral carbons
-        const cipPx = Math.max(7, Math.round(atomPx * 0.78))
+        const cipPx = Math.max(1, Math.round(Math.max(7, nominalAtomPx * 0.78) * fit))
         ctx.font = "bold " + cipPx + "px " + safeAtomFam
         ctx.textAlign = "center"
         ctx.textBaseline = "middle"
@@ -382,7 +383,7 @@ Canvas {
             if (!dispCip || !dir) continue
             const perpX = -dir.y, perpY = dir.x
             const cipW = ctx.measureText(dispCip).width
-            const cipOff = Math.max(7, atomPx * 0.75) + Math.max(0, (cipW - cipPx) * 0.45)
+            const cipOff = Math.max(7, nominalAtomPx * 0.75) * fit + Math.max(0, (cipW - cipPx) * 0.45)
             ctx.fillText(dispCip, toX(a.x) + perpX * cipOff, toY(a.y) + perpY * cipOff)
         }
 
@@ -393,7 +394,8 @@ Canvas {
                 const t = data.texts[ti]
                 const fam = (t.fontFamily && t.fontFamily.length > 0) ? ('"' + String(t.fontFamily).replace(/["\\]/g, "") + '", sans-serif') : safeCapFam
                 const pt = (t.fontSize && t.fontSize > 0) ? t.fontSize : capPt
-                const px = Math.max(6, pt * ptPx)
+                const nominalCapPx = Math.max(6, pt * nominalPtPx)
+                const px = Math.max(1, nominalCapPx * fit)
                 const isB = (t.bold !== undefined) ? !!t.bold : capBold
                 ctx.font = (t.italic ? "italic " : "") + (isB ? "bold " : "") + px + "px " + fam
                 const rawTextCol = (t.color && String(t.color).length > 0) ? String(t.color) : ""
@@ -422,7 +424,7 @@ Canvas {
                     const ly = ty + li * px * 1.25
                     ctx.fillText(lines[li], lx, ly)
                     if (t.underline && lw > 0) {
-                        ctx.lineWidth = Math.max(1, px * 0.07)
+                        ctx.lineWidth = Math.max(0.5, Math.max(1, nominalCapPx * 0.07) * fit)
                         ctx.beginPath()
                         ctx.moveTo(lx, ly + px * 1.08)
                         ctx.lineTo(lx + lw, ly + px * 1.08)

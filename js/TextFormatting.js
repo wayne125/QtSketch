@@ -287,6 +287,7 @@ function floatingMarkCenter(cx, cy, labelHalfW, labelHalfH, markHalfW, markHalfH
 
 // True when two centre/half-extent boxes overlap (touching edges do not count).
 function boxesOverlap(ax, ay, aHalfW, aHalfH, bx, by, bHalfW, bHalfH) {
-    return Math.abs(ax - bx) < aHalfW + bHalfW - (1 / 1073741824) &&
-           Math.abs(ay - by) < aHalfH + bHalfH - (1 / 1073741824)
+    var eps = 1 / (1024 * 1048576)
+    return Math.abs(ax - bx) < aHalfW + bHalfW - eps &&
+           Math.abs(ay - by) < aHalfH + bHalfH - eps
 }

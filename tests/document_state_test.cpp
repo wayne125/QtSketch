@@ -8358,6 +8358,26 @@ static void test_reactionAnalysisFormulaTextComponents() {
         CHECK(hasPdPPh3 && hasK2CO3 && hasDmf && hasPdOAc2 && hasCs2CO3,
               "catalysts extracted from arrow conditions and catalyst-zone boxes with exact formulas & MWs");
         CHECK(!hasC6H6, "linked structure annotation caption never appears in reaction components");
+
+        // Save and reload .qtsketch: linked structure caption must stay linked and excluded after reload!
+        const QString tmpPath = QDir::tempPath() + QStringLiteral("/qtsketch_annlink_roundtrip_test.qtsketch");
+        QFile::remove(tmpPath);
+        CHECK(doc.saveProjectToFile(tmpPath), "saveProjectToFile writes linked structure annotations");
+        DocumentState reloaded;
+        const QString loadErr = reloaded.loadProjectFromFile(tmpPath);
+        QFile::remove(tmpPath);
+        CHECK(loadErr.isEmpty() && reloaded.annotationLinks().size() == 1,
+              "loadProjectFromFile restores linked structure annotation without markContentReplaced wipe");
+        const QJsonObject relObj = QJsonDocument::fromJson(reloaded.analyzeReactionJson().toUtf8()).object();
+        CHECK(relObj.value("valid").toBool() && relObj.value("balanced").toBool() &&
+                  relObj.value("reactantCount").toInt() == 2 && relObj.value("productCount").toInt() == 2,
+              "reloaded reaction keeps balance and excludes persisted linked caption C6H6");
+        const int textsBefore = reloaded.molecule().textAnnotationIds().size();
+        const QList<AtomId> reloadedFirst = reloaded.annotationLinks().first().lastAtomIds;
+        reloaded.placeStructureAnnotations(DocumentState::AnnotationKind::Name,
+                                           {{reloadedFirst, QStringLiteral("Salicylic acid"), 3.0, 0.4}});
+        CHECK(reloaded.molecule().textAnnotationIds().size() == textsBefore,
+              "placeStructureAnnotations updates persisted link in place instead of duplicating text");
     }
 
     // 3. Pure inorganic formula-text reaction (0 atoms in EditableMolecule!)

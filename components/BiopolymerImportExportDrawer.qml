@@ -37,6 +37,7 @@ Rectangle {
     border.color: Theme.outline
     border.width: 1
     radius: 4
+    implicitHeight: drawerCol.implicitHeight + 20
 
     signal closeRequested()
     signal importedCommitted(string mode, var sourceUrl, int newTabId)
@@ -176,6 +177,7 @@ Rectangle {
     }
 
     ColumnLayout {
+        id: drawerCol
         anchors.fill: parent
         anchors.margins: 8
         spacing: 6

@@ -43,6 +43,7 @@ const QList<StandaloneFormulaEntry>& allStandaloneInorganics();
 
 int maxAllowedValenceForElement(int atomicNumber, int charge);
 int defaultNeutralValenceForElement(const QString& symbol);
+double exactNuclideMass(int atomicNumber, const QString& symbol, int massNumber, bool* outValid = nullptr);
 QString indigoGrossFormulaString(int molHandle);
 
 struct SynthesizedGroup {

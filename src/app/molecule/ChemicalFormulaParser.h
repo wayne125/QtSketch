@@ -22,6 +22,7 @@ struct SingleAtomSpec {
     QString symbol;
     int isotope = 0;
     int charge = 0;
+    int radical = 0;
     int explicitTypedH = -1;
     int explicitValence = -1;
 };

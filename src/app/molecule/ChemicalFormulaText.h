@@ -10,6 +10,8 @@ class TemplateLibrary;
 
 namespace ChemicalFormulaParser {
 
+struct FormulaResolution;
+
 struct TextFormulaIdentity {
     bool valid = false;
     QString rawNormalized;       // Canonical ASCII form (e.g. "Pd(PPh3)4", "CuSO4.5H2O", "[Fe(CN)6]^4-")
@@ -50,6 +52,9 @@ QList<TextFormulaIdentity> extractConditionFormulas(const QString& conditionText
 
 // Autocomplete catalog entries for curated organometallics, reagents, and salts.
 QList<StandaloneReagentSuggestion> suggestCuratedReagents(const QString& prefix, int limit = 7);
+
+// Resolves a curated standalone reagent/solvent/salt with a known 2D SMILES to a StandaloneMolecule.
+bool tryResolveCuratedStandalone2D(const QString& rawText, FormulaResolution& out);
 
 } // namespace ChemicalFormulaParser
 

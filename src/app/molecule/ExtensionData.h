@@ -16,6 +16,7 @@
 #include <QString>
 #include <QList>
 #include <QPair>
+#include <QPointF>
 #include <QHash>
 #include <QByteArray>
 
@@ -57,6 +58,14 @@ struct RGroupEntry {   // _struct.rgroups entry (50-reactions.js's _makeRGroupEn
     // the QHash<int, RGroupEntry> key below whenever sub-project 5 (serialization) needs it.
 };
 struct BracketBox { double minX = 0, minY = 0, maxX = 0, maxY = 0; };   // _struct.brackets entry
+
+enum class StructureAnnotationKind { Name, Properties };
+struct StructureAnnotationLink {
+    TextId textId = -1;
+    StructureAnnotationKind kind = StructureAnnotationKind::Name;
+    QList<int> lastAtomIds;
+    QPointF placedAt;
+};
 
 // Data fields of an SDF record (">  <NAME>" and its value), in the order of the file.
 using SdfFields = QList<QPair<QString, QString>>;

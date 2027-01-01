@@ -1,5 +1,6 @@
 // src/app/molecule/DocumentState.cpp
 #include "DocumentState.h"
+#include "ProjectFile.h"
 #include "ReactionAnalysis.h"
 #include "../IndigoLoad.h"
 #include <memory>
@@ -491,6 +492,60 @@ void DocumentState::markContentReplaced() {
     m_annotationLinks.clear();
     ++m_editRevision;
     ++m_chemistryRevision;
+}
+
+void DocumentState::setAnnotationLinks(const QList<AnnotationLink>& links) {
+    m_annotationLinks.clear();
+    if (links.isEmpty()) return;
+    const QList<TextId> liveTexts = m_molecule.textAnnotationIds();
+    const QSet<TextId> liveTextSet(liveTexts.cbegin(), liveTexts.cend());
+    const QList<AtomId> liveAtoms = m_molecule.atomIds();
+    const QSet<AtomId> liveAtomSet(liveAtoms.cbegin(), liveAtoms.cend());
+    for (const AnnotationLink& link : links) {
+        if (!liveTextSet.contains(link.textId)) continue;
+        AnnotationLink filtered;
+        filtered.textId = link.textId;
+        filtered.kind = link.kind;
+        for (AtomId aid : link.lastAtomIds) {
+            if (liveAtomSet.contains(aid) && !filtered.lastAtomIds.contains(aid)) {
+                filtered.lastAtomIds.append(aid);
+            }
+        }
+        if (filtered.lastAtomIds.isEmpty()) continue;
+        if (std::isfinite(link.placedAt.x()) && std::isfinite(link.placedAt.y())) {
+            filtered.placedAt = link.placedAt;
+        } else {
+            TextAnnotation ta;
+            if (m_molecule.textAnnotation(link.textId, ta)) {
+                filtered.placedAt = QPointF(ta.x, ta.y);
+            }
+        }
+        m_annotationLinks.append(std::move(filtered));
+    }
+}
+
+bool DocumentState::saveProjectToFile(const QString& filePath) const {
+    return ProjectFile::saveProjectWithBiopolymer(
+        filePath, m_molecule, m_drawingStyle, m_pageSettings, m_biopolymerState, m_annotationLinks);
+}
+
+QString DocumentState::loadProjectFromFile(const QString& filePath) {
+    DrawingStyle style = m_drawingStyle;
+    PageSettings page = m_pageSettings;
+    BiopolymerState bio;
+    QList<AnnotationLink> loadedLinks;
+    const QString err = ProjectFile::loadProjectWithBiopolymer(
+        filePath, m_molecule, style, page, bio, &loadedLinks);
+    if (!err.isEmpty()) return err;
+    setDrawingStyleDirect(style);
+    setPageSettingsDirect(page);
+    setBiopolymerStateAuthoritative(bio);
+    clearSelection();
+    clearHistory();
+    markContentReplaced();
+    setAnnotationLinks(loadedLinks);
+    markClean();
+    return QString();
 }
 
 DrawingStyle DocumentState::normalizedIncomingStyle(const DrawingStyle& style) const {

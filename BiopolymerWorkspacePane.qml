@@ -19,6 +19,7 @@ Rectangle {
     color: Theme.surface
     border.color: Theme.outline
     border.width: 1
+    implicitHeight: mainCol.implicitHeight + 12
 
     signal closeRequested()
     signal importCommitted(string mode, var sourceUrl, int newTabId)
@@ -51,6 +52,7 @@ Rectangle {
         bio ? bio.validationIssues.length : 0)
 
     ColumnLayout {
+        id: mainCol
         anchors.fill: parent
         anchors.margins: 6
         spacing: 6
@@ -241,6 +243,7 @@ Rectangle {
                 Rectangle {
                     Layout.fillWidth: true
                     Layout.fillHeight: true
+                    Layout.minimumHeight: 64
                     color: Theme.background
                     border.color: seqGrid.activeFocus ? Theme.accent : Theme.outline
                     border.width: 1
@@ -397,7 +400,8 @@ Rectangle {
                     id: ioDrawer
                     visible: root.drawerOpen
                     Layout.fillWidth: true
-                    Layout.preferredHeight: root.drawerOpen ? 184 : 0
+                    Layout.preferredHeight: root.drawerOpen ? Math.max(220, ioDrawer.implicitHeight) : 0
+                    Layout.minimumHeight: root.drawerOpen ? Math.max(220, ioDrawer.implicitHeight) : 0
                     Behavior on Layout.preferredHeight { NumberAnimation { duration: Theme.effectiveDurationFast } }
                     sketch: root.sketch
                     onCloseRequested: root.drawerOpen = false

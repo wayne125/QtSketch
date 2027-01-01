@@ -336,6 +336,8 @@ FormulaResolution resolveStandalone(const QString& raw, const TemplateLibrary* l
         }
     }
 
+    if (tryResolveCuratedStandalone2D(raw, res)) return res;
+
     if (detail::tryMatchSingleAtom(norm, emptyCtx, res)) return res;
 
     res = detail::tryParseCondensedFormula(norm, emptyCtx, true);

@@ -10,23 +10,26 @@ namespace ChemicalFormulaParser::detail {
 
 namespace {
 
-bool parseChargeSuffix(const QString& txt, int& outCharge) {
+bool parseChargeSuffix(const QString& rawTxt, int& outCharge) {
     outCharge = 0;
+    QString txt = rawTxt.trimmed();
     if (txt.isEmpty()) return true;
+    if (txt.startsWith(QLatin1Char('^'))) {
+        txt = txt.mid(1);
+        if (txt.isEmpty()) return false;
+    }
     if (txt == QLatin1String("+")) { outCharge = 1; return true; }
     if (txt == QLatin1String("-")) { outCharge = -1; return true; }
     if (txt == QLatin1String("++")) { outCharge = 2; return true; }
     if (txt == QLatin1String("--")) { outCharge = -2; return true; }
     static const QRegularExpression kNumSign(QStringLiteral("^([1-8])([+-])$"));
     static const QRegularExpression kSignNum(QStringLiteral("^([+-])([1-8])$"));
-    auto m = kNumSign.match(txt);
-    if (m.hasMatch()) {
+    if (const auto m = kNumSign.match(txt); m.hasMatch()) {
         const int mag = m.captured(1).toInt();
         outCharge = (m.captured(2) == QLatin1String("+")) ? mag : -mag;
         return true;
     }
-    m = kSignNum.match(txt);
-    if (m.hasMatch()) {
+    if (const auto m = kSignNum.match(txt); m.hasMatch()) {
         const int mag = m.captured(2).toInt();
         outCharge = (m.captured(1) == QLatin1String("+")) ? mag : -mag;
         return true;
@@ -43,6 +46,17 @@ FormulaResolution validateSingleAtom(const SingleAtomSpec& spec, const FormulaCo
     FormulaResolution res;
     const ElementData::ElementInfo* info = ElementData::infoFor(spec.symbol);
     if (!info) return res;
+
+    double baseMass = info->mass;
+    if (spec.isotope > 0) {
+        bool isoValid = false;
+        baseMass = exactNuclideMass(info->number, spec.symbol, spec.isotope, &isoValid);
+        if (!isoValid) {
+            res.error = QStringLiteral("Invalid isotope mass number %1 for element %2.")
+                            .arg(spec.isotope).arg(spec.symbol);
+            return res;
+        }
+    }
 
     const int maxV = maxAllowedValenceForElement(info->number, spec.charge);
     if (ctx.incomingBondOrderSum > maxV) {
@@ -106,7 +120,6 @@ FormulaResolution validateSingleAtom(const SingleAtomSpec& spec, const FormulaCo
 
     res.kind = FormulaKind::SingleAtom;
     res.singleAtom = validated;
-    const double baseMass = (spec.isotope > 0) ? static_cast<double>(spec.isotope) : info->mass;
     const int shownH = (spec.explicitTypedH >= 0) ? spec.explicitTypedH : std::max(0, autoH);
     res.molecularWeight = baseMass + shownH * 1.00794;
     res.molecularFormula = spec.symbol;
@@ -120,31 +133,53 @@ FormulaResolution validateSingleAtom(const SingleAtomSpec& spec, const FormulaCo
     return res;
 }
 
+bool applyOuterCharge(SingleAtomSpec& sp, bool hadInnerCharge, bool hasOuterCharge, int outerCharge) {
+    if (!hasOuterCharge) return true;
+    if (hadInnerCharge) return false;
+    sp.charge = outerCharge;
+    return true;
+}
+
 } // namespace
 
 bool tryMatchSingleAtom(const QString& rawNorm, const FormulaContext& ctx, FormulaResolution& out) {
     QString s = rawNorm;
-    const bool bracketed = s.startsWith(QLatin1Char('[')) && s.endsWith(QLatin1Char(']')) && s.size() >= 3;
-    if (bracketed) s = s.mid(1, s.size() - 2);
+    bool bracketed = false;
+    bool hasOuterCharge = false;
+    int outerCharge = 0;
+
+    if (s.startsWith(QLatin1Char('['))) {
+        const int closeIdx = s.indexOf(QLatin1Char(']'));
+        if (closeIdx < 2) return false;
+        const QString outerTail = s.mid(closeIdx + 1).trimmed();
+        if (!outerTail.isEmpty()) {
+            if (!parseChargeSuffix(outerTail, outerCharge)) return false;
+            hasOuterCharge = true;
+        }
+        s = s.mid(1, closeIdx - 1).trimmed();
+        bracketed = true;
+    }
     if (s.isEmpty() || s.size() > 14) return false;
 
     if (!bracketed && ctx.incomingBondCount <= 1 &&
-        (s == QLatin1String("Ac") || s == QLatin1String("Pr"))) {
+        (s == QLatin1String("Ac") || s == QLatin1String("Pr") || s == QLatin1String("Ts"))) {
         return false;
     }
 
-    static const QRegularExpression kDT(QStringLiteral("^([DT])([+-]|[1-8][+-]|[+-][1-8])?$"));
+    static const QRegularExpression kDT(QStringLiteral("^([DT])(\\^?(?:[+-]|[1-8][+-]|[+-][1-8]))?$"));
     if (const auto m = kDT.match(s); m.hasMatch()) {
         SingleAtomSpec sp;
         sp.symbol = QStringLiteral("H");
         sp.isotope = (m.captured(1) == QLatin1String("D")) ? 2 : 3;
+        const bool hadInner = !m.captured(2).isEmpty();
         if (!parseChargeSuffix(m.captured(2), sp.charge)) return false;
+        if (!applyOuterCharge(sp, hadInner, hasOuterCharge, outerCharge)) return false;
         out = validateSingleAtom(sp, ctx);
         return true;
     }
 
     static const QRegularExpression kFwd(
-        QStringLiteral("^(\\d{1,3})?([A-Z][a-z]?)(?:(H)(\\d{0,2}))?([+-]{1,2}|[1-8][+-]|[+-][1-8])?$"));
+        QStringLiteral("^(\\d{1,3})?([A-Z][a-z]?)(?:(H)(\\d{0,2}))?(\\^?(?:[+-]{1,2}|[1-8][+-]|[+-][1-8]))?$"));
     if (const auto m = kFwd.match(s); m.hasMatch()) {
         const QString sym = m.captured(2);
         if (ElementData::infoFor(sym)) {
@@ -154,15 +189,17 @@ bool tryMatchSingleAtom(const QString& rawNorm, const FormulaContext& ctx, Formu
             if (!m.captured(3).isEmpty()) {
                 sp.explicitTypedH = m.captured(4).isEmpty() ? 1 : m.captured(4).toInt();
             }
+            const bool hadInner = !m.captured(5).isEmpty();
             if (!parseChargeSuffix(m.captured(5), sp.charge)) return false;
-            if (sp.isotope > 300) return false;
+            if (!applyOuterCharge(sp, hadInner, hasOuterCharge, outerCharge)) return false;
+            if (sp.isotope > 310) return false;
             out = validateSingleAtom(sp, ctx);
             return true;
         }
     }
 
     static const QRegularExpression kRev(
-        QStringLiteral("^([+-])?(H)(\\d{0,2})(\\d{1,3})?([A-Z][a-z]?)([+-]{1,2}|[1-8][+-]|[+-][1-8])?$"));
+        QStringLiteral("^([+-])?(H)(\\d{0,2})(\\d{1,3})?([A-Z][a-z]?)(\\^?(?:[+-]{1,2}|[1-8][+-]|[+-][1-8]))?$"));
     if (const auto m = kRev.match(s); m.hasMatch()) {
         const QString sym = m.captured(5);
         if (ElementData::infoFor(sym) && sym != QLatin1String("H")) {
@@ -171,7 +208,9 @@ bool tryMatchSingleAtom(const QString& rawNorm, const FormulaContext& ctx, Formu
             sp.explicitTypedH = m.captured(3).isEmpty() ? 1 : m.captured(3).toInt();
             if (!m.captured(4).isEmpty()) sp.isotope = m.captured(4).toInt();
             const QString chgStr = !m.captured(6).isEmpty() ? m.captured(6) : m.captured(1);
+            const bool hadInner = !chgStr.isEmpty();
             if (!parseChargeSuffix(chgStr, sp.charge)) return false;
+            if (!applyOuterCharge(sp, hadInner, hasOuterCharge, outerCharge)) return false;
             out = validateSingleAtom(sp, ctx);
             return true;
         }
@@ -181,6 +220,7 @@ bool tryMatchSingleAtom(const QString& rawNorm, const FormulaContext& ctx, Formu
     if (const auto m = kLeadSign.match(s); m.hasMatch()) {
         const QString sym = m.captured(2);
         if (ElementData::infoFor(sym)) {
+            if (hasOuterCharge) return false;
             SingleAtomSpec sp;
             sp.symbol = sym;
             sp.charge = (m.captured(1) == QLatin1String("+")) ? 1 : -1;

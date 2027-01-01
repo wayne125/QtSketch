@@ -96,9 +96,9 @@ SubFrag parseSegment(const QString& s, int depth) {
                 const int ord = (pendingBondOrder > 0)
                     ? pendingBondOrder
                     : ((sub.leadingBondOrder > 0) ? sub.leadingBondOrder : 1);
+                const int neededForPendantDoubles = 2 * rep + (pos < s.size() ? 1 : 0);
                 const bool divalentChain = (subTotFree == 2 && sub.leadingBondOrder == 0 && ord == 1 &&
-                                            ((rep >= 2 && out.graph.freeVal(lastTail) < rep) ||
-                                             (rep == 1 && out.graph.freeVal(lastTail) == 1)));
+                                            out.graph.freeVal(lastTail) < neededForPendantDoubles);
                 if (divalentChain) {
                     for (int r = 0; r < rep; ++r) {
                         if (!attachSubToBackbone(sub, 1)) return SubFrag{};
@@ -220,17 +220,6 @@ SubFrag parseSegment(const QString& s, int depth) {
     }
 
     if (!pendingPrefix.isEmpty() || firstHead < 0 || lastTail < 0) return SubFrag{};
-
-    for (int pass = 0; pass < 2; ++pass) {
-        for (CBond& b : out.graph.bonds) {
-            while (b.order < 3 && out.graph.freeVal(b.u) > 0 && out.graph.freeVal(b.v) > 0) {
-                ++b.order;
-                ++out.graph.atoms[b.u].usedOrder;
-                ++out.graph.atoms[b.v].usedOrder;
-            }
-        }
-    }
-
     if (out.graph.anyOverValence()) return SubFrag{};
     out.head = firstHead;
     out.tail = lastTail;
@@ -253,8 +242,19 @@ FormulaResolution tryParseCondensedFormula(const QString& normalized,
     if (trailDash && !core.isEmpty()) core.chop(1);
     if (core.isEmpty()) return res;
 
-    const SubFrag frag = parseSegment(core, 0);
+    SubFrag frag = parseSegment(core, 0);
     if (!frag.valid || frag.graph.atoms.size() < 2) return res;
+
+    for (int pass = 0; pass < 2; ++pass) {
+        for (CBond& b : frag.graph.bonds) {
+            while (b.order < 3 && frag.graph.freeVal(b.u) > 0 && frag.graph.freeVal(b.v) > 0) {
+                ++b.order;
+                ++frag.graph.atoms[b.u].usedOrder;
+                ++frag.graph.atoms[b.v].usedOrder;
+            }
+        }
+    }
+    if (frag.graph.anyOverValence()) return res;
 
     int attachIdx = -1;
     if (standalone || ctx.incomingBondCount == 0) {

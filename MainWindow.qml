@@ -3592,7 +3592,10 @@ ApplicationWindow {
             onVisibleChanged: if (visible) { window.stoichiometryPanelVisible = false; window.msPanelVisible = false }
             Layout.fillWidth: true
             Layout.preferredHeight: window.biopolymerWorkspaceVisible
-                ? (biopolymerWorkspacePane.drawerOpen ? Math.max(330, window.biopolymerWorkspaceHeight) : window.biopolymerWorkspaceHeight)
+                ? (biopolymerWorkspacePane.drawerOpen
+                   ? Math.min(Math.max(330, window.biopolymerWorkspaceHeight, biopolymerWorkspacePane.implicitHeight),
+                              Math.max(330, window.height - 220))
+                   : window.biopolymerWorkspaceHeight)
                 : 0
             sketch: window.activeSketch
             win: window

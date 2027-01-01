@@ -412,7 +412,7 @@ Item {
 
     function applySelectedOrEditingSubscript() {
         if (inlineTextEditor.active) {
-            inlineTextEditor.applySubscript()
+            inlineTextEditor.toggleFormulaFormat()
             return
         }
         if (selectedTextId >= 0) toggleFormulaTextFormatting(selectedTextId)

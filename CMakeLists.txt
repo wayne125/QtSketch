@@ -741,14 +741,21 @@ add_library(molecule_model STATIC
     src/app/molecule/ReactionAnalysisFormat.cpp
     src/app/molecule/DocumentState.h
     src/app/molecule/DocumentState.cpp
+    src/app/molecule/DocumentStateFormulaInternal.h
     src/app/molecule/DocumentStateFormula.cpp
+    src/app/molecule/DocumentStateFormulaText.cpp
     src/app/molecule/ChemicalFormulaParser.h
     src/app/molecule/ChemicalFormulaTables.h
     src/app/molecule/ChemicalFormulaCondensedInternal.h
     src/app/molecule/ChemicalFormulaTables.cpp
+    src/app/molecule/ChemicalFormulaNuclides.cpp
     src/app/molecule/ChemicalFormulaSingleAtom.cpp
     src/app/molecule/ChemicalFormulaParser.cpp
     src/app/molecule/ChemicalFormulaText.h
+    src/app/molecule/ChemicalFormulaTextInternal.h
+    src/app/molecule/ChemicalFormulaTextCatalog.cpp
+    src/app/molecule/ChemicalFormulaTextFormat.cpp
+    src/app/molecule/ChemicalFormulaTextParser.cpp
     src/app/molecule/ChemicalFormulaText.cpp
     src/app/molecule/ChemicalFormulaIdioms.cpp
     src/app/molecule/ChemicalFormulaCondensed.cpp
@@ -1025,7 +1032,11 @@ target_link_libraries(indigo_service_test PRIVATE Qt6::Core Qt6::Gui Qt6::Qml Qt
     ${INDIGO_LIB} ${INDIGO_INCHI_LIB} ${INDIGO_RENDERER_LIB})
 add_test(NAME indigo_service_test COMMAND indigo_service_test WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 
-qt_add_executable(chemical_formula_test tests/chemical_formula_test.cpp)
+qt_add_executable(chemical_formula_test
+    tests/chemical_formula_test.cpp
+    tests/chemical_formula_text_test_part.cpp
+    tests/chemical_formula_review_test_part.cpp
+)
 target_compile_definitions(chemical_formula_test PRIVATE SKETCH_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
 target_link_libraries(chemical_formula_test PRIVATE molecule_model)
 add_test(NAME chemical_formula_test COMMAND chemical_formula_test)

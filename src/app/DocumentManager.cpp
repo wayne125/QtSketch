@@ -163,7 +163,7 @@ QVariantMap DocumentManager::saveDocumentProject(int docId, const QUrl &fileUrl,
     if (!ds || filePath.isEmpty()) return out;
 
     const QJsonObject json = ProjectFile::toJsonWithBiopolymer(
-        ds->molecule(), ds->drawingStyle(), ds->pageSettings(), ds->biopolymerState());
+        ds->molecule(), ds->drawingStyle(), ds->pageSettings(), ds->biopolymerState(), ds->annotationLinks());
     if (json.isEmpty()) return out;
     const QByteArray bytes = QJsonDocument(json).toJson(QJsonDocument::Indented);
     if (bytes.size() > ProjectFile::MaxProjectFileBytes) {

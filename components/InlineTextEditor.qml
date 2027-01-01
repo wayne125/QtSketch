@@ -172,6 +172,13 @@ Item {
 
     function toggleFormulaFormat() {
         if (!active) return
+        const s = Math.min(editorArea.selectionStart, editorArea.selectionEnd)
+        const e = Math.max(editorArea.selectionStart, editorArea.selectionEnd)
+        if (e > s && (s > 0 || e < editorArea.text.length)) {
+            autoFormatFormula = false
+            applySubscript()
+            return
+        }
         const info = root.formulaInfo
         if (!info || !info.valid) {
             applySubscript()
@@ -270,10 +277,23 @@ Item {
         id: formulaHintPill
         z: 25
         visible: root.active && !!(root.formulaInfo && root.formulaInfo.valid)
-        x: 0
-        y: root.y < 48 ? (-height - 4) : (root.height + 4)
-        width: Math.min(root.maxEditorWidth, formulaHintText.implicitWidth + 14)
+        readonly property real _pW: root.canvas ? root.canvas.width : 640
+        readonly property real _pH: root.canvas ? root.canvas.height : 480
+        readonly property rect _ed: root.geometryRect
+        readonly property bool _barAbove: _ed.y >= 46
+        readonly property real _barClearance: 46
+        width: Math.min(Math.max(120, _pW - 8), formulaHintText.implicitWidth + 14)
         height: formulaHintText.implicitHeight + 6
+        x: Math.max(4 - _ed.x, Math.min(_pW - width - 4 - _ed.x, 0))
+        y: {
+            const belowY = _barAbove ? (_ed.height + 4) : (_ed.height + _barClearance + 4)
+            const aboveY = _barAbove ? (-height - _barClearance - 4) : (-height - 4)
+            const minY = 4 - _ed.y
+            const maxY = _pH - height - 4 - _ed.y
+            if (_ed.y + belowY + height <= _pH - 4) return belowY
+            if (_ed.y + aboveY >= 4) return aboveY
+            return Math.max(minY, Math.min(maxY, belowY))
+        }
         radius: 4
         color: Theme.surface
         border.color: Theme.accent
@@ -282,7 +302,7 @@ Item {
         Text {
             id: formulaHintText
             anchors.centerIn: parent
-            width: Math.min(implicitWidth, root.maxEditorWidth - 14)
+            width: Math.min(implicitWidth, Math.max(80, formulaHintPill.width - 14))
             elide: Text.ElideRight
             textFormat: Text.PlainText
             font { family: Theme.fontFamily; pixelSize: 11 }
@@ -436,7 +456,7 @@ Item {
             }
             if (ctrl && k === Qt.Key_Equal) {
                 event.accepted = true
-                root.applySubscript()
+                root.toggleFormulaFormat()
                 return
             }
         }

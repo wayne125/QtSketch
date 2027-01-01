@@ -33,9 +33,23 @@ SubFrag makeSimpleAlkylFrag(int nC) {
         else f.head = cur;
         prev = cur;
     }
-    f.tail = prev;
+    f.tail = f.head;
     f.valid = (f.head >= 0);
     return f;
+}
+
+bool matchAlphaShorthand(const QString& s, int pos, const char* lit) {
+    const QLatin1StringView view(lit);
+    if (!matchAt(s, pos, lit)) return false;
+    const int endPos = pos + static_cast<int>(view.size());
+    return endPos >= s.size() || !s[endPos].isLower();
+}
+
+bool matchFormulaShorthand(const QString& s, int pos, const char* lit) {
+    const QLatin1StringView view(lit);
+    if (!matchAt(s, pos, lit)) return false;
+    const int endPos = pos + static_cast<int>(view.size());
+    return endPos >= s.size() || !s[endPos].isDigit();
 }
 
 } // namespace
@@ -72,11 +86,19 @@ bool isHalogen(const QString& sym) {
 
 SubFrag makeBranchedShorthand(const QString& s, int& pos) {
     SubFrag f;
-    if (matchAt(s, pos, "C6H5") || matchAt(s, pos, "Ph")) {
-        pos += matchAt(s, pos, "C6H5") ? 4 : 2;
+    if (matchFormulaShorthand(s, pos, "C6H5") || matchAlphaShorthand(s, pos, "Ph")) {
+        pos += matchFormulaShorthand(s, pos, "C6H5") ? 4 : 2;
         return makePhenylFrag();
     }
-    if (matchAt(s, pos, "tBu")) {
+    if (matchAlphaShorthand(s, pos, "Bn")) {
+        pos += 2;
+        SubFrag ph = makePhenylFrag();
+        const int ch2 = ph.graph.addAtom(QStringLiteral("C"), 4, 2);
+        ph.graph.addBond(ch2, ph.head, 1);
+        ph.head = ph.tail = ch2;
+        return ph;
+    }
+    if (matchAlphaShorthand(s, pos, "tBu")) {
         pos += 3;
         const int c0 = f.graph.addAtom(QStringLiteral("C"), 4, 0);
         for (int i = 0; i < 3; ++i) f.graph.addBond(c0, f.graph.addAtom(QStringLiteral("C"), 4, 3), 1);
@@ -84,7 +106,29 @@ SubFrag makeBranchedShorthand(const QString& s, int& pos) {
         f.valid = true;
         return f;
     }
-    if (matchAt(s, pos, "iPr")) {
+    if (matchAlphaShorthand(s, pos, "iBu")) {
+        pos += 3;
+        const int c0 = f.graph.addAtom(QStringLiteral("C"), 4, 2);
+        const int c1 = f.graph.addAtom(QStringLiteral("C"), 4, 1);
+        f.graph.addBond(c0, c1, 1);
+        f.graph.addBond(c1, f.graph.addAtom(QStringLiteral("C"), 4, 3), 1);
+        f.graph.addBond(c1, f.graph.addAtom(QStringLiteral("C"), 4, 3), 1);
+        f.head = f.tail = c0;
+        f.valid = true;
+        return f;
+    }
+    if (matchAlphaShorthand(s, pos, "sBu")) {
+        pos += 3;
+        const int c0 = f.graph.addAtom(QStringLiteral("C"), 4, 1);
+        const int c1 = f.graph.addAtom(QStringLiteral("C"), 4, 2);
+        f.graph.addBond(c0, f.graph.addAtom(QStringLiteral("C"), 4, 3), 1);
+        f.graph.addBond(c0, c1, 1);
+        f.graph.addBond(c1, f.graph.addAtom(QStringLiteral("C"), 4, 3), 1);
+        f.head = f.tail = c0;
+        f.valid = true;
+        return f;
+    }
+    if (matchAlphaShorthand(s, pos, "iPr")) {
         pos += 3;
         const int c0 = f.graph.addAtom(QStringLiteral("C"), 4, 1);
         for (int i = 0; i < 2; ++i) f.graph.addBond(c0, f.graph.addAtom(QStringLiteral("C"), 4, 3), 1);
@@ -92,14 +136,20 @@ SubFrag makeBranchedShorthand(const QString& s, int& pos) {
         f.valid = true;
         return f;
     }
-    if (matchAt(s, pos, "Me")) { pos += 2; return makeSimpleAlkylFrag(1); }
-    if (matchAt(s, pos, "Et") || matchAt(s, pos, "C2H5")) {
-        pos += matchAt(s, pos, "C2H5") ? 4 : 2;
+    if (matchAlphaShorthand(s, pos, "Me")) { pos += 2; return makeSimpleAlkylFrag(1); }
+    if (matchAlphaShorthand(s, pos, "Et") || matchFormulaShorthand(s, pos, "C2H5")) {
+        pos += matchFormulaShorthand(s, pos, "C2H5") ? 4 : 2;
         return makeSimpleAlkylFrag(2);
     }
-    if (matchAt(s, pos, "C3H7")) { pos += 4; return makeSimpleAlkylFrag(3); }
-    if (matchAt(s, pos, "C4H9")) { pos += 4; return makeSimpleAlkylFrag(4); }
-    if (matchAt(s, pos, "Ac")) {
+    if (matchAlphaShorthand(s, pos, "Pr") || matchFormulaShorthand(s, pos, "C3H7")) {
+        pos += matchFormulaShorthand(s, pos, "C3H7") ? 4 : 2;
+        return makeSimpleAlkylFrag(3);
+    }
+    if (matchAlphaShorthand(s, pos, "Bu") || matchFormulaShorthand(s, pos, "C4H9")) {
+        pos += matchFormulaShorthand(s, pos, "C4H9") ? 4 : 2;
+        return makeSimpleAlkylFrag(4);
+    }
+    if (matchAlphaShorthand(s, pos, "Ac")) {
         pos += 2;
         const int c0 = f.graph.addAtom(QStringLiteral("C"), 4, 0);
         f.graph.addBond(c0, f.graph.addAtom(QStringLiteral("O"), 2, 0), 2);
