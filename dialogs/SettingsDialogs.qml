@@ -16,9 +16,65 @@ Item {
     TaskDialog {
         id: settingsDialog
         title: "Document Settings"
-        width: Math.max(Theme.dialogWidthLarge, 820)
-        height: Math.max(Theme.dialogHeightLarge, 710)
+        width: 740
+        height: 600
         standardButtons: Dialog.Apply | Dialog.Cancel
+        // Escape is owned by the ApplicationShortcut inside settingsDialog below (same path
+        // as Cancel), so it works while modal regardless of which child control holds focus.
+        closePolicy: Popup.NoAutoClose
+
+        component SettingsGroup: GroupBox {
+            id: sg
+            topInset: 22
+            topPadding: 30
+            bottomPadding: 10
+            leftPadding: 12
+            rightPadding: 12
+            label: Label {
+                x: 2
+                y: 2
+                text: sg.title
+                color: Theme.textPrimary
+                font.family: Theme.fontFamily
+                font.pixelSize: 13
+                font.weight: Font.DemiBold
+            }
+            background: Rectangle {
+                y: sg.topInset
+                width: sg.width
+                height: Math.max(0, sg.height - sg.topInset)
+                radius: 6
+                color: Theme.paneBackground
+                border.color: Theme.outline
+                border.width: 1
+            }
+        }
+        component SettingsTab: TabButton {
+            width: implicitWidth
+            implicitHeight: 32
+            topPadding: 5
+            bottomPadding: 5
+        }
+        component SettingsCheck: CheckBox {
+            implicitHeight: 24
+            topPadding: 1
+            bottomPadding: 1
+        }
+        component SettingsNumField: TextField {
+            implicitHeight: 28
+            topPadding: 3
+            bottomPadding: 3
+        }
+        component SettingsCombo: ComboBox {
+            implicitHeight: 28
+            topPadding: 3
+            bottomPadding: 3
+        }
+        component SettingsBtn: Button {
+            implicitHeight: 28
+            topPadding: 3
+            bottomPadding: 3
+        }
 
         property int currentDocId: -1
         property bool rescaleExisting: true
@@ -146,10 +202,60 @@ Item {
 
         onRejected: SettingsService.cancel()
 
+        // Closes the first open drop-down (ComboBox popup) inside the dialog, so Escape
+        // dismisses that list rather than the whole dialog. Returns whether one was open.
+        function _closeOpenDropDown(item) {
+            if (!item) return false
+            const seen = new Set()
+            const queue = [item]
+            seen.add(item)
+            while (queue.length > 0) {
+                const cur = queue.shift()
+                if (cur.popup && cur.popup.visible && cur.delegate !== undefined) {
+                    cur.popup.close()
+                    return true
+                }
+                const lists = [cur.children, cur.contentChildren]
+                for (let li = 0; li < lists.length; ++li) {
+                    const arr = lists[li]
+                    if (!arr) continue
+                    for (let i = 0; i < arr.length; ++i) {
+                        const ch = arr[i]
+                        if (ch && !seen.has(ch)) {
+                            seen.add(ch)
+                            queue.push(ch)
+                        }
+                    }
+                }
+                if (cur.contentItem && !seen.has(cur.contentItem)) {
+                    seen.add(cur.contentItem)
+                    queue.push(cur.contentItem)
+                }
+            }
+            return false
+        }
+
+        // Escape behaves exactly like the Cancel button: reject() -> onRejected -> cancel().
+        function handleEscape() {
+            if (!opened) return
+            if (presetOverwriteDialog.visible || presetErrorDialog.visible ||
+                importStyleDialog.visible || importChemDrawStyleDialog.visible || exportStyleDialog.visible) return
+            if (_closeOpenDropDown(contentItem)) return
+            reject()
+        }
+
         ColumnLayout {
             anchors.fill: parent
-            anchors.margins: Theme.dialogPadding
-            spacing: Theme.dialogSpacing
+            spacing: 8
+
+            Shortcut {
+                sequence: "Escape"
+                context: Qt.ApplicationShortcut
+                enabled: settingsDialog.opened && !presetOverwriteDialog.visible && !presetErrorDialog.visible &&
+                         !importStyleDialog.visible && !importChemDrawStyleDialog.visible && !exportStyleDialog.visible
+                onActivated: settingsDialog.handleEscape()
+                onActivatedAmbiguously: settingsDialog.handleEscape()
+            }
 
             RowLayout {
                 Layout.fillWidth: true
@@ -157,14 +263,14 @@ Item {
                 TabBar {
                     id: settingsTabs
                     Layout.fillWidth: true
-                    TabButton { text: "Bonds && Geometry"; width: implicitWidth }
-                    TabButton { text: "Atoms && Text"; width: implicitWidth }
-                    TabButton { text: "Arrows && Brackets"; width: implicitWidth }
-                    TabButton { text: "Page && Grid"; width: implicitWidth }
-                    TabButton { text: "Presets"; width: implicitWidth }
+                    SettingsTab { text: "Bonds && Geometry" }
+                    SettingsTab { text: "Atoms && Text" }
+                    SettingsTab { text: "Arrows && Brackets" }
+                    SettingsTab { text: "Page && Grid" }
+                    SettingsTab { text: "Presets" }
                 }
                 Label { text: "Units:" }
-                ComboBox {
+                SettingsCombo {
                     id: cbUnit
                     Layout.preferredWidth: 74
                     model: ["pt", "mm", "cm", "in"]
@@ -185,9 +291,9 @@ Item {
 
                 // ── Tab 0: Bonds & Geometry ────────────────────────────────
                 ColumnLayout {
-                    spacing: Theme.dialogSpacing
+                    spacing: 8
 
-                    GroupBox {
+                    SettingsGroup {
                         Layout.fillWidth: true
                         title: "Bond & Angle Geometry"
 
@@ -195,13 +301,13 @@ Item {
                             anchors.fill: parent
                             columns: 4
                             columnSpacing: 10
-                            rowSpacing: 5
+                            rowSpacing: 4
 
                             Label { text: "Fixed Length:" }
-                            TextField {
+                            SettingsNumField {
                                 id: tfBondLength
                                 property bool _userEdited: false
-                                Layout.fillWidth: true
+                                Layout.preferredWidth: 96
                                 validator: DoubleValidator {
                                     bottom: settingsDialog._bondLenMin()
                                     top: settingsDialog._bondLenMax()
@@ -226,18 +332,19 @@ Item {
                                     restoreMode: Binding.RestoreNone
                                 }
                             }
-                            Label { text: settingsDialog.activeUnit }
-                            CheckBox {
+                            Label { text: settingsDialog.activeUnit; Layout.preferredWidth: 56 }
+                            SettingsCheck {
+                                Layout.fillWidth: true
                                 text: "Rescale existing structures"
                                 checked: settingsDialog.rescaleExisting
                                 onToggled: settingsDialog.rescaleExisting = checked
                             }
 
                             Label { text: "Line Width:" }
-                            TextField {
+                            SettingsNumField {
                                 id: tfLineWidth
                                 property bool _userEdited: false
-                                Layout.fillWidth: true
+                                Layout.preferredWidth: 96
                                 validator: DoubleValidator {
                                     bottom: settingsDialog._unitMin(0.1)
                                     // Matches DrawingStyle::fromJson's lineWidthPt clamp (0.1-6 pt).
@@ -262,13 +369,13 @@ Item {
                                 }
                             }
                             Label { text: settingsDialog.activeUnit }
-                            Item {}
+                            Item { Layout.fillWidth: true }
 
                             Label { text: "Bold / Wedge Width:" }
-                            TextField {
+                            SettingsNumField {
                                 id: tfBoldWidth
                                 property bool _userEdited: false
-                                Layout.fillWidth: true
+                                Layout.preferredWidth: 96
                                 validator: DoubleValidator {
                                     bottom: settingsDialog._unitMin(0.2)
                                     // Matches DrawingStyle::fromJson's boldWidthPt clamp (0.2-12 pt).
@@ -293,13 +400,13 @@ Item {
                                 }
                             }
                             Label { text: settingsDialog.activeUnit }
-                            Item {}
+                            Item { Layout.fillWidth: true }
 
                             Label { text: "Bond Spacing:" }
-                            TextField {
+                            SettingsNumField {
                                 id: tfBondSpacing
                                 property bool _userEdited: false
-                                Layout.fillWidth: true
+                                Layout.preferredWidth: 96
                                 validator: DoubleValidator { bottom: 5; top: 40; decimals: 1 }
                                 onTextEdited: _userEdited = true
                                 function commitEdit() {
@@ -318,13 +425,13 @@ Item {
                                 }
                             }
                             Label { text: "% length" }
-                            Item {}
+                            Item { Layout.fillWidth: true }
 
                             Label { text: "Hash Spacing:" }
-                            TextField {
+                            SettingsNumField {
                                 id: tfHashSpacing
                                 property bool _userEdited: false
-                                Layout.fillWidth: true
+                                Layout.preferredWidth: 96
                                 validator: DoubleValidator { bottom: 0.5; top: 8; decimals: 2 }
                                 onTextEdited: _userEdited = true
                                 function commitEdit() {
@@ -343,13 +450,13 @@ Item {
                                 }
                             }
                             Label { text: "pt" }
-                            Item {}
+                            Item { Layout.fillWidth: true }
 
                             Label { text: "Label Clearance:" }
-                            TextField {
+                            SettingsNumField {
                                 id: tfMarginWidth
                                 property bool _userEdited: false
-                                Layout.fillWidth: true
+                                Layout.preferredWidth: 96
                                 validator: DoubleValidator { bottom: 0; top: 6; decimals: 2 }
                                 onTextEdited: _userEdited = true
                                 function commitEdit() {
@@ -368,13 +475,13 @@ Item {
                                 }
                             }
                             Label { text: "pt" }
-                            Item {}
+                            Item { Layout.fillWidth: true }
 
                             Label { text: "Chain Angle:" }
-                            TextField {
+                            SettingsNumField {
                                 id: tfChainAngle
                                 property bool _userEdited: false
-                                Layout.fillWidth: true
+                                Layout.preferredWidth: 96
                                 validator: DoubleValidator { bottom: 60; top: 150; decimals: 1 }
                                 onTextEdited: _userEdited = true
                                 function commitEdit() {
@@ -394,19 +501,21 @@ Item {
                             }
                             Label { text: "deg" }
                             RowLayout {
+                                spacing: 6
                                 Label { text: "Snap:" }
-                                ComboBox {
+                                SettingsCombo {
                                     Layout.preferredWidth: 84
                                     model: ["Free", "5°", "15°", "30°", "45°"]
                                     readonly property var vals: [0, 5, 15, 30, 45]
                                     currentIndex: Math.max(0, vals.indexOf(Math.round(SettingsService.draftStyleMap.fixedAngleSnapDeg !== undefined ? SettingsService.draftStyleMap.fixedAngleSnapDeg : 15)))
                                     onActivated: settingsDialog._stylePatch({ fixedAngleSnapDeg: vals[currentIndex] })
                                 }
+                                Item { Layout.fillWidth: true }
                             }
                         }
                     }
 
-                    GroupBox {
+                    SettingsGroup {
                         Layout.fillWidth: true
                         Layout.fillHeight: true
                         Layout.minimumHeight: 132
@@ -425,24 +534,25 @@ Item {
 
                 // ── Tab 1: Atoms & Text ────────────────────────────────────
                 ColumnLayout {
-                    spacing: Theme.dialogSpacing
+                    spacing: 8
 
-                    GroupBox {
+                    SettingsGroup {
                         Layout.fillWidth: true
                         title: "Atom Label Font"
                         RowLayout {
                             anchors.fill: parent
                             spacing: 8
                             Label { text: "Family:" }
-                            ComboBox {
+                            SettingsCombo {
                                 id: cbAtomFont
                                 Layout.fillWidth: true
+                                Layout.maximumWidth: 280
                                 model: SettingsService.getAvailableFonts()
                                 currentIndex: Math.max(0, find(SettingsService.draftStyleMap.atomFontFamily || "Arial"))
                                 onActivated: settingsDialog._stylePatch({ atomFontFamily: currentText })
                             }
                             Label { text: "Size:" }
-                            TextField {
+                            SettingsNumField {
                                 id: tfAtomSize
                                 property bool _userEdited: false
                                 Layout.preferredWidth: 64
@@ -464,30 +574,32 @@ Item {
                                 }
                             }
                             Label { text: "pt" }
-                            CheckBox {
+                            SettingsCheck {
                                 text: "Bold"
                                 checked: !!SettingsService.draftStyleMap.atomFontBold
                                 onToggled: settingsDialog._stylePatch({ atomFontBold: checked })
                             }
+                            Item { Layout.fillWidth: true }
                         }
                     }
 
-                    GroupBox {
+                    SettingsGroup {
                         Layout.fillWidth: true
                         title: "Caption / Annotation Font"
                         RowLayout {
                             anchors.fill: parent
                             spacing: 8
                             Label { text: "Family:" }
-                            ComboBox {
+                            SettingsCombo {
                                 id: cbCapFont
                                 Layout.fillWidth: true
+                                Layout.maximumWidth: 280
                                 model: SettingsService.getAvailableFonts()
                                 currentIndex: Math.max(0, find(SettingsService.draftStyleMap.captionFontFamily || "Arial"))
                                 onActivated: settingsDialog._stylePatch({ captionFontFamily: currentText })
                             }
                             Label { text: "Size:" }
-                            TextField {
+                            SettingsNumField {
                                 id: tfCapSize
                                 property bool _userEdited: false
                                 Layout.preferredWidth: 64
@@ -509,27 +621,29 @@ Item {
                                 }
                             }
                             Label { text: "pt" }
-                            CheckBox {
+                            SettingsCheck {
                                 text: "Bold"
                                 checked: !!SettingsService.draftStyleMap.captionFontBold
                                 onToggled: settingsDialog._stylePatch({ captionFontBold: checked })
                             }
+                            Item { Layout.fillWidth: true }
                         }
                     }
 
-                    GroupBox {
+                    SettingsGroup {
                         Layout.fillWidth: true
                         title: "Chemical Display & Color"
                         GridLayout {
                             anchors.fill: parent
                             columns: 2
                             columnSpacing: 12
-                            rowSpacing: 8
+                            rowSpacing: 4
 
                             Label { text: "Color Mode:" }
                             RowLayout {
-                                ComboBox {
-                                    Layout.preferredWidth: 180
+                                spacing: 8
+                                SettingsCombo {
+                                    Layout.preferredWidth: 190
                                     model: ["CPK Element Colors", "Monochrome (Black)", "Custom Foreground"]
                                     readonly property var vals: ["cpk", "monochrome", "custom"]
                                     currentIndex: Math.max(0, vals.indexOf(SettingsService.draftStyleMap.colorMode || "monochrome"))
@@ -538,7 +652,7 @@ Item {
                                         settingsDialog._stylePatch({ colorMode: m, monochrome: (m === "monochrome") })
                                     }
                                 }
-                                TextField {
+                                SettingsNumField {
                                     id: tfCustomColor
                                     property bool _userEdited: false
                                     visible: SettingsService.draftStyleMap.colorMode === "custom"
@@ -557,28 +671,29 @@ Item {
                                         restoreMode: Binding.RestoreNone
                                     }
                                 }
+                                Item { Layout.fillWidth: true }
                             }
 
                             Label { text: "Carbon Display:" }
-                            ComboBox {
-                                Layout.preferredWidth: 180
+                            SettingsCombo {
+                                Layout.preferredWidth: 190
                                 model: ["Skeletal (hidden)", "Terminal Methyl (CH3)", "Show All Carbons"]
                                 readonly property var vals: ["skeletal", "terminal", "all"]
                                 currentIndex: Math.max(0, vals.indexOf(SettingsService.draftStyleMap.carbonDisplay || "skeletal"))
                                 onActivated: settingsDialog._stylePatch({ carbonDisplay: vals[currentIndex] })
                             }
 
-                            CheckBox {
+                            SettingsCheck {
                                 text: "Show explicit hydrogens"
                                 checked: !!SettingsService.draftStyleMap.showExplicitH
                                 onToggled: settingsDialog._stylePatch({ showExplicitH: checked })
                             }
-                            CheckBox {
+                            SettingsCheck {
                                 text: "Show stereo labels (R/S, E/Z)"
                                 checked: SettingsService.draftStyleMap.showStereoLabels !== false
                                 onToggled: settingsDialog._stylePatch({ showStereoLabels: checked })
                             }
-                            CheckBox {
+                            SettingsCheck {
                                 text: "Show chemical check warning badges (!)"
                                 checked: SettingsService.draftStyleMap.showCheckWarningBadges !== false
                                 onToggled: settingsDialog._stylePatch({ showCheckWarningBadges: checked })
@@ -591,22 +706,22 @@ Item {
 
                 // ── Tab 2: Arrows & Brackets ───────────────────────────────
                 ColumnLayout {
-                    spacing: Theme.dialogSpacing
+                    spacing: 8
 
-                    GroupBox {
+                    SettingsGroup {
                         Layout.fillWidth: true
                         title: "Reaction Arrows & Plus"
                         GridLayout {
                             anchors.fill: parent
-                            columns: 3
+                            columns: 4
                             columnSpacing: 10
-                            rowSpacing: 8
+                            rowSpacing: 4
 
                             Label { text: "Arrowhead Length:" }
-                            TextField {
+                            SettingsNumField {
                                 id: tfArrowLen
                                 property bool _userEdited: false
-                                Layout.preferredWidth: 100
+                                Layout.preferredWidth: 96
                                 validator: DoubleValidator { bottom: 1.5; top: 18; decimals: 2 }
                                 onTextEdited: _userEdited = true
                                 function commitEdit() {
@@ -625,12 +740,13 @@ Item {
                                 }
                             }
                             Label { text: "pt" }
+                            Item { Layout.fillWidth: true }
 
                             Label { text: "Arrowhead Half-Width:" }
-                            TextField {
+                            SettingsNumField {
                                 id: tfArrowW
                                 property bool _userEdited: false
-                                Layout.preferredWidth: 100
+                                Layout.preferredWidth: 96
                                 validator: DoubleValidator { bottom: 0.8; top: 10; decimals: 2 }
                                 onTextEdited: _userEdited = true
                                 function commitEdit() {
@@ -649,9 +765,10 @@ Item {
                                 }
                             }
                             Label { text: "pt" }
+                            Item { Layout.fillWidth: true }
 
                             Label { text: "Default Head Style:" }
-                            ComboBox {
+                            SettingsCombo {
                                 Layout.preferredWidth: 140
                                 model: ["Filled", "Open", "Angled"]
                                 readonly property var vals: ["filled", "open", "angled"]
@@ -659,12 +776,13 @@ Item {
                                 onActivated: settingsDialog._stylePatch({ arrowHeadStyle: vals[currentIndex] })
                             }
                             Item {}
+                            Item { Layout.fillWidth: true }
 
                             Label { text: "Reaction '+' Half-Size:" }
-                            TextField {
+                            SettingsNumField {
                                 id: tfPlusSize
                                 property bool _userEdited: false
-                                Layout.preferredWidth: 100
+                                Layout.preferredWidth: 96
                                 validator: DoubleValidator { bottom: 2; top: 18; decimals: 2 }
                                 onTextEdited: _userEdited = true
                                 function commitEdit() {
@@ -683,23 +801,24 @@ Item {
                                 }
                             }
                             Label { text: "pt" }
+                            Item { Layout.fillWidth: true }
                         }
                     }
 
-                    GroupBox {
+                    SettingsGroup {
                         Layout.fillWidth: true
                         title: "Brackets"
                         GridLayout {
                             anchors.fill: parent
-                            columns: 3
+                            columns: 4
                             columnSpacing: 10
-                            rowSpacing: 8
+                            rowSpacing: 4
 
                             Label { text: "Lip Ratio (width/height):" }
-                            TextField {
+                            SettingsNumField {
                                 id: tfBrLip
                                 property bool _userEdited: false
-                                Layout.preferredWidth: 100
+                                Layout.preferredWidth: 96
                                 validator: DoubleValidator { bottom: 0.05; top: 0.40; decimals: 2 }
                                 onTextEdited: _userEdited = true
                                 function commitEdit() {
@@ -718,12 +837,13 @@ Item {
                                 }
                             }
                             Label { text: "ratio" }
+                            Item { Layout.fillWidth: true }
 
                             Label { text: "Padding:" }
-                            TextField {
+                            SettingsNumField {
                                 id: tfBrPad
                                 property bool _userEdited: false
-                                Layout.preferredWidth: 100
+                                Layout.preferredWidth: 96
                                 validator: DoubleValidator { bottom: 0.5; top: 12; decimals: 2 }
                                 onTextEdited: _userEdited = true
                                 function commitEdit() {
@@ -742,6 +862,7 @@ Item {
                                 }
                             }
                             Label { text: "pt" }
+                            Item { Layout.fillWidth: true }
                         }
                     }
 
@@ -750,31 +871,32 @@ Item {
 
                 // ── Tab 3: Page & Grid ─────────────────────────────────────
                 ColumnLayout {
-                    spacing: Theme.dialogSpacing
+                    spacing: 8
 
-                    GroupBox {
+                    SettingsGroup {
                         Layout.fillWidth: true
                         title: "Canvas Mode & Paper Preset"
                         GridLayout {
                             anchors.fill: parent
-                            columns: 3
+                            columns: 4
                             columnSpacing: 10
-                            rowSpacing: 8
+                            rowSpacing: 4
 
                             Label { text: "Canvas Mode:" }
-                            ComboBox {
-                                Layout.preferredWidth: 200
+                            SettingsCombo {
+                                Layout.preferredWidth: 220
                                 model: ["Paged Sheet", "Infinite Canvas (auto-crop export)"]
                                 readonly property var vals: ["paged", "infinite"]
                                 currentIndex: SettingsService.draftPageMap.canvasMode === "infinite" ? 1 : 0
                                 onActivated: settingsDialog._pagePatch({ canvasMode: vals[currentIndex] })
                             }
                             Item {}
+                            Item { Layout.fillWidth: true }
 
                             Label { text: "Paper Preset:" }
-                            ComboBox {
+                            SettingsCombo {
                                 id: cbPaperPreset
-                                Layout.preferredWidth: 200
+                                Layout.preferredWidth: 220
                                 model: PageSizes.names()
                                 readonly property string basePreset: PageSizes.basePresetFor(SettingsService.draftPageWidth, SettingsService.draftPageHeight)
                                 readonly property int targetIndex: basePreset !== "" ? model.indexOf(basePreset) : -1
@@ -794,7 +916,7 @@ Item {
                                     currentIndex = targetIndex
                                 }
                             }
-                            Button {
+                            SettingsBtn {
                                 text: "Swap Orientation"
                                 onClicked: {
                                     if (!settingsDialog._flushingFields) settingsDialog._flushPendingFields()
@@ -804,12 +926,13 @@ Item {
                                     })
                                 }
                             }
+                            Item { Layout.fillWidth: true }
 
                             Label { text: "Width:" }
-                            TextField {
+                            SettingsNumField {
                                 id: tfPageWidth
                                 property bool _userEdited: false
-                                Layout.fillWidth: true
+                                Layout.preferredWidth: 96
                                 validator: DoubleValidator { bottom: 10; top: 2000; decimals: 1 }
                                 onTextEdited: _userEdited = true
                                 function commitEdit() {
@@ -828,12 +951,13 @@ Item {
                                 }
                             }
                             Label { text: "mm" }
+                            Item { Layout.fillWidth: true }
 
                             Label { text: "Height:" }
-                            TextField {
+                            SettingsNumField {
                                 id: tfPageHeight
                                 property bool _userEdited: false
-                                Layout.fillWidth: true
+                                Layout.preferredWidth: 96
                                 validator: DoubleValidator { bottom: 10; top: 2000; decimals: 1 }
                                 onTextEdited: _userEdited = true
                                 function commitEdit() {
@@ -852,19 +976,20 @@ Item {
                                 }
                             }
                             Label { text: "mm" }
+                            Item { Layout.fillWidth: true }
                         }
                     }
 
-                    GroupBox {
+                    SettingsGroup {
                         Layout.fillWidth: true
                         title: "Margins"
                         GridLayout {
                             anchors.fill: parent
-                            columns: 6
+                            columns: 7
                             columnSpacing: 8
-                            rowSpacing: 6
+                            rowSpacing: 4
                             Label { text: "Left:" }
-                            TextField {
+                            SettingsNumField {
                                 id: tfMarginLeft
                                 property bool _userEdited: false
                                 Layout.preferredWidth: 80
@@ -885,9 +1010,9 @@ Item {
                                     restoreMode: Binding.RestoreNone
                                 }
                             }
-                            Label { text: "mm" }
+                            Label { text: "mm"; Layout.rightMargin: 16 }
                             Label { text: "Right:" }
-                            TextField {
+                            SettingsNumField {
                                 id: tfMarginRight
                                 property bool _userEdited: false
                                 Layout.preferredWidth: 80
@@ -909,9 +1034,10 @@ Item {
                                 }
                             }
                             Label { text: "mm" }
+                            Item { Layout.fillWidth: true }
 
                             Label { text: "Top:" }
-                            TextField {
+                            SettingsNumField {
                                 id: tfMarginTop
                                 property bool _userEdited: false
                                 Layout.preferredWidth: 80
@@ -932,9 +1058,9 @@ Item {
                                     restoreMode: Binding.RestoreNone
                                 }
                             }
-                            Label { text: "mm" }
+                            Label { text: "mm"; Layout.rightMargin: 16 }
                             Label { text: "Bottom:" }
-                            TextField {
+                            SettingsNumField {
                                 id: tfMarginBottom
                                 property bool _userEdited: false
                                 Layout.preferredWidth: 80
@@ -956,27 +1082,28 @@ Item {
                                 }
                             }
                             Label { text: "mm" }
+                            Item { Layout.fillWidth: true }
                         }
                     }
 
-                    GroupBox {
+                    SettingsGroup {
                         Layout.fillWidth: true
                         title: "Grid & Snap"
                         RowLayout {
                             anchors.fill: parent
                             spacing: 12
-                            CheckBox {
+                            SettingsCheck {
                                 text: "Show grid"
                                 checked: !!SettingsService.draftPageMap.gridVisible
                                 onToggled: settingsDialog._pagePatch({ gridVisible: checked })
                             }
-                            CheckBox {
+                            SettingsCheck {
                                 text: "Snap to grid"
                                 checked: !!SettingsService.draftPageMap.snapToGrid
                                 onToggled: settingsDialog._pagePatch({ snapToGrid: checked })
                             }
                             Label { text: "Spacing:" }
-                            TextField {
+                            SettingsNumField {
                                 id: tfGridSpacing
                                 property bool _userEdited: false
                                 Layout.preferredWidth: 72
@@ -1007,27 +1134,33 @@ Item {
 
                 // ── Tab 4: Presets ─────────────────────────────────────────
                 ColumnLayout {
-                    spacing: Theme.dialogSpacing
+                    spacing: 8
 
-                    GroupBox {
+                    SettingsGroup {
                         Layout.fillWidth: true
                         Layout.fillHeight: true
                         title: "Style Presets"
 
                         ColumnLayout {
                             anchors.fill: parent
-                            spacing: Theme.dialogSpacing
+                            spacing: 6
 
                             ListView {
                                 id: presetList
                                 Layout.fillWidth: true
                                 Layout.fillHeight: true
                                 clip: true
+                                spacing: 2
                                 model: SettingsService.getPresets()
+                                ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
                                 delegate: ItemDelegate {
                                     required property int index
                                     required property var modelData
-                                    width: presetList.width
+                                    width: presetList.width - 10
+                                    topPadding: 4
+                                    bottomPadding: 4
+                                    leftPadding: 8
+                                    rightPadding: 8
                                     contentItem: RowLayout {
                                         spacing: 8
                                         ColumnLayout {
@@ -1035,13 +1168,13 @@ Item {
                                             spacing: 1
                                             Label {
                                                 text: modelData.name + (modelData.isBuiltIn ? " (Built-in)" : "") + (modelData.isDefault ? " ★ Default" : "")
-                                                font.bold: !!modelData.isDefault
+                                                font.weight: modelData.isDefault ? Font.DemiBold : Font.Normal
                                                 elide: Text.ElideRight
                                                 Layout.fillWidth: true
                                             }
                                             Label {
                                                 text: (modelData.provenance || "") + " · " + Number(modelData.bondLengthPt || 0).toFixed(2) + " pt"
-                                                font.pixelSize: 10
+                                                font.pixelSize: 11
                                                 color: Theme.textSecondary
                                                 elide: Text.ElideRight
                                                 Layout.fillWidth: true
@@ -1049,11 +1182,17 @@ Item {
                                         }
                                         Button {
                                             text: "Set Default"
+                                            implicitHeight: 24
+                                            topPadding: 2
+                                            bottomPadding: 2
                                             visible: !modelData.isDefault
                                             onClicked: SettingsService.defaultNewDocumentPreset = modelData.name
                                         }
                                         Button {
                                             text: "Delete"
+                                            implicitHeight: 24
+                                            topPadding: 2
+                                            bottomPadding: 2
                                             visible: !modelData.isBuiltIn
                                             onClicked: SettingsService.deletePreset(index)
                                         }
@@ -1064,13 +1203,14 @@ Item {
 
                             RowLayout {
                                 Layout.fillWidth: true
-                                TextField {
+                                spacing: 6
+                                SettingsNumField {
                                     id: presetNameField
                                     Layout.fillWidth: true
                                     placeholderText: "New custom preset name..."
                                     Keys.onReturnPressed: savePresetButton.clicked()
                                 }
-                                Button {
+                                SettingsBtn {
                                     id: savePresetButton
                                     text: "Save Preset"
                                     onClicked: {
@@ -1087,15 +1227,16 @@ Item {
 
                     RowLayout {
                         Layout.fillWidth: true
-                        Button {
+                        spacing: 6
+                        SettingsBtn {
                             text: "Import .qtsstyle.json…"
                             onClicked: importStyleDialog.open()
                         }
-                        Button {
+                        SettingsBtn {
                             text: "Import ChemDraw Style…"
                             onClicked: importChemDrawStyleDialog.open()
                         }
-                        Button {
+                        SettingsBtn {
                             text: "Export .qtsstyle.json…"
                             onClicked: {
                                 if (!settingsDialog._flushingFields) settingsDialog._flushPendingFields()
@@ -1103,7 +1244,7 @@ Item {
                             }
                         }
                         Item { Layout.fillWidth: true }
-                        Button {
+                        SettingsBtn {
                             text: "Reset to Struct Defaults"
                             onClicked: SettingsService.resetDraftToDefaults()
                         }

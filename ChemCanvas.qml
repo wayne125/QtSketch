@@ -13,7 +13,11 @@ Item {
     property real scale: 1.0
     property real offsetX: 0
     property real offsetY: 0
-    property real bondLength: Theme.baseBondLength
+    property Item viewportItem: null
+    property real viewportScrollX: 0
+    property real viewportScrollY: 0
+    property real viewportZoom: 1.0
+    property real bondLength: (96.0 / 25.4) * docModelToMm
     // Single source of truth for the canvas<->chem scale factor (mirrors chem-core.js's
     // Scale.canvasToModel/modelToCanvas, which isn't reachable here since chem-core.js only
     // runs inside the Node.js worker process, not the QML engine).
@@ -53,7 +57,9 @@ Item {
     property int selectedImageId: -1
     property int selectedTextId: -1
     readonly property bool isEditingText: inlineTextEditor.active
+    readonly property bool isEditingFormula: inlineFormulaEditor.active
     readonly property int editingTextId: inlineTextEditor.active ? inlineTextEditor.textId : -1
+    readonly property string inlineEditorText: inlineTextEditor.currentText
     readonly property string inlineEditorFontFamily: inlineTextEditor.fontFamily
     readonly property real inlineEditorFontSizePt: inlineTextEditor.fontSizePt
     readonly property bool inlineEditorBold: inlineTextEditor.isBold
@@ -94,6 +100,7 @@ Item {
     }
     onCurrentToolChanged: {
         commitInlineTextEdit()
+        cancelInlineFormulaEdit()
         _commitNudge()
         mouse.resetLocalGestureFlags()
         if (sketch) sketch.cancelLiveDrag()
@@ -104,6 +111,7 @@ Item {
     onVisibleChanged: {
         if (!visible) {
             commitInlineTextEdit()
+            cancelInlineFormulaEdit()
             _commitNudge()
             mouse.resetLocalGestureFlags()
             if (sketch) sketch.cancelLiveDrag()
@@ -131,10 +139,6 @@ Item {
     signal textEditRequested(int textId, string content, real chemX, real chemY, bool isBold, bool isItalic)
     signal imageInsertRequested(real cx, real cy)
 
-    TextMetrics {
-        id: canvasTextMetrics
-    }
-
     function findTextPrim(id) {
         if (id < 0 || !sketch || !sketch.primitives || !sketch.primitives.texts) return null
         const texts = sketch.primitives.texts
@@ -155,17 +159,10 @@ Item {
         const effFamily = TextFormatting.effectiveFontFamily(t, docFamily, Theme.fontFamily)
         const effPt = TextFormatting.effectiveFontSizePt(t, docSize)
         const txFont = Math.max(1, effPt * root.ptToCanvasPx)
-        canvasTextMetrics.font.family = effFamily
-        canvasTextMetrics.font.pixelSize = Math.max(1, Math.round(txFont))
-        canvasTextMetrics.font.bold = !!t.bold
-        canvasTextMetrics.font.italic = !!t.italic
-        const lines = String(t.content).split("\n")
-        let maxW = 0
-        for (let li = 0; li < lines.length; li++) {
-            canvasTextMetrics.text = lines[li]
-            const lw = Math.max(canvasTextMetrics.advanceWidth, canvasTextMetrics.tightBoundingRect.width)
-            if (lw > maxW) maxW = lw
-        }
+        const textStr = String(t.content)
+        const lines = textStr.split("\n")
+        const maxW = AppController.maxTextLineWidthPx(
+            textStr, effFamily, Math.max(1, Math.round(txFont)), !!t.bold, !!t.italic)
         const tp = chemToCanvas(t.x, t.y)
         const ox = (selectedTextId === t.id) ? textPreviewDx : 0
         const oy = (selectedTextId === t.id) ? textPreviewDy : 0
@@ -259,19 +256,27 @@ Item {
         const cx = inlineTextEditor.chemX
         const cy = inlineTextEditor.chemY
         const content = inlineTextEditor.text.trim()
+        const autoFmt = inlineTextEditor.effectiveAutoFormatForCommit(content)
         const style = inlineTextEditor.currentStyleMap()
         inlineTextEditor.close()
+        let finalContent = content
+        if (content.length > 0 && sketch && autoFmt) {
+            const fInfo = sketch.identifyFormulaText(content, true)
+            if (fInfo && fInfo.valid && fInfo.formattedDisplay && fInfo.formattedDisplay.length > 0) {
+                finalContent = String(fInfo.formattedDisplay)
+            }
+        }
         if (sketch) {
             if (tid >= 0) {
-                if (content.length > 0) {
-                    sketch.updateTextStyled(tid, content, style)
+                if (finalContent.length > 0) {
+                    sketch.updateTextStyled(tid, finalContent, style)
                     selectedTextId = tid
                 } else {
                     sketch.deleteText(tid)
                     if (selectedTextId === tid) selectedTextId = -1
                 }
-            } else if (content.length > 0) {
-                const newId = sketch.addTextStyled(content, cx, cy, style)
+            } else if (finalContent.length > 0) {
+                const newId = sketch.addTextStyled(finalContent, cx, cy, style)
                 if (newId >= 0) selectedTextId = newId
             }
         }
@@ -287,6 +292,40 @@ Item {
         if (prevId >= 0) selectedTextId = prevId
         _renderVersion++
         _overlayVersion++
+        root.forceActiveFocus()
+    }
+
+    function formatInitialAtomFormula(prim) {
+        return TextFormatting.formatInitialAtomFormula(prim)
+    }
+
+    function startInlineFormulaEdit(targetId) {
+        if (!sketch || targetId === null || targetId === undefined) return
+        if (inlineTextEditor.active) commitInlineTextEdit()
+        _commitNudge()
+        const prim = sketch.primitives.atomsById ? sketch.primitives.atomsById[String(targetId)] : null
+        if (!prim) return
+        selectedTextId = -1
+        selectedImageId = -1
+        const initText = formatInitialAtomFormula(prim)
+        inlineFormulaEditor.openForAtom(targetId, prim.x, prim.y, initText)
+    }
+
+    function startInlineFormulaAtPoint(chemX, chemY) {
+        if (!sketch) return
+        if (inlineTextEditor.active) commitInlineTextEdit()
+        _commitNudge()
+        selectedTextId = -1
+        selectedImageId = -1
+        sketch.selectItem(null, null)
+        inlineFormulaEditor.openAtPoint(chemX, chemY)
+        _renderVersion++
+        _overlayVersion++
+    }
+
+    function cancelInlineFormulaEdit() {
+        if (!inlineFormulaEditor.active) return
+        inlineFormulaEditor.close()
         root.forceActiveFocus()
     }
 
@@ -323,15 +362,40 @@ Item {
         sketch.setTextStyle(t.id, patch)
     }
 
-    function applySelectedOrEditingSubscript() {
-        if (inlineTextEditor.active) {
-            inlineTextEditor.applySubscript()
+    function toggleFormulaTextFormatting(id) {
+        const t = findTextPrim(id)
+        if (!t || !sketch) return
+        const fInfo = sketch.identifyFormulaText(String(t.content || ""), true)
+        if (fInfo && fInfo.valid && fInfo.formattedDisplay && fInfo.rawNormalized &&
+                fInfo.formattedDisplay !== fInfo.rawNormalized) {
+            const nextText = (t.content === fInfo.formattedDisplay)
+                ? String(fInfo.rawNormalized)
+                : String(fInfo.formattedDisplay)
+            if (nextText !== t.content) sketch.updateTextStyled(t.id, nextText, {})
             return
         }
-        const t = findTextPrim(selectedTextId)
-        if (!t || !sketch) return
         const nextText = TextFormatting.toggleFormulaSubscripts(t.content)
         if (nextText !== t.content) sketch.updateTextStyled(t.id, nextText, {})
+    }
+
+    function expandFormulaTextTo2D(id) {
+        commitInlineTextEdit()
+        if (!sketch || id < 0) return false
+        const res = sketch.expandFormulaTextTo2D(id)
+        if (res && res.ok) {
+            if (selectedTextId === id) selectedTextId = -1
+            refresh()
+            return true
+        }
+        return false
+    }
+
+    function applySelectedOrEditingSubscript() {
+        if (inlineTextEditor.active) {
+            inlineTextEditor.toggleFormulaFormat()
+            return
+        }
+        if (selectedTextId >= 0) toggleFormulaTextFormatting(selectedTextId)
     }
 
     function applySelectedOrEditingSuperscript() {
@@ -427,7 +491,7 @@ Item {
             _overlayVersion++
         }
         function onPageSettingsChanged() {
-            gridCanvas.requestPaint()
+            root._requestGridPaint()
             _overlayVersion++
         }
     }
@@ -481,7 +545,7 @@ Item {
 
     // Claim shortcut/hover keys before window shortcuts take them.
     Keys.onShortcutOverride: (event) => {
-        if (root.isEditingText) return
+        if (root.isEditingText || root.isEditingFormula) return
         if (selectedTextId >= 0) {
             const ctrl = (event.modifiers & Qt.ControlModifier) !== 0
             const tk = event.key
@@ -493,6 +557,12 @@ Item {
             }
         }
         const hovAtom = sketch.overlayState.hoverAtomId !== null && sketch.overlayState.hoverAtomId !== undefined
+        if (selectedTextId < 0 && hovAtom &&
+                !(event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier)) &&
+                (event.key === Qt.Key_Return || event.key === Qt.Key_Enter)) {
+            event.accepted = true
+            return
+        }
         const hovBond = !hovAtom && sketch.overlayState.hoverBondId !== null && sketch.overlayState.hoverBondId !== undefined
         const res = ShortcutRegistry.resolveCanvasKey(event.key, event.modifiers, hovAtom, hovBond)
         if (res && res.matched) {
@@ -501,7 +571,7 @@ Item {
     }
 
     Keys.onPressed: (event) => {
-        if (root.isEditingText) return
+        if (root.isEditingText || root.isEditingFormula) return
         const isArrowKey = event.key === Qt.Key_Left || event.key === Qt.Key_Right ||
                            event.key === Qt.Key_Up || event.key === Qt.Key_Down
         if (!isArrowKey) _commitNudge()
@@ -543,6 +613,14 @@ Item {
                 event.accepted = true
                 return
             }
+        }
+        if (selectedTextId < 0 &&
+                !(event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier)) &&
+                (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) &&
+                sketch.overlayState.hoverAtomId !== null && sketch.overlayState.hoverAtomId !== undefined) {
+            startInlineFormulaEdit(sketch.overlayState.hoverAtomId)
+            event.accepted = true
+            return
         }
         if (event.key === Qt.Key_Delete || event.key === Qt.Key_Backspace) {
             mouse.resetLocalGestureFlags()
@@ -1161,10 +1239,10 @@ Item {
             const pad = 0.70
             const sx = w > 0.01 ? (root.width  * pad) / (w * bondLength) : 999
             const sy = h > 0.01 ? (root.height * pad) / (h * bondLength) : 999
-            // Ceiling 1.5: "fit" may shrink a large molecule to view, but must not
-            // blow a small one up to fill the page (a lone ring is not a poster).
+            // Ceiling 1.0: "fit" may shrink a large molecule to view, but must not
+            // blow a small one up past 100% physical scale.
             // Floor 0.005: allow full ±5000 model-coordinate canvases to fit in view.
-            newScale = Math.max(0.005, Math.min(1.5, Math.min(sx, sy)))
+            newScale = Math.max(0.005, Math.min(1.0, Math.min(sx, sy)))
         }
         scale = newScale
         const chemCenterX = (bb.minX + bb.maxX) / 2
@@ -1192,53 +1270,69 @@ Item {
     }
 
     // Document-driven dot grid overlay
-    Canvas {
-        id: gridCanvas
+    // Only the visible (active) tab keeps this Canvas: every inactive tab used to hold
+    // full-page Canvas backing stores + textures for each layer (~160-200 MiB per tab).
+    // The Canvas repaints from document state, so recreating it on activation loses nothing.
+    Loader {
+        id: gridCanvasLoader
         anchors.fill: parent
-        visible: root.gridVisible
-        antialiasing: true
-        renderStrategy: Canvas.Threaded
-        renderTarget: Canvas.FramebufferObject
-        onPaint: {
-            const ctx = getContext("2d")
-            ctx.clearRect(0, 0, width, height)
-            if (!root.gridVisible) return
-            let gridSize = (root.gridSpacingMm / root.docModelToMm) * root.chemScale
-            if (!(gridSize > 0)) return
-            while (gridSize < 8) gridSize *= 2
-            const dotRadius = Math.max(0.8, 1.2 * root.scale)
-            ctx.fillStyle = Theme.canvasGridColor
-            ctx.globalAlpha = 0.25
-            const startX = ((root.offsetX % gridSize) + gridSize) % gridSize
-            const startY = ((root.offsetY % gridSize) + gridSize) % gridSize
-            ctx.beginPath()
-            for (let x = startX; x < width; x += gridSize) {
-                for (let y = startY; y < height; y += gridSize) {
-                    ctx.moveTo(x + dotRadius, y)
-                    ctx.arc(x, y, dotRadius, 0, Math.PI * 2)
+        active: root.visible && root.gridVisible
+        sourceComponent: Component {
+            Canvas {
+                id: gridCanvas
+                Component.onCompleted: requestPaint()
+                anchors.fill: parent
+                visible: root.gridVisible
+                antialiasing: true
+                renderStrategy: Canvas.Threaded
+                renderTarget: Canvas.FramebufferObject
+                onPaint: {
+                    const ctx = getContext("2d")
+                    ctx.clearRect(0, 0, width, height)
+                    if (!root.gridVisible) return
+                    let gridSize = (root.gridSpacingMm / root.docModelToMm) * root.chemScale
+                    if (!(gridSize > 0)) return
+                    while (gridSize < 8) gridSize *= 2
+                    const dotRadius = Math.max(0.8, 1.2 * root.scale)
+                    ctx.fillStyle = Theme.canvasGridColor
+                    ctx.globalAlpha = 0.25
+                    const startX = ((root.offsetX % gridSize) + gridSize) % gridSize
+                    const startY = ((root.offsetY % gridSize) + gridSize) % gridSize
+                    ctx.beginPath()
+                    for (let x = startX; x < width; x += gridSize) {
+                        for (let y = startY; y < height; y += gridSize) {
+                            ctx.moveTo(x + dotRadius, y)
+                            ctx.arc(x, y, dotRadius, 0, Math.PI * 2)
+                        }
+                    }
+                    ctx.fill()
+                    ctx.globalAlpha = 1.0
                 }
             }
-            ctx.fill()
-            ctx.globalAlpha = 1.0
         }
+    }
+
+    function _requestGridPaint() {
+        const c = gridCanvasLoader.item as Canvas
+        if (c) c.requestPaint()
     }
 
     Connections {
         target: root
-        function onScaleChanged() { gridCanvas.requestPaint() }
-        function onOffsetXChanged() { gridCanvas.requestPaint() }
-        function onOffsetYChanged() { gridCanvas.requestPaint() }
-        function onWidthChanged() { gridCanvas.requestPaint() }
-        function onHeightChanged() { gridCanvas.requestPaint() }
-        function onGridVisibleChanged() { gridCanvas.requestPaint() }
-        function onGridSpacingMmChanged() { gridCanvas.requestPaint() }
-        function onDocModelToMmChanged() { gridCanvas.requestPaint() }
+        function onScaleChanged() { root._requestGridPaint() }
+        function onOffsetXChanged() { root._requestGridPaint() }
+        function onOffsetYChanged() { root._requestGridPaint() }
+        function onWidthChanged() { root._requestGridPaint() }
+        function onHeightChanged() { root._requestGridPaint() }
+        function onGridVisibleChanged() { root._requestGridPaint() }
+        function onGridSpacingMmChanged() { root._requestGridPaint() }
+        function onDocModelToMmChanged() { root._requestGridPaint() }
     }
 
     Connections {
         target: Theme
-        function onDarkCanvasActiveChanged() { gridCanvas.requestPaint() }
-        function onIsDarkChanged() { gridCanvas.requestPaint() }
+        function onDarkCanvasActiveChanged() { root._requestGridPaint() }
+        function onIsDarkChanged() { root._requestGridPaint() }
     }
 
     MoleculeLayer {
@@ -1325,12 +1419,32 @@ Item {
         }
 
         function refreshCursorShape() {
+            if (!mouse._alive) return
             const next = computeCursorShape()
             if (mouse.cursorShape !== next) mouse.cursorShape = next
         }
 
-        onMouseXChanged: Qt.callLater(refreshCursorShape)
-        onMouseYChanged: Qt.callLater(refreshCursorShape)
+        // Deferred cursor refresh. A child Timer (stopped on destruction) rather than
+        // Qt.callLater: a callLater queued by the last mouse/viewport change before a tab
+        // closes ran after the canvas's QML context was torn down ("invalid context",
+        // "computeCursorShape is not a function").
+        property bool _alive: true
+        Timer {
+            id: cursorRefreshTimer
+            interval: 0
+            repeat: false
+            onTriggered: mouse.refreshCursorShape()
+        }
+        function scheduleCursorRefresh() {
+            if (mouse._alive) cursorRefreshTimer.restart()
+        }
+        Component.onDestruction: {
+            mouse._alive = false
+            cursorRefreshTimer.stop()
+        }
+
+        onMouseXChanged: scheduleCursorRefresh()
+        onMouseYChanged: scheduleCursorRefresh()
         onPanningChanged: refreshCursorShape()
         onMovingTextChanged: refreshCursorShape()
         onRotatingSelectionChanged: refreshCursorShape()
@@ -1342,10 +1456,10 @@ Item {
             function onCurrentToolChanged() { mouse.refreshCursorShape() }
             function onSelectedImageIdChanged() { mouse.refreshCursorShape() }
             function onSelectedTextIdChanged() { mouse.refreshCursorShape() }
-            function onScaleChanged() { Qt.callLater(mouse.refreshCursorShape) }
-            function onOffsetXChanged() { Qt.callLater(mouse.refreshCursorShape) }
-            function onOffsetYChanged() { Qt.callLater(mouse.refreshCursorShape) }
-            function on_RenderVersionChanged() { Qt.callLater(mouse.refreshCursorShape) }
+            function onScaleChanged() { mouse.scheduleCursorRefresh() }
+            function onOffsetXChanged() { mouse.scheduleCursorRefresh() }
+            function onOffsetYChanged() { mouse.scheduleCursorRefresh() }
+            function on_RenderVersionChanged() { mouse.scheduleCursorRefresh() }
         }
 
         property real pressX: 0
@@ -1520,6 +1634,7 @@ Item {
 
         onPressed: (m) => {
             if (inlineTextEditor.active) root.commitInlineTextEdit()
+            if (inlineFormulaEditor.active) root.cancelInlineFormulaEdit()
             root._commitNudge()
             root.forceActiveFocus()
             const hasActiveGesture = panning || isDragging || isAppControllerDragging ||
@@ -1900,6 +2015,10 @@ Item {
                     const cP = canvasToChem(m.x, m.y)
                     if (hitText !== null) {
                         root.startInlineTextEdit(hitText)
+                    } else if (currentTool === "TEXT" && hitAtom !== null) {
+                        root.startInlineFormulaEdit(hitAtom)
+                    } else if (currentTool === "TEXT" && (m.modifiers & Qt.ShiftModifier) !== 0) {
+                        root.startInlineFormulaAtPoint(cP.x, cP.y)
                     } else {
                         let defaultText = ""
                         let defBold = false
@@ -2554,6 +2673,10 @@ Item {
         property var _hitAtom: null
 
         MenuItem {
+            text: "Edit Atom / Formula\u2026"
+            onTriggered: if (atomContextMenu._hitAtom !== null) root.startInlineFormulaEdit(atomContextMenu._hitAtom)
+        }
+        MenuItem {
             text: "Properties…"
             onTriggered: if (atomContextMenu._hitAtom !== null) sketch.requestAtomProperties(resolveHitAtom(atomContextMenu._hitAtom))
         }
@@ -2618,10 +2741,27 @@ Item {
     Menu {
         id: textContextMenu
         property var _hitText: null
+        readonly property var _hitFormulaInfo: (_hitText !== null && sketch)
+            ? sketch.identifyFormulaText(String(_hitText.content || ""), true)
+            : ({ valid: false })
 
         MenuItem {
             text: "Edit Text"
             onTriggered: if (textContextMenu._hitText !== null) root.startInlineTextEdit(textContextMenu._hitText)
+        }
+        MenuItem {
+            text: "Toggle Formula Subscripts"
+            visible: !!(textContextMenu._hitFormulaInfo && textContextMenu._hitFormulaInfo.valid &&
+                        textContextMenu._hitFormulaInfo.formattedDisplay !== textContextMenu._hitFormulaInfo.rawNormalized)
+            height: visible ? implicitHeight : 0
+            onTriggered: if (textContextMenu._hitText !== null) root.toggleFormulaTextFormatting(textContextMenu._hitText.id)
+        }
+        MenuItem {
+            text: "Expand to 2D Structure"
+            visible: !!(textContextMenu._hitFormulaInfo && textContextMenu._hitFormulaInfo.valid &&
+                        textContextMenu._hitFormulaInfo.canExpand2D)
+            height: visible ? implicitHeight : 0
+            onTriggered: if (textContextMenu._hitText !== null) root.expandFormulaTextTo2D(textContextMenu._hitText.id)
         }
         MenuItem {
             text: "Copy Text"
@@ -2843,6 +2983,16 @@ Item {
         canvas: root
         onCommitRequested: root.commitInlineTextEdit()
         onCancelRequested: root.cancelInlineTextEdit()
+    }
+
+    InlineFormulaEditor {
+        id: inlineFormulaEditor
+        canvas: root
+        onApplied: {
+            root.refresh()
+            root.forceActiveFocus()
+        }
+        onCancelled: root.forceActiveFocus()
     }
 
     TextFormatBar {

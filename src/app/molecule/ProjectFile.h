@@ -7,6 +7,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include "DrawingStyle.h"
+#include "ExtensionData.h"
 #include "PageSettings.h"
 
 // Versioned .qtsketch project file format
@@ -98,7 +99,8 @@ public:
                                           const EditableMolecule& molecule,
                                           const DrawingStyle& drawingStyle,
                                           const PageSettings& pageSettings,
-                                          const BiopolymerState& biopolymerState);
+                                          const BiopolymerState& biopolymerState,
+                                          const QList<StructureAnnotationLink>& annotationLinks = {});
 
     // Load a document from .qtsketch format
     // Returns empty string on success, error message on failure
@@ -113,7 +115,8 @@ public:
                                            EditableMolecule& molecule,
                                            DrawingStyle& drawingStyle,
                                            PageSettings& pageSettings,
-                                           BiopolymerState& biopolymerState);
+                                           BiopolymerState& biopolymerState,
+                                           QList<StructureAnnotationLink>* outAnnotationLinks = nullptr);
 
     // Serialize document to JSON (for autosave/recovery)
     static QJsonObject toJson(const EditableMolecule& molecule,
@@ -124,7 +127,8 @@ public:
     static QJsonObject toJsonWithBiopolymer(const EditableMolecule& molecule,
                                             const DrawingStyle& drawingStyle,
                                             const PageSettings& pageSettings,
-                                            const BiopolymerState& biopolymerState);
+                                            const BiopolymerState& biopolymerState,
+                                            const QList<StructureAnnotationLink>& annotationLinks = {});
 
     // Deserialize document from JSON
     // Returns true on success, false on failure
@@ -139,7 +143,8 @@ public:
                                        EditableMolecule& molecule,
                                        DrawingStyle& drawingStyle,
                                        PageSettings& pageSettings,
-                                       BiopolymerState& biopolymerState);
+                                       BiopolymerState& biopolymerState,
+                                       QList<StructureAnnotationLink>* outAnnotationLinks = nullptr);
 
     // Check if a file is a valid .qtsketch file
     static bool isValidProjectFile(const QString& filePath);
@@ -165,7 +170,8 @@ public:
         EditableMolecule& molecule,
         DrawingStyle& drawingStyle,
         PageSettings& pageSettings,
-        BiopolymerState& biopolymerState);
+        BiopolymerState& biopolymerState,
+        QList<StructureAnnotationLink>* outAnnotationLinks = nullptr);
 
     static bool recoverChemistryOnlyFromJson(
         const QJsonObject& json,
@@ -173,14 +179,16 @@ public:
         DrawingStyle& drawingStyle,
         PageSettings& pageSettings,
         BiopolymerState& biopolymerState,
-        QString* outError = nullptr);
+        QString* outError = nullptr,
+        QList<StructureAnnotationLink>* outAnnotationLinks = nullptr);
 
     static QString recoverChemistryOnly(
         const QString& filePath,
         EditableMolecule& molecule,
         DrawingStyle& drawingStyle,
         PageSettings& pageSettings,
-        BiopolymerState& biopolymerState);
+        BiopolymerState& biopolymerState,
+        QList<StructureAnnotationLink>* outAnnotationLinks = nullptr);
 
     static int recoverChemistryIntoFreshTab(
         BiopolymerTabHost& host,

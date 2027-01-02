@@ -225,16 +225,19 @@ TaskDialog {
     ColumnLayout {
         width: parent.width
         height: parent.height
-        spacing: 10
+        spacing: 8
 
         // Top toolbar strip
         RowLayout {
             Layout.fillWidth: true
-            spacing: 10
+            spacing: 8
 
             TextField {
                 id: searchField
-                Layout.preferredWidth: 290
+                Layout.preferredWidth: 280
+                implicitHeight: 28
+                topPadding: 3
+                bottomPadding: 3
                 placeholderText: "Search templates (e.g. Alanine, Boc, Indole, THF)…"
                 font.pixelSize: Theme.fontSizeBody
                 onTextChanged: root.rebuildFilteredItems()
@@ -252,6 +255,9 @@ TaskDialog {
                 id: searchAllCheck
                 visible: searchField.text.trim().length > 0
                 checked: true
+                implicitHeight: 24
+                topPadding: 1
+                bottomPadding: 1
                 text: "Search all categories"
                 font.pixelSize: Theme.fontSizeLabel
                 onToggled: root.rebuildFilteredItems()
@@ -284,6 +290,9 @@ TaskDialog {
 
             Button {
                 text: "Save Selection as Template…"
+                implicitHeight: 28
+                topPadding: 3
+                bottomPadding: 3
                 visible: !!root.win
                 onClicked: {
                     if (root.win) root.win.saveSelectionAsTemplate()
@@ -321,7 +330,7 @@ TaskDialog {
                         required property var modelData
                         required property int index
                         width: categoryList.width
-                        height: 32
+                        height: 30
                         hoverEnabled: true
 
                         readonly property bool isCurrent: root.activeCategoryId === modelData.id &&

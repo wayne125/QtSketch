@@ -65,19 +65,19 @@ TaskDialog {
     }
 
     ColumnLayout {
-        anchors { fill: parent; margins: 8 }
-        spacing: 10
+        width: parent.width
+        spacing: 6
 
         Label {
             id: titleLabel
-            font { pixelSize: 13; bold: true }
+            font { family: Theme.fontFamily; pixelSize: 13; weight: Font.DemiBold }
             color: Theme.textPrimary
         }
 
         GridLayout {
             columns: 3
             columnSpacing: 8
-            rowSpacing: 10
+            rowSpacing: 6
             Layout.fillWidth: true
 
             Label { text: "Isotope:"; color: Theme.textSecondary; font.pixelSize: 12 }
@@ -85,18 +85,24 @@ TaskDialog {
                 id: isotopeBox
                 from: 0; to: 300; value: 0
                 editable: true
-                Layout.preferredWidth: 156
+                implicitHeight: 28
+                topPadding: 3
+                bottomPadding: 3
+                Layout.preferredWidth: 150
                 textFromValue: function(v) { return v === 0 ? "natural" : v.toString() }
                 valueFromText: function(t) { return t === "natural" ? 0 : (parseInt(t) || 0) }
             }
             Label {
                 text: isotopeBox.value === 0 ? "" : ("Mass: " + isotopeBox.value)
-                color: Theme.textSecondary; font.pixelSize: 10
+                color: Theme.textSecondary; font.pixelSize: 11
             }
 
             Label { text: "Radical:"; color: Theme.textSecondary; font.pixelSize: 12 }
             ComboBox {
                 id: radicalCombo
+                implicitHeight: 28
+                topPadding: 3
+                bottomPadding: 3
                 model: ["None", "Monoradical  ·", "Singlet  ↑↓", "Triplet  ↑↑"]
                 Layout.columnSpan: 2
                 Layout.fillWidth: true
@@ -105,6 +111,9 @@ TaskDialog {
             Label { text: "Valence:"; color: Theme.textSecondary; font.pixelSize: 12 }
             ComboBox {
                 id: valenceCombo
+                implicitHeight: 28
+                topPadding: 3
+                bottomPadding: 3
                 model: ["Auto", "0", "1", "2", "3", "4", "5", "6", "7", "8"]
                 Layout.columnSpan: 2
                 Layout.fillWidth: true
@@ -113,7 +122,7 @@ TaskDialog {
 
         Label {
             text: "Tip: isotope 0 = natural abundance, radical 0 = no radical, valence Auto = computed."
-            font.pixelSize: 10
+            font.pixelSize: 11
             color: Theme.textSecondary
             wrapMode: Text.WordWrap
             Layout.fillWidth: true

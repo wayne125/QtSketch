@@ -57,7 +57,11 @@ public:
     Q_INVOKABLE void enumerateTautomers(const QString &molfile);
     Q_INVOKABLE void canonicalTautomer(const QString &molfile);
     Q_INVOKABLE void enumerateStereoisomers(const QString &molfile);
-    Q_INVOKABLE void resolveNameToStructure(const QString &name, bool allowOnlinePubChem = false);
+    Q_INVOKABLE void resolveNameToStructure(const QString &name, bool allowOnlinePubChem = false, int requestId = 0);
+    Q_INVOKABLE void identifyNameOrFormula(const QString &query, bool allowOnlinePubChem = false, int requestId = 0);
+    Q_INVOKABLE void layoutCandidateSmiles(const QString &smiles, const QString &title = QString(), int requestId = 0);
+    Q_INVOKABLE void cancelActiveNameLookups() { abortActivePubChemReplies(); }
+    Q_INVOKABLE QString classifyNameOrFormulaInput(const QString &query) const;
     Q_INVOKABLE void calcProperties(const QString &molfile, int requestId);
     Q_INVOKABLE void calcStereoDescriptors(const QString &molfile, int requestId);
     Q_INVOKABLE void checkStructure(const QString &molfile, int requestId);
@@ -113,7 +117,10 @@ Q_SIGNALS:
     void tautomersReady(int count, const QString &note, const QString &error);
     void canonicalTautomerFinished(const QString &result, const QString &error);
     void stereoisomersReady(int count, const QString &note, const QString &error);
-    void nameToStructureFinished(const QString &molfile, const QString &source, const QString &error);
+    void nameToStructureFinished(const QString &molfile, const QString &source, const QString &error, int requestId = 0);
+    void nameOrFormulaIdentified(const QVariantList &candidates, const QString &directMolfile,
+                                 const QString &resolvedTitle, const QString &source,
+                                 const QString &error, int requestId = 0);
     void propertiesReady(int requestId, double mw, double mono, const QString &mf,
                          int atoms, int bonds,
                          double tpsa, double logp, int hba, int hbd, int rotBonds,

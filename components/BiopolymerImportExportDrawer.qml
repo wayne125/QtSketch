@@ -37,6 +37,8 @@ Rectangle {
     border.color: Theme.outline
     border.width: 1
     radius: 4
+    clip: true
+    implicitHeight: drawerCol.implicitHeight + 20
 
     signal closeRequested()
     signal importedCommitted(string mode, var sourceUrl, int newTabId)
@@ -175,10 +177,25 @@ Rectangle {
         }
     }
 
-    ColumnLayout {
+    Flickable {
+        id: drawerFlick
         anchors.fill: parent
         anchors.margins: 8
-        spacing: 6
+        clip: true
+        contentWidth: width
+        contentHeight: drawerCol.height
+        boundsBehavior: Flickable.StopAtBounds
+        interactive: contentHeight > height
+
+        ScrollBar.vertical: ScrollBar {
+            policy: drawerFlick.contentHeight > drawerFlick.height ? ScrollBar.AsNeeded : ScrollBar.AlwaysOff
+        }
+
+        ColumnLayout {
+            id: drawerCol
+            width: drawerFlick.width
+            height: Math.max(drawerFlick.height, drawerCol.implicitHeight)
+            spacing: 6
 
         RowLayout {
             Layout.fillWidth: true
@@ -287,6 +304,7 @@ Rectangle {
                 visible: root.importPreview && root.importPreview.issues && root.importPreview.issues.length > 0
                 Layout.fillWidth: true
                 Layout.preferredHeight: Math.min(72, count * 20)
+                Layout.minimumHeight: Math.min(72, count * 20)
                 clip: true
                 model: root.importPreview ? root.importPreview.issues : []
                 delegate: Label {
@@ -440,7 +458,7 @@ Rectangle {
             ScrollView {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
-                Layout.minimumHeight: 68
+                Layout.minimumHeight: 48
                 TextArea {
                     id: exportArea
                     readOnly: true
@@ -460,6 +478,7 @@ Rectangle {
             color: root.statusIsError ? Theme.error : Theme.textSecondary
             text: root.statusMessage
             elide: Text.ElideRight
+        }
         }
     }
 }

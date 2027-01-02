@@ -19,7 +19,7 @@ ColumnLayout {
     property string conflictLabel: ""
     property var tableRows: []
 
-    spacing: 10
+    spacing: 6
 
     function _profileIndex(code) {
         const vals = profileCombo.values
@@ -144,7 +144,7 @@ ColumnLayout {
     Text {
         text: "Keyboard Shortcuts"
         color: Theme.textPrimary
-        font { family: Theme.fontDisplay; pixelSize: Theme.fontSizeHeadline; bold: true }
+        font { family: Theme.fontFamily; pixelSize: Theme.fontSizeHeadline; weight: Font.DemiBold }
     }
 
     RowLayout {
@@ -155,6 +155,9 @@ ColumnLayout {
         ComboBox {
             id: profileCombo
             Layout.preferredWidth: 190
+            implicitHeight: 28
+            topPadding: 3
+            bottomPadding: 3
             readonly property var values: ["default", "chemdraw", "marvin"]
             model: ["QtSketch Default", "ChemDraw Classic", "MarvinSketch"]
             currentIndex: root._profileIndex(ShortcutRegistry.activeProfile)
@@ -168,6 +171,9 @@ ColumnLayout {
         }
         Button {
             text: "Reset Profile"
+            implicitHeight: 28
+            topPadding: 3
+            bottomPadding: 3
             onClicked: {
                 root.cancelRecording()
                 if (!ShortcutRegistry.resetProfile()) {
@@ -195,6 +201,9 @@ ColumnLayout {
         TextField {
             id: searchField
             Layout.preferredWidth: 190
+            implicitHeight: 28
+            topPadding: 3
+            bottomPadding: 3
             placeholderText: "Search actions or keys\u2026"
             text: root.filterText
             onTextEdited: root.filterText = text
@@ -268,7 +277,8 @@ ColumnLayout {
 
     Rectangle {
         Layout.fillWidth: true
-        Layout.preferredHeight: 270
+        Layout.fillHeight: true
+        Layout.minimumHeight: 190
         radius: Theme.radiusControl
         color: Theme.surface
         border.color: Theme.outline
@@ -288,7 +298,7 @@ ColumnLayout {
                 id: rowRect
                 required property var modelData
                 width: shortcutsList.width
-                height: 32
+                height: 28
                 radius: Theme.radiusControl
                 color: root.recordingId === modelData.id ? Theme.accentLight : "transparent"
 
@@ -325,8 +335,8 @@ ColumnLayout {
 
                     T.AbstractButton {
                         id: keyBtn
-                        Layout.preferredWidth: 116
-                        implicitHeight: 24
+                        Layout.preferredWidth: 112
+                        implicitHeight: 22
                         hoverEnabled: true
                         focusPolicy: Qt.TabFocus
                         Accessible.role: Accessible.Button
@@ -361,8 +371,10 @@ ColumnLayout {
 
                     Button {
                         text: "Clear"
-                        implicitWidth: 62
-                        implicitHeight: 24
+                        implicitWidth: 58
+                        implicitHeight: 22
+                        topPadding: 1
+                        bottomPadding: 1
                         leftPadding: 8
                         rightPadding: 8
                         enabled: rowRect.modelData.sequence !== ""
@@ -376,8 +388,10 @@ ColumnLayout {
 
                     Button {
                         text: "Reset"
-                        implicitWidth: 62
-                        implicitHeight: 24
+                        implicitWidth: 58
+                        implicitHeight: 22
+                        topPadding: 1
+                        bottomPadding: 1
                         leftPadding: 8
                         rightPadding: 8
                         enabled: rowRect.modelData.isModified
@@ -416,8 +430,8 @@ ColumnLayout {
     RowLayout {
         Layout.fillWidth: true
         spacing: 8
-        Button { text: "Import Keymap\u2026"; onClicked: importKeymapDialog.open() }
-        Button { text: "Export Keymap\u2026"; onClicked: exportKeymapDialog.open() }
+        Button { text: "Import Keymap\u2026"; implicitHeight: 28; topPadding: 3; bottomPadding: 3; onClicked: importKeymapDialog.open() }
+        Button { text: "Export Keymap\u2026"; implicitHeight: 28; topPadding: 3; bottomPadding: 3; onClicked: exportKeymapDialog.open() }
         Item { Layout.fillWidth: true }
     }
 }

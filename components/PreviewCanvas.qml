@@ -59,6 +59,42 @@ Canvas {
         }
     }
 
+    // Bounding box of atoms, captions and the supplied bbox (model units), or null.
+    function structureExtents(data) {
+        if (!data) return null
+        let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity
+        function add(x, y) {
+            if (x === undefined || y === undefined || isNaN(x) || isNaN(y)) return
+            if (x < minX) minX = x
+            if (x > maxX) maxX = x
+            if (y < minY) minY = y
+            if (y > maxY) maxY = y
+        }
+        if (data.bbox && data.bbox.minX !== undefined) {
+            add(data.bbox.minX, data.bbox.minY)
+            add(data.bbox.maxX, data.bbox.maxY)
+        }
+        const atoms = data.atoms || []
+        for (let i = 0; i < atoms.length; i++) add(atoms[i].x, atoms[i].y)
+        const texts = data.texts || []
+        for (let i = 0; i < texts.length; i++) add(texts[i].x, texts[i].y)
+        if (minX === Infinity) return null
+        return { minX: minX, minY: minY, maxX: maxX, maxY: maxY }
+    }
+
+    // Zoom factor (<= 1) so a structure spanning spanX x spanY model units, drawn at
+    // modelToPx with labels labelPx tall, fits availW x availH with marginPx on every side.
+    function previewFitScale(spanX, spanY, modelToPx, labelPx, availW, availH, marginPx) {
+        const needW = Math.max(0, spanX) * modelToPx + 2 * labelPx
+        const needH = Math.max(0, spanY) * modelToPx + 2 * labelPx
+        const roomW = Math.max(1, availW - 2 * marginPx)
+        const roomH = Math.max(1, availH - 2 * marginPx)
+        let fit = 1.0
+        if (needW > roomW) fit = Math.min(fit, roomW / needW)
+        if (needH > roomH) fit = Math.min(fit, roomH / needH)
+        return fit > 0 ? fit : 1.0
+    }
+
     onPaint: {
         const ctx = getContext("2d")
         ctx.clearRect(0, 0, width, height)
@@ -87,32 +123,27 @@ Canvas {
         const baseBondLen = (hasReal && currentBondLength > 0) ? currentBondLength : 1.5
         const modelToMm = (ds && ds.modelToMmScale > 0) ? ds.modelToMmScale : (5.08 / 1.5)
         const ptToModel = (25.4 / 72.0) / modelToMm
-        const basePx = previewScale * 22.0
         // Geometry follows the bond-length change exactly as Apply will (coordinates scaled
         // by new/old only when rescaling). Point sizes are physical and never scale with the
         // bond ratio: Apply leaves pt-based widths/fonts untouched.
         const geomScale = (hasReal && !rescaleExisting) ? 1.0 : (bl / baseBondLen)
+
+        // Structure extents (atoms, captions and any supplied bbox) in model units.
+        const ext = structureExtents(data)
+        const midX = ext ? (ext.minX + ext.maxX) / 2 : 0
+        const midY = ext ? (ext.minY + ext.maxY) / 2 : 0
+        // Shrink-to-fit: a structure larger than the preview at its nominal scale is zoomed
+        // out uniformly (geometry, strokes and fonts together, so proportions stay WYSIWYG)
+        // until its bounding box plus a label allowance fits with a margin on both axes.
+        const atomPt = (ds && ds.atomFontSizePt > 0) ? ds.atomFontSizePt : draftFontSize
+        const nominalBasePx = previewScale * 22.0
+        const nominalPtPx = ptToModel * nominalBasePx
+        const nominalAtomPx = Math.max(6, atomPt * nominalPtPx)
+        const fit = ext ? previewFitScale(ext.maxX - ext.minX, ext.maxY - ext.minY,
+                                          nominalBasePx * geomScale, nominalAtomPx, width, height, 12) : 1.0
+        const basePx = nominalBasePx * fit
         const modelToPx = basePx * geomScale
         const ptPx = ptToModel * basePx
-
-        let midX = 0
-        let midY = 0
-        if (data.bbox && data.bbox.minX !== undefined) {
-            midX = (data.bbox.minX + data.bbox.maxX) / 2
-            midY = (data.bbox.minY + data.bbox.maxY) / 2
-        } else if (data.texts && data.texts.length > 0) {
-            let minX = data.texts[0].x, maxX = data.texts[0].x
-            let minY = data.texts[0].y, maxY = data.texts[0].y
-            for (let i = 1; i < data.texts.length; i++) {
-                const tx = data.texts[i].x, ty = data.texts[i].y
-                if (tx < minX) minX = tx
-                if (tx > maxX) maxX = tx
-                if (ty < minY) minY = ty
-                if (ty > maxY) maxY = ty
-            }
-            midX = (minX + maxX) / 2
-            midY = (minY + maxY) / 2
-        }
 
         const colorMode = ds && ds.colorMode ? ds.colorMode : (draftMonochrome ? "monochrome" : "cpk")
         const defaultStroke = Theme.canvasStrokeColor.toString()
@@ -120,13 +151,12 @@ Canvas {
         const fgColor = (rawCustomFg && !(Theme.darkCanvasActive && Theme.isDefaultBlackColor(rawCustomFg)))
             ? rawCustomFg
             : defaultStroke
-        const lineW = Math.max(0.4, (ds && ds.lineWidthPt > 0 ? ds.lineWidthPt : draftLineWidth) * ptPx)
-        const boldHalfW = Math.max(1.0, (ds && ds.boldWidthPt > 0 ? ds.boldWidthPt : 2.0) * ptPx)
+        const lineW = Math.max(0.25, Math.max(0.4, (ds && ds.lineWidthPt > 0 ? ds.lineWidthPt : draftLineWidth) * nominalPtPx) * fit)
+        const boldHalfW = Math.max(0.5, Math.max(1.0, (ds && ds.boldWidthPt > 0 ? ds.boldWidthPt : 2.0) * nominalPtPx) * fit)
         const spacingPct = (ds && ds.bondSpacingPct > 0) ? ds.bondSpacingPct : 18.0
-        const hashSpacingPx = Math.max(2.0, (ds && ds.hashSpacingPt > 0 ? ds.hashSpacingPt : 2.5) * ptPx)
+        const hashSpacingPx = Math.max(0.5, Math.max(2.0, (ds && ds.hashSpacingPt > 0 ? ds.hashSpacingPt : 2.5) * nominalPtPx) * fit)
         const atomFam = (ds && ds.atomFontFamily) ? ds.atomFontFamily : (draftFontFamily || "Arial")
         const safeAtomFam = '"' + String(atomFam).replace(/["\\]/g, "") + '", sans-serif'
-        const atomPt = (ds && ds.atomFontSizePt > 0) ? ds.atomFontSizePt : draftFontSize
         const atomBold = !!(ds && ds.atomFontBold)
         const capFam = (ds && ds.captionFontFamily) ? ds.captionFontFamily : atomFam
         const safeCapFam = '"' + String(capFam).replace(/["\\]/g, "") + '", sans-serif'
@@ -200,19 +230,22 @@ Canvas {
             return text
         }
 
-        const atomPx = Math.max(6, atomPt * ptPx)
+        const atomPx = Math.max(1, nominalAtomPx * fit)
         ctx.font = (atomBold ? "bold " : "") + atomPx + "px " + safeAtomFam
         const labelByAtomId = {}
-        const retractByAtomId = {}
+        const retractHalfWByAtomId = {}
+        const retractHalfHByAtomId = {}
         for (let ai = 0; ai < atoms.length; ai++) {
             const a = atoms[ai]
             const lbl = atomPreviewLabel(a)
             labelByAtomId[a.id] = lbl
             if (lbl.length > 0) {
                 const halfW = ctx.measureText(lbl).width * 0.5
-                retractByAtomId[a.id] = a.isSgroup ? (halfW + 5 + marginPadPx) : (halfW + marginPadPx)
+                retractHalfWByAtomId[a.id] = a.isSgroup ? (halfW + 5 * fit + marginPadPx) : (halfW + marginPadPx)
+                retractHalfHByAtomId[a.id] = a.isSgroup ? (atomPx * 0.5 + 3 * fit + marginPadPx) : (atomPx * 0.38 + marginPadPx)
             } else {
-                retractByAtomId[a.id] = 0
+                retractHalfWByAtomId[a.id] = 0
+                retractHalfHByAtomId[a.id] = 0
             }
         }
 
@@ -231,10 +264,16 @@ Canvas {
             const rawDx = rawX2 - rawX1, rawDy = rawY2 - rawY1
             const rawLen = Math.sqrt(rawDx * rawDx + rawDy * rawDy)
             let x1 = rawX1, y1 = rawY1, x2 = rawX2, y2 = rawY2
+            let t0 = 0, t1 = 0
             if (rawLen > 0) {
                 const ux = rawDx / rawLen, uy = rawDy / rawLen
-                let r1 = retractByAtomId[a1.id] || 0
-                let r2 = retractByAtomId[a2.id] || 0
+                const absUx = Math.abs(ux), absUy = Math.abs(uy)
+                const hw1 = retractHalfWByAtomId[a1.id] || 0
+                const hh1 = retractHalfHByAtomId[a1.id] || 0
+                const hw2 = retractHalfWByAtomId[a2.id] || 0
+                const hh2 = retractHalfHByAtomId[a2.id] || 0
+                let r1 = (hw1 > 0) ? Math.min(absUx > 1e-6 ? hw1 / absUx : 1e9, absUy > 1e-6 ? hh1 / absUy : 1e9) : 0
+                let r2 = (hw2 > 0) ? Math.min(absUx > 1e-6 ? hw2 / absUx : 1e9, absUy > 1e-6 ? hh2 / absUy : 1e9) : 0
                 const maxTotalRetract = rawLen * 0.6
                 const totalRetract = r1 + r2
                 if (totalRetract > maxTotalRetract && totalRetract > 0) {
@@ -242,8 +281,10 @@ Canvas {
                     r1 *= factor
                     r2 *= factor
                 }
-                if (r1 > 0) { x1 += ux * r1; y1 += uy * r1 }
-                if (r2 > 0) { x2 -= ux * r2; y2 -= uy * r2 }
+                t0 = r1 / rawLen
+                t1 = r2 / rawLen
+                if (r1 > 0) { x1 = rawX1 + rawDx * t0; y1 = rawY1 + rawDy * t0 }
+                if (r2 > 0) { x2 = rawX2 - rawDx * t1; y2 = rawY2 - rawDy * t1 }
             }
             const dx = x2 - x1, dy = y2 - y1
             const len = Math.sqrt(dx * dx + dy * dy)
@@ -277,7 +318,7 @@ Canvas {
                 ctx.lineTo(x2, y2)
                 ctx.stroke()
                 if ((b.type === 2 || b.type === 3) && len > 0) {
-                    const off = Math.max(0.5, bl * basePx * (spacingPct / 100.0))
+                    const off = Math.max(0.5, bl * nominalBasePx * (spacingPct / 100.0)) * fit
                     const perpX = -dy / len, perpY = dx / len
                     let sign = 1
                     if (b.type === 2 && b.ringCenterX !== undefined && b.ringCenterY !== undefined) {
@@ -289,11 +330,19 @@ Canvas {
                         sign = dot >= 0 ? 1 : -1
                     }
                     const nx = perpX * off * sign, ny = perpY * off * sign
-                    const sh = (b.type === 2) ? 0.15 : 0.0
                     ctx.beginPath()
-                    ctx.moveTo(x1 + nx + dx * sh, y1 + ny + dy * sh)
-                    ctx.lineTo(x2 + nx - dx * sh, y2 + ny - dy * sh)
-                    if (b.type === 3) {
+                    if (b.type === 2) {
+                        let innerT0 = Math.max(t0, 0.15)
+                        let innerT1 = Math.max(t1, 0.15)
+                        if (innerT0 + innerT1 >= 0.85) {
+                            innerT0 = t0
+                            innerT1 = t1
+                        }
+                        ctx.moveTo(rawX1 + rawDx * innerT0 + nx, rawY1 + rawDy * innerT0 + ny)
+                        ctx.lineTo(rawX1 + rawDx * (1.0 - innerT1) + nx, rawY1 + rawDy * (1.0 - innerT1) + ny)
+                    } else {
+                        ctx.moveTo(x1 + nx, y1 + ny)
+                        ctx.lineTo(x2 + nx, y2 + ny)
                         ctx.moveTo(x1 - nx, y1 - ny)
                         ctx.lineTo(x2 - nx, y2 - ny)
                     }
@@ -315,14 +364,14 @@ Canvas {
             if (a.isSgroup) {
                 const tw = ctx.measureText(text).width
                 ctx.fillStyle = paperBg
-                ctx.fillRect(x - tw * 0.5 - 4, y - atomPx * 0.55, tw + 8, atomPx * 1.1)
+                ctx.fillRect(x - tw * 0.5 - 4 * fit, y - atomPx * 0.55, tw + 8 * fit, atomPx * 1.1)
             }
             ctx.fillStyle = (colorMode === "cpk") ? Theme.getCanvasElementColor(sym, a.color) : fgColor
             ctx.fillText(text, x, y)
         }
 
         // Draw displaced CIP labels beside outgoing wedge/hash bonds for skeletal bare chiral carbons
-        const cipPx = Math.max(7, Math.round(atomPx * 0.78))
+        const cipPx = Math.max(1, Math.round(Math.max(7, nominalAtomPx * 0.78) * fit))
         ctx.font = "bold " + cipPx + "px " + safeAtomFam
         ctx.textAlign = "center"
         ctx.textBaseline = "middle"
@@ -334,7 +383,7 @@ Canvas {
             if (!dispCip || !dir) continue
             const perpX = -dir.y, perpY = dir.x
             const cipW = ctx.measureText(dispCip).width
-            const cipOff = Math.max(7, atomPx * 0.75) + Math.max(0, (cipW - cipPx) * 0.45)
+            const cipOff = Math.max(7, nominalAtomPx * 0.75) * fit + Math.max(0, (cipW - cipPx) * 0.45)
             ctx.fillText(dispCip, toX(a.x) + perpX * cipOff, toY(a.y) + perpY * cipOff)
         }
 
@@ -345,7 +394,8 @@ Canvas {
                 const t = data.texts[ti]
                 const fam = (t.fontFamily && t.fontFamily.length > 0) ? ('"' + String(t.fontFamily).replace(/["\\]/g, "") + '", sans-serif') : safeCapFam
                 const pt = (t.fontSize && t.fontSize > 0) ? t.fontSize : capPt
-                const px = Math.max(6, pt * ptPx)
+                const nominalCapPx = Math.max(6, pt * nominalPtPx)
+                const px = Math.max(1, nominalCapPx * fit)
                 const isB = (t.bold !== undefined) ? !!t.bold : capBold
                 ctx.font = (t.italic ? "italic " : "") + (isB ? "bold " : "") + px + "px " + fam
                 const rawTextCol = (t.color && String(t.color).length > 0) ? String(t.color) : ""
@@ -374,7 +424,7 @@ Canvas {
                     const ly = ty + li * px * 1.25
                     ctx.fillText(lines[li], lx, ly)
                     if (t.underline && lw > 0) {
-                        ctx.lineWidth = Math.max(1, px * 0.07)
+                        ctx.lineWidth = Math.max(0.5, Math.max(1, nominalCapPx * 0.07) * fit)
                         ctx.beginPath()
                         ctx.moveTo(lx, ly + px * 1.08)
                         ctx.lineTo(lx + lw, ly + px * 1.08)

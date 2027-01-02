@@ -148,6 +148,11 @@ function _assignKeys(components) {
             const dup = minCounts[base] || 0
             minCounts[base] = dup + 1
             keys.push(dup === 0 ? base : (base + ":" + String(dup)))
+        } else if (typeof c.textId === "number" && isFinite(c.textId) && c.textId >= 0) {
+            const base = "text:" + String(c.textId)
+            const dup = minCounts[base] || 0
+            minCounts[base] = dup + 1
+            keys.push(dup === 0 ? base : (base + ":" + String(dup)))
         } else {
             const base = String(c.role || "Reactant") + ":" + String(c.formula || "")
             const ord = counts[base] || 0
@@ -264,8 +269,10 @@ function reconcileState(components, state) {
     const list = components || []
     const st = _cloneState(state)
     const keys = _assignKeys(list)
-    const hasAtomIdComponents = list.some(function(c) { return _minAtomId(c.atomIds) !== null })
-    if (!hasAtomIdComponents) return st
+    const hasStableIdComponents = list.some(function(c) {
+        return _minAtomId(c.atomIds) !== null || (typeof c.textId === "number" && isFinite(c.textId) && c.textId >= 0)
+    })
+    if (!hasStableIdComponents) return st
 
     const claimedComp = {}
     const claimedEntry = {}

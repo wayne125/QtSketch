@@ -37,6 +37,9 @@ Item {
         TextField {
             id: renameInput
             width: parent.width
+            implicitHeight: 28
+            topPadding: 3
+            bottomPadding: 3
             Keys.onReturnPressed: renameDialog.accept()
         }
         onOpened: {
@@ -73,10 +76,10 @@ Item {
 
         ColumnLayout {
             width: parent.width
-            spacing: 8
+            spacing: 6
 
             RowLayout {
-                spacing: 8
+                spacing: 6
                 Button {
                     text: "B"
                     font.bold: true
@@ -86,7 +89,10 @@ Item {
                         restoreMode: Binding.RestoreNone
                     }
                     onToggled: textDialog.isBold = checked
-                    implicitWidth: 32
+                    implicitWidth: 30
+                    implicitHeight: 28
+                    topPadding: 2
+                    bottomPadding: 2
                 }
                 Button {
                     text: "I"
@@ -97,7 +103,10 @@ Item {
                         restoreMode: Binding.RestoreNone
                     }
                     onToggled: textDialog.isItalic = checked
-                    implicitWidth: 32
+                    implicitWidth: 30
+                    implicitHeight: 28
+                    topPadding: 2
+                    bottomPadding: 2
                 }
                 Button {
                     text: "U"
@@ -108,19 +117,25 @@ Item {
                         restoreMode: Binding.RestoreNone
                     }
                     onToggled: textDialog.isUnderline = checked
-                    implicitWidth: 32
+                    implicitWidth: 30
+                    implicitHeight: 28
+                    topPadding: 2
+                    bottomPadding: 2
                 }
             }
 
             TextArea {
                 id: textDialogInput
                 Layout.fillWidth: true
-                Layout.preferredHeight: 80
+                Layout.preferredHeight: 76
                 wrapMode: TextArea.Wrap
                 placeholderText: "Annotation text…"
             }
             Button {
                 text: "Delete Text"
+                implicitHeight: 28
+                topPadding: 3
+                bottomPadding: 3
                 visible: textDialog.textId >= 0
                 onClicked: {
                     const sk = (textDialog.targetDocId >= 0 ? DocumentManager.documentFor(textDialog.targetDocId) : null) || win.activeSketch
@@ -181,13 +196,14 @@ Item {
         property string reportText: ""
 
         ScrollView {
-            width: Theme.dialogWidthLarge - 30
-            height: Math.min(300, checkResultContent.implicitHeight + 20)
+            width: parent.width
+            height: Math.min(300, Math.max(44, checkResultContent.implicitHeight + 16))
             clip: true
+            contentWidth: availableWidth
 
             Text {
                 id: checkResultContent
-                width: Theme.dialogWidthLarge - 40
+                width: parent.width
                 text: {
                     const r = checkResultDialog.reportText
                     if (!r || r === "{}") return "No issues found."
@@ -206,7 +222,7 @@ Item {
                     }
                 }
                 color: Theme.textPrimary
-                font { pixelSize: Theme.fontSizeBody; family: Theme.fontDisplay }
+                font { pixelSize: Theme.fontSizeBody; family: Theme.fontFamily }
                 wrapMode: Text.WordWrap
             }
         }
@@ -221,6 +237,9 @@ Item {
         TextField {
             id: smilesInput
             width: parent.width
+            implicitHeight: 28
+            topPadding: 3
+            bottomPadding: 3
             placeholderText: "e.g. c1ccccc1 or CC(=O)Oc1ccccc1C(=O)O"
             Keys.onReturnPressed: smilesDialog.accept()
         }
@@ -261,6 +280,9 @@ Item {
         TextField {
             id: similarityRefInput
             width: parent.width
+            implicitHeight: 28
+            topPadding: 3
+            bottomPadding: 3
             placeholderText: "Reference SMILES, e.g. c1ccccc1"
             Keys.onReturnPressed: similarityDialog.accept()
         }
@@ -284,6 +306,9 @@ Item {
         TextField {
             id: ionizePhInput
             width: parent.width
+            implicitHeight: 28
+            topPadding: 3
+            bottomPadding: 3
             placeholderText: "pH, e.g. 7.4"
             validator: DoubleValidator { bottom: 0; top: 14; decimals: 2 }
             Keys.onReturnPressed: ionizeDialog.accept()
@@ -313,6 +338,9 @@ Item {
             TextField {
                 Layout.fillWidth: true
                 id: inchiLoadInput
+                implicitHeight: 28
+                topPadding: 3
+                bottomPadding: 3
                 placeholderText: "InChI=1S/C6H6/c1-2-4-6-5-3-1/h1-6H"
                 Keys.onReturnPressed: inchiLoadDialog.accept()
             }
@@ -349,90 +377,34 @@ Item {
         }
     }
 
-    TaskDialog {
+    NameToStructureDialog {
         id: nameToStructureDialog
-        title: "Name \u2192 Structure"
-        standardButtons: Dialog.Ok | Dialog.Cancel
-        width: Theme.dialogWidthMedium
-
-        ColumnLayout {
-            width: parent.width
-            spacing: 8
-
-            TextField {
-                id: nameToStructureInput
-                Layout.fillWidth: true
-                placeholderText: "e.g. aspirin, THF, caffeine, heptane, or IUPAC name"
-                Keys.onReturnPressed: nameToStructureDialog.accept()
-            }
-
-            CheckBox {
-                id: pubchemFallbackCheck
-                text: "Allow online PubChem lookup if offline parser cannot resolve"
-                enabled: !AppPreferencesService.strictOfflineMode
-                checked: !AppPreferencesService.strictOfflineMode && AppPreferencesService.allowPubChemNameLookup
-                onToggled: {
-                    AppPreferencesService.allowPubChemNameLookup = checked
-                    if (win && win.uiSettings) win.uiSettings.allowPubChemNameLookup = checked
-                }
-            }
-
-            Text {
-                Layout.fillWidth: true
-                visible: AppPreferencesService.strictOfflineMode
-                textFormat: Text.PlainText
-                wrapMode: Text.WordWrap
-                text: "Disabled by Strict Offline Mode in Options"
-                color: Theme.caution
-                font.pixelSize: Theme.fontSizeCaption
-            }
-
-            Text {
-                Layout.fillWidth: true
-                textFormat: Text.PlainText
-                wrapMode: Text.WordWrap
-                text: "Checks the bundled offline dictionary and Indigo name parser first. When enabled above, unresolved names are sent to pubchem.ncbi.nlm.nih.gov over HTTPS."
-                color: Theme.textSecondary
-                font.pixelSize: Theme.fontSizeCaption
-            }
-        }
-
-        onOpened: {
-            nameToStructureInput.text = ""
-            pubchemFallbackCheck.checked = !AppPreferencesService.strictOfflineMode && AppPreferencesService.allowPubChemNameLookup
-            nameToStructureInput.forceActiveFocus()
-        }
-        onAccepted: {
-            const name = nameToStructureInput.text.trim()
-            if (name && win.beginJob()) {
-                win._loadInputLabel = "Name \u2192 Structure"
-                win.tagAsync("load_input")
-                win.indigoSvc.resolveNameToStructure(name, AppPreferencesService.effectiveOnlineLookupAllowed)
-            }
-        }
+        win: root.win
     }
 
     TaskDialog {
         id: shortcutsDialog
         title: "Keyboard Shortcuts"
         standardButtons: Dialog.Ok
-        width: Theme.dialogWidthMedium
-        height: 460
+        width: 460
+        height: 480
 
         ColumnLayout {
-            width: 380
+            anchors.fill: parent
             spacing: 8
 
             ScrollView {
                 Layout.fillWidth: true
-                Layout.preferredHeight: Math.min(340, shortcutsGrid.implicitHeight + 8)
+                Layout.fillHeight: true
                 clip: true
+                contentWidth: availableWidth
+                ScrollBar.vertical.policy: ScrollBar.AsNeeded
 
                 Grid {
                     id: shortcutsGrid
                     columns: 2
                     columnSpacing: 16
-                    rowSpacing: 4
+                    rowSpacing: 3
 
                     Repeater {
                         model: {
@@ -465,8 +437,8 @@ Item {
                             textFormat: Text.PlainText
                             color: modelData.isKey ? Theme.textSecondary : Theme.textPrimary
                             font {
-                                pixelSize: Theme.fontSizeBody
-                                family: modelData.isKey ? Theme.fontMono : Theme.fontDisplay
+                                pixelSize: Theme.fontSizeLabel
+                                family: modelData.isKey ? Theme.fontMono : Theme.fontFamily
                             }
                         }
                     }
@@ -475,6 +447,9 @@ Item {
 
             Button {
                 text: "Customize in Options\u2026"
+                implicitHeight: 28
+                topPadding: 3
+                bottomPadding: 3
                 onClicked: {
                     shortcutsDialog.close()
                     win.openAppOptions(4)
@@ -506,8 +481,8 @@ Item {
         }
 
         ColumnLayout {
-            width: parent.width
-            spacing: 8
+            anchors.fill: parent
+            spacing: 6
 
             RowLayout {
                 Layout.fillWidth: true
@@ -518,12 +493,15 @@ Item {
                     Layout.fillWidth: true
                     text: "Another tab is active. Switch back to load a result."
                     color: Theme.textSecondary
-                    font { pixelSize: Theme.fontSizeLabel; family: Theme.fontDisplay }
+                    font { pixelSize: Theme.fontSizeLabel; family: Theme.fontFamily }
                     wrapMode: Text.WordWrap
                 }
 
                 Button {
                     text: "Switch to Source Tab"
+                    implicitHeight: 28
+                    topPadding: 3
+                    bottomPadding: 3
                     enabled: !!DocumentManager.documentFor(win._rgroupResultsDocId)
                     onClicked: DocumentManager.activeDocId = win._rgroupResultsDocId
                 }
@@ -532,16 +510,16 @@ Item {
             ListView {
                 id: rgroupResultsList
                 Layout.fillWidth: true
-                Layout.preferredHeight: Math.min(300, Math.max(44, count * 44))
+                Layout.fillHeight: true
                 clip: true
                 model: win._rgroupPerMoleculeResults || []
-                spacing: 4
+                spacing: 3
                 ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
                 delegate: Rectangle {
                     required property var modelData
                     required property int index
                     width: ListView.view.width
-                    height: 40
+                    height: 34
                     color: mouseArea.containsMouse ? Theme.hover : Theme.surface
                     border.color: Theme.outline
                     border.width: 1
@@ -559,19 +537,23 @@ Item {
 
                     RowLayout {
                         anchors.fill: parent
-                        anchors.margins: 8
+                        anchors.leftMargin: 8
+                        anchors.rightMargin: 6
                         spacing: 8
 
                         Label {
                             Layout.fillWidth: true
                             text: modelData.label || ("Record " + ((modelData.index !== undefined) ? (modelData.index + 1) : (index + 1)))
                             color: Theme.textPrimary
-                            font { pixelSize: Theme.fontSizeBody; family: Theme.fontDisplay }
+                            font { pixelSize: Theme.fontSizeBody; family: Theme.fontFamily }
                             elide: Text.ElideRight
                         }
 
                         Button {
                             text: "Load"
+                            implicitHeight: 24
+                            topPadding: 2
+                            bottomPadding: 2
                             onClicked: {
                                 if (rgroupPerMoleculeResultsDialog.loadResult(modelData.molfile))
                                     rgroupPerMoleculeResultsDialog.close()

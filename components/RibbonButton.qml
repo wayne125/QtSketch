@@ -152,9 +152,13 @@ T.AbstractButton {
             Text {
                 Layout.alignment: Qt.AlignHCenter
                 textFormat: Text.PlainText
-                text: (!root.showSplit && root.hasDropdown)
-                    ? (root._wrapTwoLines(root.label) + " \u25BE")
-                    : root._wrapTwoLines(root.label)
+                // A large split button's caret zone takes the label's second line, so its
+                // label stays on one line ("Explicit H" wrapped and was clipped by the caret).
+                text: root.showSplit
+                    ? root.label
+                    : (root.hasDropdown
+                       ? (root._wrapTwoLines(root.label) + " \u25BE")
+                       : root._wrapTwoLines(root.label))
                 color: !root.enabled ? Theme.textTertiary
                        : root.activeState ? Theme.accent : Theme.textPrimary
                 horizontalAlignment: Text.AlignHCenter

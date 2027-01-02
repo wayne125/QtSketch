@@ -28,7 +28,7 @@ Row {
             readonly property bool isLast: seg.index === root.model.length - 1
 
             implicitWidth: segText.implicitWidth + 16
-            implicitHeight: 28
+            implicitHeight: 26
             hoverEnabled: true
             focusPolicy: Qt.TabFocus
 
@@ -58,8 +58,8 @@ Row {
                 text: seg.modelData
                 horizontalAlignment: Text.AlignHCenter
                 verticalAlignment: Text.AlignVCenter
-                color: seg.isSelected ? Theme.surface : Theme.textPrimary
-                font { pixelSize: Theme.fontSizeLabel; family: Theme.fontDisplay; bold: seg.isSelected }
+                color: seg.isSelected ? (Theme.isDark ? "#0F1419" : "#FFFFFF") : Theme.textPrimary
+                font { pixelSize: Theme.fontSizeLabel; family: Theme.fontFamily; weight: seg.isSelected ? Font.DemiBold : Font.Normal }
             }
 
             FocusRing {

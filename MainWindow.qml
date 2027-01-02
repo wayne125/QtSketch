@@ -42,8 +42,9 @@ ApplicationWindow {
     palette.light: Theme.hover
     palette.mid: Theme.outline
     palette.dark: Theme.outline
+    palette.accent: Theme.accent
     palette.highlight: Theme.accent
-    palette.highlightedText: "#FFFFFF"
+    palette.highlightedText: Theme.isDark ? "#0F1419" : "#FFFFFF"
 
     // Fluent's SmokeFillColorDefault: the scrim behind a modal content dialog.
     Overlay.modal: Rectangle { color: Theme.smokeFill }
@@ -1255,7 +1256,7 @@ ApplicationWindow {
             const c = window.canvasForDocId(docId)
             // Never interrupt active inline text editing or canvas gestures.
             const ma = c ? c.mouseArea : null
-            const gestureActive = !!(c && (c.isEditingText || c.textGestureActive || c._nudgePending ||
+            const gestureActive = !!(c && (c.isEditingText || (c.visible && c.isEditingFormula) || c.textGestureActive || c._nudgePending ||
                 (ma && (ma.isDragging || ma.rotatingSelection || ma.resizingSelection ||
                         ma.movingImage || ma.isAppControllerDragging || ma.movingSelection))))
             if (gestureActive) {
@@ -1755,18 +1756,22 @@ ApplicationWindow {
                 }
                 if (isLoadInput) window._asyncTags["load_input"] = null
             }
-            function onNameToStructureFinished(newMol, source, error) {
+            function onNameToStructureFinished(newMol, source, error, requestId) {
+                if (!taskDialogsGroup.nameToStructureDialog.isActiveRequest(requestId)) return
                 window.isProcessing = false
                 if (newMol) {
-                    window.applyJobResult("load_input", "Name \u2192 Structure", newMol)
+                    taskDialogsGroup.nameToStructureDialog.handleDirectFinish(true, "", requestId)
+                    window.applyJobResult("load_input", "Name / Formula \u2192 Structure", newMol)
                     window._asyncTags["load_input"] = null
                 } else {
                     window._asyncTags["load_input"] = null
-                    messageDialogsGroup.workerErrorDialog.errorText =
-                        "Name \u2192 Structure: " + (error || "Could not resolve chemical name.")
-                    messageDialogsGroup.workerErrorDialog.severe = false
-                    messageDialogsGroup.workerErrorDialog.open()
+                    taskDialogsGroup.nameToStructureDialog.handleDirectFinish(
+                        false, error || "Could not resolve chemical name or formula.", requestId)
                 }
+            }
+            function onNameOrFormulaIdentified(candidates, directMolfile, resolvedTitle, source, error, requestId) {
+                taskDialogsGroup.nameToStructureDialog.handleIdentificationResult(
+                    candidates, directMolfile, resolvedTitle, source, error, requestId)
             }
             function onCommonScaffoldFinished(result, error) {
                 window.isProcessing = false
@@ -3284,6 +3289,10 @@ ApplicationWindow {
                                         anchors.fill: parent
                                         visible: modelData === DocumentManager.activeDocId
                                         sketch: DocumentManager.documentFor(modelData)
+                                        viewportItem: scrollView
+                                        viewportScrollX: scrollView.contentItem ? scrollView.contentItem.contentX : 0
+                                        viewportScrollY: scrollView.contentItem ? scrollView.contentItem.contentY : 0
+                                        viewportZoom: window.zoomLevel
 
                                         onIsDirtyChanged: {
                                             var d = window.dirtyDocs
@@ -3297,6 +3306,11 @@ ApplicationWindow {
                                         }
                                         onIsEditingTextChanged: {
                                             if (!isEditingText && window._pendingInPlaceAutoSave) {
+                                                window._retryPendingAutoSaveIfIdle()
+                                            }
+                                        }
+                                        onIsEditingFormulaChanged: {
+                                            if (!isEditingFormula && window._pendingInPlaceAutoSave) {
                                                 window._retryPendingAutoSaveIfIdle()
                                             }
                                         }
@@ -3578,7 +3592,10 @@ ApplicationWindow {
             onVisibleChanged: if (visible) { window.stoichiometryPanelVisible = false; window.msPanelVisible = false }
             Layout.fillWidth: true
             Layout.preferredHeight: window.biopolymerWorkspaceVisible
-                ? (biopolymerWorkspacePane.drawerOpen ? Math.max(330, window.biopolymerWorkspaceHeight) : window.biopolymerWorkspaceHeight)
+                ? (biopolymerWorkspacePane.drawerOpen
+                   ? Math.min(Math.max(330, window.biopolymerWorkspaceHeight, biopolymerWorkspacePane.implicitHeight),
+                              Math.max(190, window.height - 220))
+                   : window.biopolymerWorkspaceHeight)
                 : 0
             sketch: window.activeSketch
             win: window
@@ -3786,7 +3803,7 @@ ApplicationWindow {
 
                     background: Rectangle {
                         radius: 10
-                        color: offlineBadgeBtn.hovered ? Theme.surfaceHover : Theme.accentLight
+                        color: offlineBadgeBtn.hovered ? Theme.hover : Theme.accentLight
                         border.color: Theme.accent
                         border.width: offlineBadgeBtn.activeFocus ? 2 : 1
                     }
@@ -3909,6 +3926,23 @@ ApplicationWindow {
         height: 420
         visible: uiSettings.panelState === "floating"
         flags: Qt.Window
+        color: Theme.paneBackground
+
+        palette.window: Theme.paneBackground
+        palette.windowText: Theme.textPrimary
+        palette.base: Theme.surface
+        palette.alternateBase: Theme.paneBackground
+        palette.text: Theme.textPrimary
+        palette.button: Theme.paneBackground
+        palette.buttonText: Theme.textPrimary
+        palette.brightText: Theme.textPrimary
+        palette.placeholderText: Theme.textTertiary
+        palette.light: Theme.hover
+        palette.mid: Theme.outline
+        palette.dark: Theme.outline
+        palette.accent: Theme.accent
+        palette.highlight: Theme.accent
+        palette.highlightedText: Theme.isDark ? "#0F1419" : "#FFFFFF"
 
         Component.onCompleted: {
             if (uiSettings.floatingPanelX < 0 || uiSettings.floatingPanelY < 0) return
@@ -3954,7 +3988,7 @@ ApplicationWindow {
     property bool stoichiometryPanelVisible: false
     property real stoichiometryPanelHeight: 230
     property bool biopolymerWorkspaceVisible: false
-    property real biopolymerWorkspaceHeight: 280
+    property real biopolymerWorkspaceHeight: 310
 
     function toggleBiopolymerWorkspace() {
         biopolymerWorkspaceVisible = !biopolymerWorkspaceVisible
@@ -4468,7 +4502,7 @@ ApplicationWindow {
     Shortcut {
         readonly property string _seq: ShortcutRegistry.revision >= 0 ? ShortcutRegistry.sequenceFor("app.load_smiles") : ""
         sequence: _seq
-        enabled: _seq !== "" && !(window.activeCanvas && (window.activeCanvas.isEditingText ||
+        enabled: _seq !== "" && !(window.activeCanvas && (window.activeCanvas.isEditingText || window.activeCanvas.isEditingFormula ||
                  (window.activeCanvas.selectedTextId >= 0 && _seq.toLowerCase() === "ctrl+i")))
         onActivated: taskDialogsGroup.smilesDialog.open()
     }
@@ -4476,7 +4510,7 @@ ApplicationWindow {
     Shortcut {
         readonly property string _seq: ShortcutRegistry.revision >= 0 ? ShortcutRegistry.sequenceFor("app.biopolymer") : ""
         sequence: _seq
-        enabled: _seq !== "" && !(window.activeCanvas && (window.activeCanvas.isEditingText ||
+        enabled: _seq !== "" && !(window.activeCanvas && (window.activeCanvas.isEditingText || window.activeCanvas.isEditingFormula ||
                  (window.activeCanvas.selectedTextId >= 0 && _seq.toLowerCase() === "ctrl+b")))
         onActivated: window.toggleBiopolymerWorkspace()
     }

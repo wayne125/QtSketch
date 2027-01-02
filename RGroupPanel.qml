@@ -6,13 +6,13 @@ import "js/Selection.js" as Selection
 TaskDialog {
     id: root
     title: "R-Groups"
-    width: 740
+    width: 680
     // Bound by MainWindow to the currently-active document's V8Process instance
     // (read-only lookups, e.g. findRGroup below) and its ChemCanvas (mutations,
     // routed through applyPropertyChange — the one documented mutation entry point).
     property var sketch: null
     property var canvas: null
-    height: 440
+    height: 430
     standardButtons: Dialog.Close
 
     // Looks up the live rgroup entry (number, range, resth, ifthen, members) for a given
@@ -28,14 +28,13 @@ TaskDialog {
 
     ColumnLayout {
         anchors.fill: parent
-        anchors.margins: 12
-        spacing: 8
+        spacing: 6
 
         Text {
             text: "Define alternate substituents for R1-R8: draw a member structure as an unconnected fragment elsewhere on the canvas, select it, then click \"Add Selected\" under the matching R-group."
             wrapMode: Text.WordWrap
             color: Theme.textSecondary
-            font.pixelSize: 11
+            font { family: Theme.fontFamily; pixelSize: 12 }
             Layout.fillWidth: true
         }
 
@@ -45,12 +44,13 @@ TaskDialog {
             Layout.fillHeight: true
             clip: true
             model: 8
-            spacing: 4
+            spacing: 2
+            ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
 
             delegate: Rectangle {
                 required property int index
-                width: rgList.width
-                height: rowLayout.implicitHeight + 12
+                width: rgList.width - 8
+                height: 34
                 color: index % 2 === 0 ? Theme.background : "transparent"
                 radius: 4
 
@@ -60,18 +60,24 @@ TaskDialog {
                 RowLayout {
                     id: rowLayout
                     anchors.fill: parent
-                    anchors.margins: 6
-                    spacing: 8
+                    anchors.leftMargin: 6
+                    anchors.rightMargin: 6
+                    anchors.topMargin: 3
+                    anchors.bottomMargin: 3
+                    spacing: 6
 
                     Text {
                         text: "R" + rgNumber
                         color: Theme.rgroupColor
-                        font.bold: true
-                        Layout.preferredWidth: 28
+                        font { family: Theme.fontFamily; pixelSize: 13; weight: Font.DemiBold }
+                        Layout.preferredWidth: 26
                     }
 
                     Button {
                         text: rgEntry ? "Remove Group" : "Define"
+                        implicitHeight: 26
+                        topPadding: 2
+                        bottomPadding: 2
                         onClicked: {
                             if (!root.canvas) return
                             if (rgEntry) root.canvas.applyPropertyChange("rgroupDelete", rgNumber)
@@ -81,7 +87,10 @@ TaskDialog {
 
                     TextField {
                         id: rgRangeInput
-                        Layout.preferredWidth: 70
+                        Layout.preferredWidth: 68
+                        implicitHeight: 26
+                        topPadding: 2
+                        bottomPadding: 2
                         placeholderText: "Range"
                         enabled: rgEntry !== null
                         onEditingFinished: {
@@ -97,6 +106,9 @@ TaskDialog {
                     CheckBox {
                         id: rgResthCheck
                         text: "ResH"
+                        implicitHeight: 24
+                        topPadding: 1
+                        bottomPadding: 1
                         enabled: rgEntry !== null
                         onToggled: {
                             if (rgEntry && root.canvas) root.canvas.applyPropertyChange("rgroupLogic", rgNumber, { range: rgEntry.range, resth: checked, ifthen: rgEntry.ifthen })
@@ -110,13 +122,17 @@ TaskDialog {
                     Text {
                         text: rgEntry ? (rgEntry.members.length + " member(s)") : "not defined"
                         color: Theme.textSecondary
+                        font { family: Theme.fontFamily; pixelSize: 12 }
                         elide: Text.ElideRight
-                        Layout.minimumWidth: 88
+                        Layout.minimumWidth: 84
                         Layout.fillWidth: true
                     }
 
                     Button {
                         text: "Add Selected"
+                        implicitHeight: 26
+                        topPadding: 2
+                        bottomPadding: 2
                         enabled: rgEntry !== null && root.canvas !== null && Selection.hasAtoms(sketch, 1)
                         onClicked: {
                             if (root.canvas) root.canvas.applyPropertyChange("rgroupAddMember", rgNumber)
@@ -125,6 +141,9 @@ TaskDialog {
 
                     Button {
                         text: "Remove Last"
+                        implicitHeight: 26
+                        topPadding: 2
+                        bottomPadding: 2
                         enabled: rgEntry !== null && root.canvas !== null && rgEntry.members.length > 0
                         onClicked: {
                             if (root.canvas && rgEntry && rgEntry.members.length > 0)

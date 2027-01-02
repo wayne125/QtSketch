@@ -11,6 +11,8 @@
 #include <QPainter>
 #include <QPageSize>
 #include <QPageLayout>
+#include <QFont>
+#include <QFontMetricsF>
 #include <QQuickTextDocument>
 #include <QTextCursor>
 #include <QTextDocument>
@@ -244,4 +246,21 @@ void AppController::replaceTextRange(QQuickTextDocument* quickDoc, int start, in
     cursor.setPosition(e, QTextCursor::KeepAnchor);
     cursor.insertText(replacement);
     cursor.endEditBlock();
+}
+
+double AppController::maxTextLineWidthPx(const QString& content, const QString& family,
+                                         int pixelSize, bool bold, bool italic) const {
+    if (content.isEmpty()) return 0.0;
+    QFont font(family.isEmpty() ? QStringLiteral("Arial") : family);
+    font.setPixelSize(std::max(1, pixelSize));
+    font.setBold(bold);
+    font.setItalic(italic);
+    const QFontMetricsF fm(font);
+    const QStringList lines = content.split(QLatin1Char('\n'));
+    double maxW = 0.0;
+    for (const QString& line : lines) {
+        const double lw = std::max(fm.horizontalAdvance(line), fm.tightBoundingRect(line).width());
+        if (lw > maxW) maxW = lw;
+    }
+    return maxW;
 }

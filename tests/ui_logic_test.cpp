@@ -296,6 +296,85 @@ static void test_textFormatting() {
         "var repLiveStale = consumeCheckIssuesReply(cm, 10, 0, 2);");
     CHECK(run(js, "!showA && repA.kind === 'ignore' && !repA.clearExplicit && !repA.clearPending && showB && repB.kind === 'explicit' && repB.rev === 1 && repMissing.kind === 'ignore' && liveKept && repLiveStale.kind === 'ignore'") == QLatin1String("true"),
           "check tracker rejects superseded/evicted/missing/stale replies fail-closed without touching active check");
+    CHECK(run(js,
+              "(function() {"
+              "  var init = formatInitialAtomFormula({ element: 'O', label: 'O', radical: 102, charge: 0, isotope: 0, implicitHCount: 0, explicitValence: -1 });"
+              "  var tsInit = formatInitialAtomFormula({ element: 'Ts', label: 'Ts', charge: 0, isotope: 0, implicitHCount: 1, explicitValence: -1 });"
+              "  var acInit = formatInitialAtomFormula({ element: 'Ac', label: 'Ac', charge: 0, isotope: 0, implicitHCount: 0, explicitValence: -1 });"
+              "  var prInit = formatInitialAtomFormula({ element: 'Pr', label: 'Pr', charge: 0, isotope: 0, implicitHCount: 0, explicitValence: -1 });"
+              "  return init === 'O' && tsInit === '[Ts]' && acInit === '[Ac]' && prInit === '[Pr]' &&"
+              "         isNoOpAtomFormulaCommit(5, init, 'O', false) === true &&"
+              "         isNoOpAtomFormulaCommit(5, init, 'OH', false) === false &&"
+              "         isNoOpAtomFormulaCommit(5, init, 'O', true) === false &&"
+              "         isNoOpAtomFormulaCommit(-1, '', '', false) === false;"
+              "})()") == QLatin1String("true"),
+          "formatInitialAtomFormula brackets Ac/Pr/Ts and no-op atom formula commits are detected cleanly");
+    CHECK(run(js,
+              "(function() {"
+              "  var snap = { active: true, preText: 'H2O', preAuto: false, postText: 'H\\u2082O', postAuto: true };"
+              "  var undone = syncFormulaToggleState(snap, 'H2O', true);"
+              "  var redone = syncFormulaToggleState(undone, 'H\\u2082O', false);"
+              "  var s1 = recordFormulaToggleState(null, 'H2O', false, 'H\\u2082O', true);"
+              "  var sEdit = syncFormulaToggleState(s1, 'H\\u2082O2', true);"
+              "  var sUndo1 = syncFormulaToggleState(sEdit, 'H\\u2082O', true);"
+              "  var sUndo2 = syncFormulaToggleState(sUndo1, 'H2O', true);"
+              "  var sRedo = syncFormulaToggleState(sUndo2, 'H\\u2082O', false);"
+              "  var m1 = syncFormulaToggleState(s1, 'H', true);"
+              "  var m2 = syncFormulaToggleState(m1, 'H2', true);"
+              "  var m3 = syncFormulaToggleState(m2, 'H2O', true);"
+              "  var c1 = recordFormulaToggleState(null, 'H2O', true, 'H\\u2082O', false);"
+              "  var c2 = recordFormulaToggleState(c1, 'H\\u2082O', false, 'H2O', false);"
+              "  var cu1 = syncFormulaToggleState(c2, 'H\\u2082O', false, -1);"
+              "  var cu2 = syncFormulaToggleState(cu1, 'H2O', false, -1);"
+              "  var cu2Def = syncFormulaToggleState(cu1, 'H2O', false);"
+              "  var cr2 = syncFormulaToggleState(cu1, 'H2O', false, 1);"
+              "  var revSnap = { active: true, preText: 'H\\u2082O', preAuto: true, postText: 'H2O', postAuto: false };"
+              "  var revUndone = syncFormulaToggleState(revSnap, 'H\\u2082O', false);"
+              "  return undone.active && undone.autoFormat === false &&"
+              "         redone.active && redone.autoFormat === true &&"
+              "         sEdit.active && sEdit.autoFormat === true &&"
+              "         sUndo1.active && sUndo1.autoFormat === true &&"
+              "         sUndo2.active && sUndo2.autoFormat === false &&"
+              "         sRedo.active && sRedo.autoFormat === true &&"
+              "         m3.active && m3.autoFormat === true &&"
+              "         cu1.autoFormat === false && cu1.cursor === 1 &&"
+              "         cu2.autoFormat === true && cu2.cursor === 0 &&"
+              "         cu2Def.autoFormat === true && cu2Def.cursor === 0 &&"
+              "         cr2.autoFormat === false && cr2.cursor === 2 &&"
+              "         revUndone.active && revUndone.autoFormat === true;"
+              "})()") == QLatin1String("true"),
+          "syncFormulaToggleState restores autoFormat across direct/intervening/chained Ctrl+Z and Ctrl+Y without false flips");
+}
+
+// A CIP descriptor beside a labelled atom (e.g. the "H" of a CH stereocentre, which
+// used to read "HR") must never overlap the atom's label box, whatever the bonds.
+static void test_cipDescriptorPlacement() {
+    QJSEngine js;
+    CHECK(load(js, QStringLiteral("TextFormatting.js")), "TextFormatting.js loads for CIP placement");
+    // Label box of "H" (pill half extents) and an "R" mark, in canvas px.
+    const char* sweep =
+        "(function() {"
+        "  var lw = 9, lh = 10, mw = 4, mh = 6, bad = 0, n = 0;"
+        "  var sets = [[], [0], [Math.PI], [Math.PI / 2], [-Math.PI / 2],"
+        "              [0, 2 * Math.PI / 3, -2 * Math.PI / 3],"
+        "              [Math.PI / 6, Math.PI * 5 / 6, -Math.PI / 2],"
+        "              [0, Math.PI / 2, Math.PI, -Math.PI / 2]];"
+        "  for (var r = 0; r < 72; r++) {"
+        "    var t = r * Math.PI / 36; sets.push([t]); sets.push([t, t + 2.1, t - 2.1]); sets.push([t, t + 0.3]);"
+        "  }"
+        "  for (var i = 0; i < sets.length; i++) {"
+        "    var c = floatingMarkCenter(100, 50, lw, lh, mw, mh, sets[i], 1); n++;"
+        "    if (boxesOverlap(100, 50, lw, lh, c.x, c.y, mw, mh)) bad++;"
+        "  }"
+        "  return bad === 0 && n > 200;"
+        "})()";
+    CHECK(run(js, sweep) == QLatin1String("true"),
+          "a CIP descriptor never overlaps the atom label box for any bond layout");
+    CHECK(run(js, "boxesOverlap(0, 0, 9, 10, 10, 0, 4, 6)") == QLatin1String("true"),
+          "setup: the old inline position (right next to the H) does overlap");
+    CHECK(run(js, "(function(){ var c = floatingMarkCenter(0, 0, 9, 10, 4, 6, [Math.PI], 1);"
+                  " return c.x > 0 && Math.abs(c.y) < 1e-6; })()") == QLatin1String("true"),
+          "with one bond to the left the descriptor goes to the open right side");
 }
 
 static void test_biopolymerUi() {
@@ -331,6 +410,7 @@ int main(int argc, char** argv) {
     test_recentFiles();
     test_stoichiometryMath();
     test_textFormatting();
+    test_cipDescriptorPlacement();
     test_biopolymerUi();
     std::printf("\nSummary: %d passed, %d failed.\n", g_pass, g_fail);
     return g_fail == 0 ? 0 : 1;

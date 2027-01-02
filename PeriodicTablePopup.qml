@@ -9,8 +9,8 @@ AnchoredPicker {
 
     property var elementsModel: []
 
-    width: 850
-    height: 520
+    width: 824
+    height: 478
     title: "Periodic Table"
 
     Component.onCompleted: {
@@ -56,8 +56,8 @@ AnchoredPicker {
                 required property var modelData
                 required property int index
                 property var coords: root.getIUPACCoords(modelData.number)
-                x: coords.c * 44 + 10
-                y: coords.r * 44 + 10
+                x: coords.c * 44 + 4
+                y: coords.r * 44 + 2
                 width: 42
                 height: 42
                 radius: 4
@@ -75,17 +75,18 @@ AnchoredPicker {
                     spacing: 0
                     Text {
                         text: modelData.number
-                        font.pixelSize: 8
+                        font { family: Theme.fontFamily; pixelSize: 9 }
                         color: Theme.textSecondary
                         Layout.alignment: Qt.AlignLeft
-                        Layout.leftMargin: 2
+                        Layout.leftMargin: 3
                         Layout.topMargin: 2
                     }
                     Text {
                         text: modelData.label
                         font {
-                            pixelSize: 14
-                            bold: true
+                            family: Theme.fontFamily
+                            pixelSize: 13
+                            weight: Font.DemiBold
                         }
                         color: Theme.textPrimary
                         Layout.alignment: Qt.AlignHCenter

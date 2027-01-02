@@ -473,7 +473,8 @@ public:
     static constexpr double placeMinY() { return kPlaceMinY; }
     static constexpr double placeMaxY() { return kPlaceMaxY; }
 
-    enum class AnnotationKind { Name, Properties };
+    using AnnotationKind = StructureAnnotationKind;
+    using AnnotationLink = StructureAnnotationLink;
     struct AnnotationItem {
         QList<AtomId> atomIds;   // the structure this text belongs to
         QString text;            // may contain '\n'
@@ -492,6 +493,10 @@ public:
     bool effectiveAnnotationBold(AnnotationKind kind, const QList<AtomId>& atomIds) const;
     // Rewrites lastAtomIds of links overlapping each entry's oldAtomIds to newAtomIds (highest non-zero Jaccard).
     void remapAnnotationLinks(const QList<AnnotationLinkRemap>& remaps);
+    const QList<AnnotationLink>& annotationLinks() const { return m_annotationLinks; }
+    void setAnnotationLinks(const QList<AnnotationLink>& links);
+    bool saveProjectToFile(const QString& filePath) const;
+    QString loadProjectFromFile(const QString& filePath);
 
     // Replaces oldStructures with molfile translated to their pre-job centre(s) inside ONE EditCommand
     // (preserving contracted S-groups and remapping salt-merged annotation links).
@@ -728,6 +733,17 @@ public:
     // elemental & charge conservation across primary reaction arrow) as compact JSON.
     QString analyzeReactionJson() const;
 
+    // Inline atom / superatom / empty-canvas typed formula identification.
+    QVariantMap previewTypedFormula(const TemplateLibrary& lib, int targetId, const QString& rawFormula) const;
+    QVariantList suggestTypedFormulas(const TemplateLibrary& lib, int targetId, const QString& prefix) const;
+    bool applyTypedFormula(const TemplateLibrary& lib, int targetId, const QString& rawFormula,
+                           double cx, double cy, bool expandFullStructure, QString* errorOut = nullptr);
+    QVariantMap identifyFormulaText(const TemplateLibrary& lib, const QString& rawText,
+                                    bool strictTextAnnotation = true) const;
+    TextId applyTypedFormulaAsText(const TemplateLibrary& lib, const QString& rawFormula,
+                                   double cx, double cy, bool autoFormat = true, QString* errorOut = nullptr);
+    bool expandFormulaTextTo2D(const TemplateLibrary& lib, TextId textId, QString* errorOut = nullptr);
+
 private:
     // Fills an unset modelToMmScale from the document and clamps a CHANGED bond length to
     // DrawingStyle's editable range.
@@ -750,6 +766,7 @@ private:
         int templateAttachIdx = -1;
         bool graft = false;
         bool useRotation = false;
+        double scale = 1.0;
         double cosR = 1.0, sinR = 0.0;
         double attachX = 0, attachY = 0, targetX = 0, targetY = 0;
         double attachTargetX = 0, attachTargetY = 0;
@@ -863,13 +880,7 @@ private:
     double chooseEmptySide(double qax, double qay, double qbx, double qby, AtomId excludeA, AtomId excludeB,
                            double cursorX, double cursorY) const;
 
-    struct AnnotationLink {
-        TextId textId = -1;
-        AnnotationKind kind = AnnotationKind::Name;
-        QList<AtomId> lastAtomIds;
-        QPointF placedAt;
-    };
-    QList<AnnotationLink> m_annotationLinks; // memory only, not serialized
+    QList<AnnotationLink> m_annotationLinks;
 
     struct BiopolymerIncidentBond {
         BondId bondId = -1;

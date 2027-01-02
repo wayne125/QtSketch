@@ -1,5 +1,6 @@
 // src/app/molecule/DocumentState.cpp
 #include "DocumentState.h"
+#include "ProjectFile.h"
 #include "ReactionAnalysis.h"
 #include "../IndigoLoad.h"
 #include <memory>
@@ -491,6 +492,60 @@ void DocumentState::markContentReplaced() {
     m_annotationLinks.clear();
     ++m_editRevision;
     ++m_chemistryRevision;
+}
+
+void DocumentState::setAnnotationLinks(const QList<AnnotationLink>& links) {
+    m_annotationLinks.clear();
+    if (links.isEmpty()) return;
+    const QList<TextId> liveTexts = m_molecule.textAnnotationIds();
+    const QSet<TextId> liveTextSet(liveTexts.cbegin(), liveTexts.cend());
+    const QList<AtomId> liveAtoms = m_molecule.atomIds();
+    const QSet<AtomId> liveAtomSet(liveAtoms.cbegin(), liveAtoms.cend());
+    for (const AnnotationLink& link : links) {
+        if (!liveTextSet.contains(link.textId)) continue;
+        AnnotationLink filtered;
+        filtered.textId = link.textId;
+        filtered.kind = link.kind;
+        for (AtomId aid : link.lastAtomIds) {
+            if (liveAtomSet.contains(aid) && !filtered.lastAtomIds.contains(aid)) {
+                filtered.lastAtomIds.append(aid);
+            }
+        }
+        if (filtered.lastAtomIds.isEmpty()) continue;
+        if (std::isfinite(link.placedAt.x()) && std::isfinite(link.placedAt.y())) {
+            filtered.placedAt = link.placedAt;
+        } else {
+            TextAnnotation ta;
+            if (m_molecule.textAnnotation(link.textId, ta)) {
+                filtered.placedAt = QPointF(ta.x, ta.y);
+            }
+        }
+        m_annotationLinks.append(std::move(filtered));
+    }
+}
+
+bool DocumentState::saveProjectToFile(const QString& filePath) const {
+    return ProjectFile::saveProjectWithBiopolymer(
+        filePath, m_molecule, m_drawingStyle, m_pageSettings, m_biopolymerState, m_annotationLinks);
+}
+
+QString DocumentState::loadProjectFromFile(const QString& filePath) {
+    DrawingStyle style = m_drawingStyle;
+    PageSettings page = m_pageSettings;
+    BiopolymerState bio;
+    QList<AnnotationLink> loadedLinks;
+    const QString err = ProjectFile::loadProjectWithBiopolymer(
+        filePath, m_molecule, style, page, bio, &loadedLinks);
+    if (!err.isEmpty()) return err;
+    setDrawingStyleDirect(style);
+    setPageSettingsDirect(page);
+    setBiopolymerStateAuthoritative(bio);
+    clearSelection();
+    clearHistory();
+    markContentReplaced();
+    setAnnotationLinks(loadedLinks);
+    markClean();
+    return QString();
 }
 
 DrawingStyle DocumentState::normalizedIncomingStyle(const DrawingStyle& style) const {
@@ -4932,6 +4987,53 @@ DocumentState::FunctionalGroupPlacement DocumentState::computeFunctionalGroupPla
         }
     }
 
+    QVector<double> internalBondLengths;
+    {
+        int bLenIter = indigoIterateBonds(fgHandle);
+        if (bLenIter >= 0) {
+            int b;
+            while ((b = indigoNext(bLenIter)) > 0) {
+                int src = indigoSource(b), dst = indigoDestination(b);
+                double sx = 0.0, sy = 0.0;
+                bool haveSrc = false;
+                if (src >= 0) {
+                    if (float* sxyz = indigoXYZ(src)) {
+                        sx = static_cast<double>(sxyz[0]);
+                        sy = static_cast<double>(sxyz[1]);
+                        haveSrc = true;
+                    }
+                }
+                double dxAtom = 0.0, dyAtom = 0.0;
+                bool haveDst = false;
+                if (dst >= 0) {
+                    if (float* dxyz = indigoXYZ(dst)) {
+                        dxAtom = static_cast<double>(dxyz[0]);
+                        dyAtom = static_cast<double>(dxyz[1]);
+                        haveDst = true;
+                    }
+                }
+                if (haveSrc && haveDst) {
+                    const double bl = std::hypot(dxAtom - sx, dyAtom - sy);
+                    if (std::isfinite(bl) && bl > 1e-4) {
+                        internalBondLengths.append(bl);
+                    }
+                }
+                if (src >= 0) indigoFree(src);
+                if (dst >= 0) indigoFree(dst);
+                indigoFree(b);
+            }
+            indigoFree(bLenIter);
+        }
+    }
+    double medianInternalBondLen = 0.0;
+    if (!internalBondLengths.isEmpty()) {
+        std::sort(internalBondLengths.begin(), internalBondLengths.end());
+        const int mid = internalBondLengths.size() / 2;
+        medianInternalBondLen = (internalBondLengths.size() % 2 == 1)
+            ? internalBondLengths[mid]
+            : 0.5 * (internalBondLengths[mid - 1] + internalBondLengths[mid]);
+    }
+
     // Last thing done against TemplateLibrary's session: capture the
     // structure as Molfile text. Everything from here on touches only `mol`
     // (a different session) and plain captured values.
@@ -4998,10 +5100,24 @@ DocumentState::FunctionalGroupPlacement DocumentState::computeFunctionalGroupPla
     }
 
     // Compute the placement offset: align attach-atom-to-attachTarget if grafting,
-    // else center the template's bounding box on (cx, cy).
+    // else scale free-floating templates to the document bond length and center on (cx, cy).
+    const double targetBL = (std::isfinite(m_drawingStyle.bondLength) && m_drawingStyle.bondLength > 1e-4)
+        ? m_drawingStyle.bondLength
+        : kBondLength;
+    const double templateScale = (!graft && medianInternalBondLen > 1e-4)
+        ? (targetBL / medianInternalBondLen)
+        : 1.0;
+
     double dx = 0, dy = 0;
-    if (graft) { dx = attachTargetX - attachX; dy = attachTargetY - attachY; }
-    else { dx = cx - (minX + maxX) / 2.0; dy = cy - (minY + maxY) / 2.0; }
+    if (graft) {
+        dx = attachTargetX - attachX;
+        dy = attachTargetY - attachY;
+    } else {
+        const double centerX = (minX + maxX) / 2.0;
+        const double centerY = (minY + maxY) / 2.0;
+        dx = cx - centerX * templateScale;
+        dy = cy - centerY * templateScale;
+    }
 
     bool useRotation = graft && templateAngle.has_value() && suggestedAngle.has_value() && haveAttachPos;
     double rotateBy = useRotation ? (*suggestedAngle - *templateAngle) : 0.0;
@@ -5011,6 +5127,7 @@ DocumentState::FunctionalGroupPlacement DocumentState::computeFunctionalGroupPla
     result.templateAttachIdx = templateAttachIdx;
     result.graft = graft;
     result.useRotation = useRotation;
+    result.scale = templateScale;
     result.cosR = std::cos(rotateBy);
     result.sinR = std::sin(rotateBy);
     result.attachX = attachX;
@@ -5051,7 +5168,7 @@ void DocumentState::insertFunctionalGroup(const TemplateLibrary& lib, const QStr
 
     auto before = std::make_shared<MoleculeSnapshot>(mol.snapshot()); // see setBondStereo
     EditCommand cmd;
-    cmd.execute = [this, &mol, fgMolfile = p.fgMolfile, bareName, dx = p.dx, dy = p.dy, useRotation = p.useRotation,
+    cmd.execute = [this, &mol, fgMolfile = p.fgMolfile, bareName, scale = p.scale, dx = p.dx, dy = p.dy, useRotation = p.useRotation,
                    cosR = p.cosR, sinR = p.sinR, attachX = p.attachX, attachY = p.attachY,
                    attachTargetX = p.attachTargetX, attachTargetY = p.attachTargetY,
                    templateAttachIdx = p.templateAttachIdx,
@@ -5068,8 +5185,8 @@ void DocumentState::insertFunctionalGroup(const TemplateLibrary& lib, const QStr
                   double rotY = rx * sinR + ry * cosR;
                   return QPointF(rotX + attachTargetX, rotY + attachTargetY);
               })
-            : mol.insertStructure(fgMolfile, [dx, dy](double x, double y) {
-                  return QPointF(x + dx, y + dy);
+            : mol.insertStructure(fgMolfile, [scale, dx, dy](double x, double y) {
+                  return QPointF(x * scale + dx, y * scale + dy);
               });
         *createdAtoms = result.createdAtoms;
         *createdBonds = result.createdBonds;
@@ -5133,7 +5250,7 @@ PlacementResult DocumentState::getFunctionalGroupPreview(
             double rotY = rx * p.sinR + ry * p.cosR;
             return QPointF(rotX + p.attachTargetX, rotY + p.attachTargetY);
         }
-        return QPointF(x + p.dx, y + p.dy);
+        return QPointF(x * p.scale + p.dx, y * p.scale + p.dy);
     };
     tmp.insertStructure(p.fgMolfile, transform);
 
@@ -6489,7 +6606,9 @@ QList<AtomId> DocumentState::biopolymerAtomsInResidue(int residueId) const {
 
 QString DocumentState::analyzeReactionJson() const {
     QList<ReactionNameLink> nameLinks;
+    QSet<TextId> captionTextIds;
     for (const AnnotationLink& link : m_annotationLinks) {
+        if (link.textId >= 0) captionTextIds.insert(link.textId);
         if (link.kind != AnnotationKind::Name) continue;
         double tx = 0.0, ty = 0.0;
         QString content;
@@ -6499,7 +6618,7 @@ QString DocumentState::analyzeReactionJson() const {
             nameLinks.append({link.lastAtomIds, content});
         }
     }
-    const ReactionAnalysisResult res = ReactionAnalysis::analyzeWithLinks(m_molecule, m_drawingStyle.bondLength, nameLinks);
+    const ReactionAnalysisResult res = ReactionAnalysis::analyzeWithLinks(m_molecule, m_drawingStyle.bondLength, nameLinks, captionTextIds);
     return QString::fromUtf8(QJsonDocument(res.toJson()).toJson(QJsonDocument::Compact));
 }
 

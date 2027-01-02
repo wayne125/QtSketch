@@ -253,3 +253,166 @@ function setCopiedTextAnnotation(t) {
 function getCopiedTextAnnotation() {
     return _sharedCopiedTextAnnotation
 }
+
+// Direction (radians, canvas y-down) from an atom to the middle of the widest gap
+// between its bonds. Mirrors widestGapDirection() in RenderScene.cpp: with no bonds
+// the mark goes up-right.
+function widestGapAngle(bondAngles) {
+    if (!bondAngles || bondAngles.length === 0) return -Math.PI / 4
+    var a = bondAngles.slice().sort(function(x, y) { return x - y })
+    var best = -1, angle = 0
+    for (var i = 0; i < a.length; i++) {
+        var next = (i + 1 < a.length) ? a[i + 1] : a[0] + 2 * Math.PI
+        if (next - a[i] > best + (1 / 1048576)) {
+            best = next - a[i]
+            angle = (next + a[i]) / 2
+        }
+    }
+    return angle
+}
+
+// Centre of a small mark (e.g. an R/S descriptor) placed beside an atom label box
+// centred at (cx, cy): pushed along the widest bond gap until the mark's box clears
+// the label box (implicit-H text included) by `gap` on at least one axis, so the
+// two never overlap.
+function floatingMarkCenter(cx, cy, labelHalfW, labelHalfH, markHalfW, markHalfH, bondAngles, gap) {
+    var ang = widestGapAngle(bondAngles)
+    var dx = Math.cos(ang), dy = Math.sin(ang)
+    var g = (gap === undefined) ? 1 : gap
+    var alongX = (labelHalfW + markHalfW + g) / Math.max(1 / 1048576, Math.abs(dx))
+    var alongY = (labelHalfH + markHalfH + g) / Math.max(1 / 1048576, Math.abs(dy))
+    var t = Math.min(alongX, alongY)
+    return { x: cx + dx * t, y: cy + dy * t }
+}
+
+// True when two centre/half-extent boxes overlap (touching edges do not count).
+function boxesOverlap(ax, ay, aHalfW, aHalfH, bx, by, bHalfW, bHalfH) {
+    var eps = 1 / (1024 * 1048576)
+    return Math.abs(ax - bx) < aHalfW + bHalfW - eps &&
+           Math.abs(ay - by) < aHalfH + bHalfH - eps
+}
+
+function formatInitialAtomFormula(prim) {
+    if (!prim) return ""
+    if (prim.isSgroup || prim.isRGroup || prim.isAtomList) return String(prim.label || "")
+    var elem = String(prim.element || "")
+    var iso = Number(prim.isotope || 0)
+    var chg = Number(prim.charge || 0)
+    var expVal = (prim.explicitValence !== undefined) ? Number(prim.explicitValence) : -1
+    var impH = Number(prim.implicitHCount || 0)
+    var isoPrefix = ""
+    var base = ""
+    if (elem === "H" && iso === 2) {
+        base = "D"
+    } else if (elem === "H" && iso === 3) {
+        base = "T"
+    } else {
+        isoPrefix = (iso > 0) ? String(iso) : ""
+        if (expVal >= 0 && elem.length > 0 && elem !== "H") {
+            base = elem + (impH <= 0 ? "H0" : (impH === 1 ? "H" : ("H" + impH)))
+        } else {
+            base = String(prim.label || elem)
+        }
+    }
+    var chgSuffix = chg === 0 ? ""
+        : (chg === 1 ? "+" : (chg === -1 ? "-" : (chg > 1 ? (String(chg) + "+") : (String(-chg) + "-"))))
+    var spec = isoPrefix + base + chgSuffix
+    if (elem === "Ac" || elem === "Pr" || elem === "Ts") spec = "[" + spec + "]"
+    return spec
+}
+
+function isNoOpAtomFormulaCommit(targetId, initialText, submittedText, explicitOverrideOrExpandChange) {
+    if (targetId === undefined || targetId === null || Number(targetId) < 0) return false
+    if (explicitOverrideOrExpandChange) return false
+    return String(submittedText || "").trim() === String(initialText || "").trim()
+}
+
+function recordFormulaToggleState(prevSnap, preText, preAuto, postText, postAuto) {
+    var steps = []
+    if (prevSnap && prevSnap.active) {
+        if (prevSnap.steps && prevSnap.steps.length > 0) {
+            var limit = (prevSnap.cursor !== undefined && prevSnap.cursor !== null)
+                ? Math.max(0, Math.min(Number(prevSnap.cursor), prevSnap.steps.length))
+                : prevSnap.steps.length
+            var startIdx = Math.max(0, limit - 31)
+            for (var i = startIdx; i < limit; ++i) {
+                steps.push(prevSnap.steps[i])
+            }
+        } else {
+            steps.push({
+                preText: String(prevSnap.preText || ""),
+                preAuto: !!prevSnap.preAuto,
+                postText: String(prevSnap.postText || ""),
+                postAuto: !!prevSnap.postAuto
+            })
+        }
+    }
+    var pre = String(preText || "")
+    var post = String(postText || "")
+    steps.push({ preText: pre, preAuto: !!preAuto, postText: post, postAuto: !!postAuto })
+    return {
+        active: true,
+        preText: pre,
+        preAuto: !!preAuto,
+        postText: post,
+        postAuto: !!postAuto,
+        steps: steps,
+        cursor: steps.length,
+        lastText: post,
+        autoFormat: !!postAuto
+    }
+}
+
+function syncFormulaToggleState(toggleSnap, currentText, currentAutoFormat, directionHint) {
+    var autoFmt = !!currentAutoFormat
+    var cur = String(currentText || "")
+    if (!toggleSnap || !toggleSnap.active) {
+        return { active: false, preText: "", preAuto: autoFmt, postText: "", postAuto: autoFmt, steps: [], cursor: 0, lastText: cur, autoFormat: autoFmt }
+    }
+    var steps = (toggleSnap.steps && toggleSnap.steps.length > 0)
+        ? toggleSnap.steps
+        : [{
+            preText: String(toggleSnap.preText || ""),
+            preAuto: !!toggleSnap.preAuto,
+            postText: String(toggleSnap.postText || ""),
+            postAuto: !!toggleSnap.postAuto
+        }]
+    var cursor = (toggleSnap.cursor !== undefined && toggleSnap.cursor !== null)
+        ? Math.max(0, Math.min(Number(toggleSnap.cursor), steps.length))
+        : steps.length
+    var prevSeen = (toggleSnap.lastText !== undefined && toggleSnap.lastText !== null)
+        ? String(toggleSnap.lastText)
+        : null
+    var dir = Number(directionHint || 0)
+    var canMatchUndo = cursor > 0 &&
+        (prevSeen === null || prevSeen === steps[cursor - 1].postText) &&
+        cur === steps[cursor - 1].preText
+    var canMatchRedo = cursor < steps.length &&
+        (prevSeen === null || prevSeen === steps[cursor].preText) &&
+        cur === steps[cursor].postText
+    var nextAuto = autoFmt
+    var nextCursor = cursor
+    if (dir > 0 && canMatchRedo) {
+        nextAuto = !!steps[cursor].postAuto
+        nextCursor = cursor + 1
+    } else if (canMatchUndo) {
+        nextAuto = !!steps[cursor - 1].preAuto
+        nextCursor = cursor - 1
+    } else if (canMatchRedo) {
+        nextAuto = !!steps[cursor].postAuto
+        nextCursor = cursor + 1
+    }
+    var refIdx = nextCursor > 0 ? (nextCursor - 1) : 0
+    var refStep = steps[refIdx]
+    return {
+        active: true,
+        preText: refStep.preText,
+        preAuto: refStep.preAuto,
+        postText: refStep.postText,
+        postAuto: refStep.postAuto,
+        steps: steps,
+        cursor: nextCursor,
+        lastText: cur,
+        autoFormat: nextAuto
+    }
+}

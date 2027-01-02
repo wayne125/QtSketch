@@ -30,6 +30,23 @@ namespace NameToStructure {
     // Extracts first valid SMILES from PubChem PUG-REST PropertyTable JSON
     // (handles "IsomericSMILES", "SMILES", "CanonicalSMILES", and "ConnectivitySMILES" keys).
     QString extractSmilesFromPubChemJson(const QByteArray& jsonBytes);
+
+    struct FormulaCandidate {
+        QString title;
+        QString smiles;
+        QString formula;
+        double mw = 0.0;
+        QString source; // "dictionary", "template", or "pubchem"
+    };
+
+    // Offline molecular-formula lookup over bundled dictionary + library/salts SDF templates.
+    QList<FormulaCandidate> lookupOfflineFormulaCandidates(const QString& rawFormula);
+
+    // PubChem PUG-REST fastformula search helpers (CIDs -> properties).
+    QUrl buildPubChemFormulaCidsUrl(const QString& formulaKey, int maxRecords = 12);
+    QList<qint64> extractCidsFromPubChemJson(const QByteArray& jsonBytes, int maxRecords = 12);
+    QUrl buildPubChemCidPropertiesUrl(const QList<qint64>& cids);
+    QList<FormulaCandidate> extractFormulaCandidatesFromPubChemJson(const QByteArray& jsonBytes);
 }
 
 #endif // NAMETOSTRUCTURE_H

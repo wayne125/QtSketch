@@ -332,7 +332,7 @@ Rectangle {
                 Text {
                     text: "Reaction Stoichiometry"
                     textFormat: Text.PlainText
-                    font { family: Theme.fontDisplay; pixelSize: Theme.fontSizeBody; bold: true }
+                    font { family: Theme.fontFamily; pixelSize: Theme.fontSizeBody; weight: Font.DemiBold }
                     color: Theme.textPrimary
                 }
 

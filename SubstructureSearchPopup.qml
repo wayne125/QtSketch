@@ -4,8 +4,8 @@ import QtQuick.Layouts
 
 AnchoredPicker {
     id: root
-    width: 320
-    height: 160
+    width: 340
+    height: 144
     title: "Search Substructure (SMARTS)"
 
     signal searchRequested(string smarts)
@@ -22,23 +22,32 @@ AnchoredPicker {
 
     ColumnLayout {
         anchors.fill: parent
-        anchors.margins: Theme.marginLarge
-        spacing: Theme.spacingMedium
+        spacing: 6
 
         TextField {
             id: smartsInput
             Layout.fillWidth: true
+            implicitHeight: 28
+            topPadding: 3
+            bottomPadding: 3
             placeholderText: "e.g. c1ccccc1 (aromatic ring)"
             onAccepted: root.searchRequested(text)
         }
         RowLayout {
             Layout.fillWidth: true
+            spacing: 6
             Button {
                 text: "Search"
+                implicitHeight: 28
+                topPadding: 3
+                bottomPadding: 3
                 onClicked: root.searchRequested(smartsInput.text)
             }
             Button {
                 text: "Clear"
+                implicitHeight: 28
+                topPadding: 3
+                bottomPadding: 3
                 onClicked: { root.clearRequested(); root.statusText = ""; root.statusIsError = false }
             }
             Item { Layout.fillWidth: true }
@@ -49,7 +58,7 @@ AnchoredPicker {
             wrapMode: Text.Wrap
             text: root.statusText
             color: root.statusIsError ? Theme.error : Theme.textSecondary
-            font { pixelSize: Theme.fontSizeLabel; family: Theme.fontDisplay }
+            font { pixelSize: Theme.fontSizeLabel; family: Theme.fontFamily }
         }
     }
 }

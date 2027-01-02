@@ -11,12 +11,30 @@ Popup {
     bottomPadding: 0
     leftPadding: 0
     rightPadding: 0
-    height: Math.min(600, 96 + Math.max(1, filteredCommands.length) * 38)
+    height: Math.min(520, 68 + Math.max(1, filteredCommands.length) * 30)
     x: parent ? (parent.width - width) / 2 : 0
     y: parent ? Math.max(24, Math.round(parent.height * 0.14)) : 24
     modal: true
     focus: true
     closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+    font.family: Theme.fontFamily
+    font.pixelSize: 13
+
+    palette.window: Theme.surface
+    palette.windowText: Theme.textPrimary
+    palette.base: Theme.surface
+    palette.alternateBase: Theme.paneBackground
+    palette.text: Theme.textPrimary
+    palette.button: Theme.paneBackground
+    palette.buttonText: Theme.textPrimary
+    palette.brightText: Theme.textPrimary
+    palette.placeholderText: Theme.textTertiary
+    palette.light: Theme.hover
+    palette.mid: Theme.outline
+    palette.dark: Theme.outline
+    palette.accent: Theme.accent
+    palette.highlight: Theme.accent
+    palette.highlightedText: Theme.isDark ? "#0F1419" : "#FFFFFF"
     
     required property var window
 
@@ -27,7 +45,7 @@ Popup {
         { name: "File: Save As…", action: function() { window.saveActive(true) } },
         { name: "File: Load from SMILES…", action: function() { window.smilesDialog.open() } },
         { name: "File: Load from InChI…", action: function() { window.inchiLoadDialog.open() } },
-        { name: "File: Name \u2192 Structure\u2026", action: function() { window.openNameToStructure() } },
+        { name: "File: Name / Formula \u2192 Structure\u2026", action: function() { window.openNameToStructure() } },
         { name: "File: Biopolymer Workspace", action: function() { window.openBiopolymerWorkspace("import") } },
         { name: "File: Export as PDF…", action: function() { window.printToPdf() } },
         { name: "File: Export Reaction Scheme (Grid)…", action: function() { window.gridSaveDialog.open() } },
@@ -62,7 +80,7 @@ Popup {
         { name: "Structure: Ionize at pH…", scopeable: true, action: function() { window.ionizeDialog.open() } },
         { name: "Structure: Validate", scopeable: true, action: function() { window.executeStructureOp("check") } },
         { name: "Structure: Generate IUPAC Name", scopeable: true, action: function() { window.executeStructureOp("iupac_name") } },
-        { name: "Structure: Name \u2192 Structure\u2026", action: function() { window.openNameToStructure() } },
+        { name: "Structure: Name / Formula \u2192 Structure\u2026", action: function() { window.openNameToStructure() } },
         { name: "Structure: Search Substructure (SMARTS)…", action: function() { window.executeStructureOp("smartsSearch") } },
         { name: "Structure: R-Groups…", action: function() { window.executeStructureOp("rgroups") } },
         
@@ -128,12 +146,15 @@ Popup {
 
     ColumnLayout {
         anchors.fill: parent
-        anchors.margins: 10
-        spacing: 10
+        anchors.margins: 8
+        spacing: 6
 
         TextField {
             id: searchInput
             Layout.fillWidth: true
+            implicitHeight: 30
+            topPadding: 3
+            bottomPadding: 3
             placeholderText: "Search commands..."
             font { pixelSize: Theme.fontSizeBody; family: Theme.fontFamily }
             
@@ -180,7 +201,7 @@ Popup {
                 required property int index
                 required property var modelData
                 width: listView.width
-                height: 36
+                height: 30
                 color: ListView.isCurrentItem ? Theme.selected : (mouseArea.containsMouse ? Theme.hover : "transparent")
                 radius: 4
 
@@ -190,7 +211,7 @@ Popup {
                     anchors.leftMargin: 10
                     text: root.displayNameFor(modelData)
                     color: (ListView.isCurrentItem || mouseArea.containsMouse) ? Theme.accent : Theme.textPrimary
-                    font { pixelSize: Theme.fontSizeBody; family: Theme.fontDisplay }
+                    font { pixelSize: Theme.fontSizeBody; family: Theme.fontFamily }
                 }
 
                 MouseArea {

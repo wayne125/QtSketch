@@ -1,6 +1,7 @@
 // src/app/molecule/ReactionAnalysis.cpp
 #include "ReactionAnalysis.h"
 #include "ReactionAnalysisInternal.h"
+#include "ChemicalFormulaText.h"
 #include "ElementData.h"
 #include "app/IndigoLoad.h"
 #include "indigo.h"
@@ -33,6 +34,17 @@ struct ArrowGeometry {
     double catalystPerpThreshold = 0.0;
 };
 
+int classifyPoint(double cx, double cy, const ArrowGeometry& arrow) {
+    if (arrow.lenSq > 1e-9) {
+        const double t = ((cx - arrow.x1) * arrow.dx + (cy - arrow.y1) * arrow.dy) / arrow.lenSq;
+        const double perp = std::abs((cx - arrow.x1) * (-arrow.dy) + (cy - arrow.y1) * arrow.dx) / arrow.len;
+        if (t >= 0.0 && t <= 1.0 && perp > arrow.catalystPerpThreshold) return 2;
+        if (t < 0.5) return 0;
+        return 1;
+    }
+    return (cx <= arrow.x1) ? 0 : 1;
+}
+
 int classifyComponent(const EditableMolecule& mol,
                       const StructureInfo& s,
                       const ArrowGeometry& arrow) {
@@ -50,16 +62,7 @@ int classifyComponent(const EditableMolecule& mol,
     }
 
     const QPointF center = StructureScope::visibleAtomCentroid(mol, s.atomIds);
-    const double cx = center.x();
-    const double cy = center.y();
-    if (arrow.lenSq > 1e-9) {
-        const double t = ((cx - arrow.x1) * arrow.dx + (cy - arrow.y1) * arrow.dy) / arrow.lenSq;
-        const double perp = std::abs((cx - arrow.x1) * (-arrow.dy) + (cy - arrow.y1) * arrow.dx) / arrow.len;
-        if (t >= 0.0 && t <= 1.0 && perp > arrow.catalystPerpThreshold) return 2;
-        if (t < 0.5) return 0;
-        return 1;
-    }
-    return (cx <= arrow.x1) ? 0 : 1;
+    return classifyPoint(center.x(), center.y(), arrow);
 }
 
 double atomListJaccard(const QList<AtomId>& a, const QList<AtomId>& b) {
@@ -156,9 +159,10 @@ ReactionAnalysisResult ReactionAnalysis::analyze(const EditableMolecule& mol,
 
 ReactionAnalysisResult ReactionAnalysis::analyzeWithLinks(const EditableMolecule& mol,
                                                           double bondLength,
-                                                          const QList<ReactionNameLink>& nameLinks) {
+                                                          const QList<ReactionNameLink>& nameLinks,
+                                                          const QSet<TextId>& excludedCaptionTextIds) {
     ReactionAnalysisResult result;
-    if (!mol.isValid() || mol.atomCount() == 0) {
+    if (!mol.isValid() || (mol.atomCount() == 0 && mol.textAnnotationIds().isEmpty() && mol.rxnArrowIds().isEmpty())) {
         result.error = QStringLiteral("The canvas is empty.");
         return result;
     }
@@ -202,7 +206,103 @@ ReactionAnalysisResult ReactionAnalysis::analyzeWithLinks(const EditableMolecule
     // Classify connected components first so opposite-charge ions are never merged across
     // a reaction arrow or across conflicting explicit atomRxnRole assignments.
     const QList<StructureInfo> rawComps = StructureScope::rawComponents(mol);
-    if (rawComps.isEmpty()) {
+
+    struct TaggedComponent {
+        int origIdx = -1;
+        int orderKey = 0;
+        ReactionComponentInfo info;
+    };
+    QList<TaggedComponent> formulaTextTagged;
+    int nextOrderKey = 0;
+
+    // Identify standalone chemical formula text annotations (excluding linked structure captions)
+    // and reaction arrow conditions as chemical components.
+    QList<TextId> textIds = mol.textAnnotationIds();
+    std::sort(textIds.begin(), textIds.end());
+    for (TextId tid : textIds) {
+        if (excludedCaptionTextIds.contains(tid)) continue;
+        double tx = 0.0, ty = 0.0;
+        QString content;
+        bool bold = false, italic = false;
+        if (!mol.textAnnotationContent(tid, tx, ty, content, bold, italic)) continue;
+        const QString trimmed = content.trimmed();
+        if (trimmed.isEmpty()) continue;
+
+        const QStringList lines = trimmed.split(QLatin1Char('\n'));
+        int maxLineLen = 0;
+        for (const QString& ln : lines) {
+            maxLineLen = std::max(maxLineLen, static_cast<int>(ln.size()));
+        }
+        const double approxW = std::max(0.5, 0.35 * effBL * std::min<int>(maxLineLen, 32));
+        const double approxH = 0.6 * effBL * std::max<int>(1, static_cast<int>(lines.size()));
+        const int rcAnchor = classifyPoint(tx, ty, arrow);
+        const int rcMid = classifyPoint(tx + 0.5 * approxW, ty, arrow);
+        const int rc = (rcAnchor == 2 || rcMid == 2) ? 2 : rcMid;
+
+        const ChemicalFormulaParser::TextFormulaIdentity singleId =
+            ChemicalFormulaParser::identifyTextFormula(trimmed, nullptr, /*strictTextAnnotationMode=*/true);
+        if (singleId.valid) {
+            TaggedComponent tc;
+            tc.origIdx = -1;
+            tc.orderKey = 100000 + nextOrderKey++;
+            tc.info.roleCode = rc;
+            tc.info.role = ReactionAnalysisDetail::roleName(rc);
+            tc.info.textId = tid;
+            tc.info.name = !singleId.formattedDisplay.isEmpty() ? singleId.formattedDisplay : singleId.rawNormalized;
+            tc.info.formula = singleId.hillFormula;
+            tc.info.mw = singleId.molecularWeight;
+            tc.info.netCharge = singleId.netCharge;
+            tc.info.counts = singleId.counts;
+            tc.info.bbox = QRectF(tx, ty, approxW, approxH);
+            formulaTextTagged.append(tc);
+        } else if (rc == 2) {
+            const QList<ChemicalFormulaParser::TextFormulaIdentity> condIds =
+                ChemicalFormulaParser::extractConditionFormulas(trimmed, nullptr);
+            for (const auto& cid : condIds) {
+                TaggedComponent tc;
+                tc.origIdx = -1;
+                tc.orderKey = 100000 + nextOrderKey++;
+                tc.info.roleCode = 2;
+                tc.info.role = ReactionAnalysisDetail::roleName(2);
+                tc.info.textId = -1;
+                tc.info.name = !cid.formattedDisplay.isEmpty() ? cid.formattedDisplay : cid.rawNormalized;
+                tc.info.formula = cid.hillFormula;
+                tc.info.mw = cid.molecularWeight;
+                tc.info.netCharge = cid.netCharge;
+                tc.info.counts = cid.counts;
+                tc.info.bbox = QRectF(tx, ty, approxW, approxH);
+                formulaTextTagged.append(tc);
+            }
+        }
+    }
+
+    // Parse chemical formulas from primary reaction arrow conditions above/below as catalysts/reagents.
+    {
+        const QString condAbove = mol.rxnArrowConditionsAbove(chosenArrowId);
+        const QString condBelow = mol.rxnArrowConditionsBelow(chosenArrowId);
+        auto appendArrowConditions = [&](const QString& condStr) {
+            const QList<ChemicalFormulaParser::TextFormulaIdentity> condIds =
+                ChemicalFormulaParser::extractConditionFormulas(condStr, nullptr);
+            for (const auto& cid : condIds) {
+                TaggedComponent tc;
+                tc.origIdx = -1;
+                tc.orderKey = 200000 + nextOrderKey++;
+                tc.info.roleCode = 2;
+                tc.info.role = ReactionAnalysisDetail::roleName(2);
+                tc.info.textId = -1;
+                tc.info.name = !cid.formattedDisplay.isEmpty() ? cid.formattedDisplay : cid.rawNormalized;
+                tc.info.formula = cid.hillFormula;
+                tc.info.mw = cid.molecularWeight;
+                tc.info.netCharge = cid.netCharge;
+                tc.info.counts = cid.counts;
+                formulaTextTagged.append(tc);
+            }
+        };
+        appendArrowConditions(condAbove);
+        appendArrowConditions(condBelow);
+    }
+
+    if (rawComps.isEmpty() && formulaTextTagged.isEmpty()) {
         result.error = QStringLiteral("No chemical structures on canvas.");
         return result;
     }
@@ -222,10 +322,6 @@ ReactionAnalysisResult ReactionAnalysis::analyzeWithLinks(const EditableMolecule
         for (AtomId aid : rcInfo.atomIds) roleAtomSets[bucket].insert(aid);
     }
 
-    struct TaggedComponent {
-        int origIdx = 0;
-        ReactionComponentInfo info;
-    };
     QList<StructureInfo> structs;
     QList<TaggedComponent> tagged;
     for (int rc : {0, 2, 1}) {
@@ -234,6 +330,7 @@ ReactionAnalysisResult ReactionAnalysis::analyzeWithLinks(const EditableMolecule
         for (const StructureInfo& s : merged) {
             TaggedComponent tc;
             tc.origIdx = structs.size();
+            tc.orderKey = tc.origIdx;
             tc.info.roleCode = rc;
             tc.info.role = ReactionAnalysisDetail::roleName(rc);
             tc.info.atomIds = s.atomIds;
@@ -258,6 +355,16 @@ ReactionAnalysisResult ReactionAnalysis::analyzeWithLinks(const EditableMolecule
             maxY = std::max(maxY, s.bbox.bottom());
         }
     }
+    for (const TaggedComponent& ftc : formulaTextTagged) {
+        const QRectF& b = ftc.info.bbox;
+        if (b.isValid() && std::isfinite(b.left()) && std::isfinite(b.right()) &&
+            std::isfinite(b.top()) && std::isfinite(b.bottom())) {
+            minX = std::min(minX, b.left());
+            maxX = std::max(maxX, b.right());
+            minY = std::min(minY, b.top());
+            maxY = std::max(maxY, b.bottom());
+        }
+    }
     result.reactionBBox = QRectF(QPointF(minX, minY), QPointF(maxX, maxY));
 
     // Pre-extract component molfiles before constructing SessionGuard because
@@ -275,7 +382,7 @@ ReactionAnalysisResult ReactionAnalysis::analyzeWithLinks(const EditableMolecule
         sanitizedMolfiles.append(ReactionAnalysisDetail::sanitizeSdsLines(mf.value));
     }
 
-    {
+    if (!tagged.isEmpty()) {
         SessionGuard guard;
         for (int ti = 0; ti < tagged.size(); ++ti) {
             TaggedComponent& tc = tagged[ti];
@@ -309,11 +416,15 @@ ReactionAnalysisResult ReactionAnalysis::analyzeWithLinks(const EditableMolecule
         }
     }
 
+    for (const TaggedComponent& ftc : formulaTextTagged) {
+        tagged.append(ftc);
+    }
+
     std::sort(tagged.begin(), tagged.end(), [](const TaggedComponent& a, const TaggedComponent& b) {
         const int ra = ReactionAnalysisDetail::roleSortRank(a.info.roleCode);
         const int rb = ReactionAnalysisDetail::roleSortRank(b.info.roleCode);
         if (ra != rb) return ra < rb;
-        return a.origIdx < b.origIdx;
+        return a.orderKey < b.orderKey;
     });
 
     int rSeq = 0, pSeq = 0, cSeq = 0;
@@ -323,20 +434,25 @@ ReactionAnalysisResult ReactionAnalysis::analyzeWithLinks(const EditableMolecule
     for (int i = 0; i < tagged.size(); ++i) {
         ReactionComponentInfo& info = tagged[i].info;
         info.index = i;
-        double bestScore = 0.0;
-        QString bestLinked;
-        for (const ReactionNameLink& nl : nameLinks) {
-            const double score = atomListJaccard(nl.atomIds, info.atomIds);
-            if (score >= 0.5 && score > bestScore) {
-                bestScore = score;
-                bestLinked = nl.name;
+        QString linked;
+        if (!info.atomIds.isEmpty()) {
+            double bestScore = 0.0;
+            QString bestLinked;
+            for (const ReactionNameLink& nl : nameLinks) {
+                const double score = atomListJaccard(nl.atomIds, info.atomIds);
+                if (score >= 0.5 && score > bestScore) {
+                    bestScore = score;
+                    bestLinked = nl.name;
+                }
             }
+            linked = ReactionAnalysisDetail::firstNonEmptyLine(bestLinked);
         }
-        const QString linked = ReactionAnalysisDetail::firstNonEmptyLine(bestLinked);
 
         if (info.roleCode == 0) {
             ++rSeq;
-            info.name = linked.isEmpty() ? QStringLiteral("Reactant %1").arg(rSeq) : linked;
+            if (info.name.isEmpty()) {
+                info.name = linked.isEmpty() ? QStringLiteral("Reactant %1").arg(rSeq) : linked;
+            }
             ++result.reactantCount;
             result.reactantCharge += info.netCharge;
             for (auto it = info.counts.constBegin(); it != info.counts.constEnd(); ++it) {
@@ -344,7 +460,9 @@ ReactionAnalysisResult ReactionAnalysis::analyzeWithLinks(const EditableMolecule
             }
         } else if (info.roleCode == 1) {
             ++pSeq;
-            info.name = linked.isEmpty() ? QStringLiteral("Product %1").arg(pSeq) : linked;
+            if (info.name.isEmpty()) {
+                info.name = linked.isEmpty() ? QStringLiteral("Product %1").arg(pSeq) : linked;
+            }
             ++result.productCount;
             result.productCharge += info.netCharge;
             for (auto it = info.counts.constBegin(); it != info.counts.constEnd(); ++it) {
@@ -352,7 +470,9 @@ ReactionAnalysisResult ReactionAnalysis::analyzeWithLinks(const EditableMolecule
             }
         } else {
             ++cSeq;
-            info.name = linked.isEmpty() ? QStringLiteral("Catalyst %1").arg(cSeq) : linked;
+            if (info.name.isEmpty()) {
+                info.name = linked.isEmpty() ? QStringLiteral("Catalyst %1").arg(cSeq) : linked;
+            }
             ++result.catalystCount;
         }
         result.components.append(info);
