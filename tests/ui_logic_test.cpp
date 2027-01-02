@@ -324,8 +324,10 @@ static void test_textFormatting() {
               "  var m3 = syncFormulaToggleState(m2, 'H2O', true);"
               "  var c1 = recordFormulaToggleState(null, 'H2O', true, 'H\\u2082O', false);"
               "  var c2 = recordFormulaToggleState(c1, 'H\\u2082O', false, 'H2O', false);"
-              "  var cu1 = syncFormulaToggleState(c2, 'H\\u2082O', false);"
-              "  var cu2 = syncFormulaToggleState(cu1, 'H2O', false);"
+              "  var cu1 = syncFormulaToggleState(c2, 'H\\u2082O', false, -1);"
+              "  var cu2 = syncFormulaToggleState(cu1, 'H2O', false, -1);"
+              "  var cu2Def = syncFormulaToggleState(cu1, 'H2O', false);"
+              "  var cr2 = syncFormulaToggleState(cu1, 'H2O', false, 1);"
               "  var revSnap = { active: true, preText: 'H\\u2082O', preAuto: true, postText: 'H2O', postAuto: false };"
               "  var revUndone = syncFormulaToggleState(revSnap, 'H\\u2082O', false);"
               "  return undone.active && undone.autoFormat === false &&"
@@ -337,6 +339,8 @@ static void test_textFormatting() {
               "         m3.active && m3.autoFormat === true &&"
               "         cu1.autoFormat === false && cu1.cursor === 1 &&"
               "         cu2.autoFormat === true && cu2.cursor === 0 &&"
+              "         cu2Def.autoFormat === true && cu2Def.cursor === 0 &&"
+              "         cr2.autoFormat === false && cr2.cursor === 2 &&"
               "         revUndone.active && revUndone.autoFormat === true;"
               "})()") == QLatin1String("true"),
           "syncFormulaToggleState restores autoFormat across direct/intervening/chained Ctrl+Z and Ctrl+Y without false flips");

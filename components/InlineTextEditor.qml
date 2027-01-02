@@ -35,6 +35,7 @@ Item {
     property bool autoFormatFormula: true
     property var _toggleSnap: ({ active: false, preText: "", preAuto: true, postText: "", postAuto: true, steps: [], cursor: 0, lastText: "" })
     property bool _inProgrammaticToggle: false
+    property int _pendingHistoryDir: 0
     property alias text: editorArea.text
     readonly property string currentText: editorArea.text
     readonly property var formulaInfo: (root.active && canvas && canvas.sketch && editorArea.text.trim().length > 0)
@@ -116,6 +117,7 @@ Item {
                               existingContent.trim() !== fInfo.formattedDisplay)
         _toggleSnap = _idleToggleSnap(existingContent, autoFormatFormula)
         _inProgrammaticToggle = false
+        _pendingHistoryDir = 0
         editorArea.text = existingContent
         editorFlick.contentX = 0
         editorFlick.contentY = 0
@@ -146,6 +148,7 @@ Item {
         const initStr = String(initialText || "")
         _toggleSnap = _idleToggleSnap(initStr, true)
         _inProgrammaticToggle = false
+        _pendingHistoryDir = 0
         editorArea.text = initStr
         editorFlick.contentX = 0
         editorFlick.contentY = 0
@@ -338,6 +341,7 @@ Item {
         fontSizeTouched = false
         _toggleSnap = _idleToggleSnap("", true)
         _inProgrammaticToggle = false
+        _pendingHistoryDir = 0
         editorArea.text = ""
         editorFlick.contentX = 0
         editorFlick.contentY = 0
@@ -452,8 +456,10 @@ Item {
             selectByMouse: true
             wrapMode: TextArea.NoWrap
             onTextChanged: {
+                const dir = root._pendingHistoryDir
+                root._pendingHistoryDir = 0
                 if (!root._inProgrammaticToggle && root._toggleSnap && root._toggleSnap.active) {
-                    const next = TextFormatting.syncFormulaToggleState(root._toggleSnap, editorArea.text, root.autoFormatFormula)
+                    const next = TextFormatting.syncFormulaToggleState(root._toggleSnap, editorArea.text, root.autoFormatFormula, dir)
                     root._toggleSnap = next
                     root.autoFormatFormula = next.autoFormat
                 }
@@ -500,9 +506,18 @@ Item {
         }
 
         Keys.onPressed: (event) => {
+            root._pendingHistoryDir = 0
             const k = event.key
             const ctrl = (event.modifiers & Qt.ControlModifier) !== 0
             const shift = (event.modifiers & Qt.ShiftModifier) !== 0
+            if (event.matches(StandardKey.Redo) || (ctrl && !shift && k === Qt.Key_Y) || (ctrl && shift && k === Qt.Key_Z)) {
+                root._pendingHistoryDir = editorArea.canRedo ? 1 : 0
+                return
+            }
+            if (event.matches(StandardKey.Undo) || (ctrl && !shift && k === Qt.Key_Z)) {
+                root._pendingHistoryDir = editorArea.canUndo ? -1 : 0
+                return
+            }
             if (k === Qt.Key_Escape) {
                 event.accepted = true
                 root.cancelRequested()

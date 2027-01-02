@@ -363,7 +363,7 @@ function recordFormulaToggleState(prevSnap, preText, preAuto, postText, postAuto
     }
 }
 
-function syncFormulaToggleState(toggleSnap, currentText, currentAutoFormat) {
+function syncFormulaToggleState(toggleSnap, currentText, currentAutoFormat, directionHint) {
     var autoFmt = !!currentAutoFormat
     var cur = String(currentText || "")
     if (!toggleSnap || !toggleSnap.active) {
@@ -383,21 +383,24 @@ function syncFormulaToggleState(toggleSnap, currentText, currentAutoFormat) {
     var prevSeen = (toggleSnap.lastText !== undefined && toggleSnap.lastText !== null)
         ? String(toggleSnap.lastText)
         : null
+    var dir = Number(directionHint || 0)
+    var canMatchUndo = cursor > 0 &&
+        (prevSeen === null || prevSeen === steps[cursor - 1].postText) &&
+        cur === steps[cursor - 1].preText
+    var canMatchRedo = cursor < steps.length &&
+        (prevSeen === null || prevSeen === steps[cursor].preText) &&
+        cur === steps[cursor].postText
     var nextAuto = autoFmt
     var nextCursor = cursor
-    if (cursor > 0) {
-        var undoStep = steps[cursor - 1]
-        if ((prevSeen === null || prevSeen === undoStep.postText) && cur === undoStep.preText) {
-            nextAuto = !!undoStep.preAuto
-            nextCursor = cursor - 1
-        }
-    }
-    if (nextCursor === cursor && cursor < steps.length) {
-        var redoStep = steps[cursor]
-        if ((prevSeen === null || prevSeen === redoStep.preText) && cur === redoStep.postText) {
-            nextAuto = !!redoStep.postAuto
-            nextCursor = cursor + 1
-        }
+    if (dir > 0 && canMatchRedo) {
+        nextAuto = !!steps[cursor].postAuto
+        nextCursor = cursor + 1
+    } else if (canMatchUndo) {
+        nextAuto = !!steps[cursor - 1].preAuto
+        nextCursor = cursor - 1
+    } else if (canMatchRedo) {
+        nextAuto = !!steps[cursor].postAuto
+        nextCursor = cursor + 1
     }
     var refIdx = nextCursor > 0 ? (nextCursor - 1) : 0
     var refStep = steps[refIdx]
