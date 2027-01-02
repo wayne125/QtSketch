@@ -158,14 +158,19 @@ QImage computeOrFetchCachedDepiction(const QString& rawId, const QSize& requeste
         QImage image = ChemImageProvider::renderStructureImage(
             stored.data, stored.isFunctionalGroup, effSize, darkMode);
         if (!image.isNull()) {
-            QMutexLocker lock(&g_imageCacheMutex);
-            if (!g_imageCache.contains(cacheKey)) {
-                if (g_imageCacheOrder.size() >= kMaxCachedImages) {
-                    const QString oldest = g_imageCacheOrder.takeFirst();
-                    g_imageCache.remove(oldest);
+            // Re-check under store-then-cache lock order so a concurrent releaseStructures()
+            // cannot be followed by an in-flight worker repopulating g_imageCache.
+            QMutexLocker storeLock(&g_storeMutex);
+            if (g_structureStore.contains(key)) {
+                QMutexLocker cacheLock(&g_imageCacheMutex);
+                if (!g_imageCache.contains(cacheKey)) {
+                    if (g_imageCacheOrder.size() >= kMaxCachedImages) {
+                        const QString oldest = g_imageCacheOrder.takeFirst();
+                        g_imageCache.remove(oldest);
+                    }
+                    g_imageCache.insert(cacheKey, image);
+                    g_imageCacheOrder.append(cacheKey);
                 }
-                g_imageCache.insert(cacheKey, image);
-                g_imageCacheOrder.append(cacheKey);
             }
         }
         return image;
@@ -313,17 +318,15 @@ QString ChemImageProvider::retainStructure(const QString& data, bool isFunctiona
 
 void ChemImageProvider::releaseStructures(const QStringList& keys) {
     if (keys.isEmpty()) return;
+    QMutexLocker storeLock(&g_storeMutex);
     QStringList evictedKeys;
-    {
-        QMutexLocker lock(&g_storeMutex);
-        for (const QString& key : keys) {
-            auto it = g_structureStore.find(key);
-            if (it == g_structureStore.end()) continue;
-            if (it->batchRefCount > 0) --(it->batchRefCount);
-            if (it->batchRefCount <= 0 && !it->pinned) {
-                g_structureStore.erase(it);
-                evictedKeys.append(key);
-            }
+    for (const QString& key : keys) {
+        auto it = g_structureStore.find(key);
+        if (it == g_structureStore.end()) continue;
+        if (it->batchRefCount > 0) --(it->batchRefCount);
+        if (it->batchRefCount <= 0 && !it->pinned) {
+            g_structureStore.erase(it);
+            evictedKeys.append(key);
         }
     }
     if (evictedKeys.isEmpty()) return;

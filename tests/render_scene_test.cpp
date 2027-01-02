@@ -1520,6 +1520,53 @@ int main(int argc, char** argv) {
                 ChemImageProvider::releaseStructures({kCatFgSharedV2, kCatMolNew});
                 CHECK(ChemImageProvider::storedStructureCount() == baseline,
                       "releasing v2 catalog depictions restores store count cleanly");
+
+                // Releasing a transient structure must evict its cached image and prevent
+                // an in-flight depiction from leaving an orphaned cache entry behind.
+                auto fetchHasInk = [](ChemImageProvider& prov, const QString& key, const QSize& sz, bool releaseWhileInFlight) {
+                    QEventLoop ev;
+                    bool done = false;
+                    QQuickImageResponse* resp = prov.requestImageResponse(key, sz);
+                    QObject::connect(resp, &QQuickImageResponse::finished, &ev, [&]() {
+                        done = true;
+                        ev.quit();
+                    });
+                    if (releaseWhileInFlight) {
+                        ChemImageProvider::releaseBatchStructures({key});
+                    }
+                    QTimer::singleShot(2000, &ev, &QEventLoop::quit);
+                    ev.exec();
+                    bool ink = false;
+                    if (done) {
+                        std::unique_ptr<QQuickTextureFactory> tf(resp->textureFactory());
+                        if (tf) {
+                            const QImage im = tf->image();
+                            for (int y = 0; y < im.height() && !ink; ++y) {
+                                for (int x = 0; x < im.width(); ++x) {
+                                    if (qAlpha(im.pixel(x, y)) > 32) { ink = true; break; }
+                                }
+                            }
+                        }
+                        delete resp;
+                    }
+                    return std::pair<bool, bool>{done, ink};
+                };
+
+                ChemImageProvider cacheProv;
+                const QSize evictSz(172, 116);
+                const QString kEvict = ChemImageProvider::retainBatchStructure(QStringLiteral("CCCCC(=O)O"));
+                const auto rFirst = fetchHasInk(cacheProv, kEvict, evictSz, false);
+                ChemImageProvider::releaseBatchStructures({kEvict});
+                const auto rAfterRelease = fetchHasInk(cacheProv, kEvict, evictSz, false);
+                CHECK(rFirst.first && rFirst.second && rAfterRelease.first && !rAfterRelease.second,
+                      "releaseStructures evicts cached image so unretained lookup returns transparent image");
+
+                const QSize raceSz(176, 118);
+                const QString kRace = ChemImageProvider::retainBatchStructure(QStringLiteral("CCCCCC(=O)O"));
+                const auto rInFlight = fetchHasInk(cacheProv, kRace, raceSz, true);
+                const auto rPostRace = fetchHasInk(cacheProv, kRace, raceSz, false);
+                CHECK(rInFlight.first && rPostRace.first && !rPostRace.second,
+                      "concurrent releaseStructures during depiction leaves no orphaned cached image");
             }
 
             // Cancelled async responses must still emit finished() exactly once so QML releases them.
