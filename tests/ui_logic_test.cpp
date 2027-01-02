@@ -299,12 +299,16 @@ static void test_textFormatting() {
     CHECK(run(js,
               "(function() {"
               "  var init = formatInitialAtomFormula({ element: 'O', label: 'O', radical: 102, charge: 0, isotope: 0, implicitHCount: 0, explicitValence: -1 });"
-              "  return init === 'O' && isNoOpAtomFormulaCommit(5, init, 'O', false) === true &&"
+              "  var tsInit = formatInitialAtomFormula({ element: 'Ts', label: 'Ts', charge: 0, isotope: 0, implicitHCount: 1, explicitValence: -1 });"
+              "  var acInit = formatInitialAtomFormula({ element: 'Ac', label: 'Ac', charge: 0, isotope: 0, implicitHCount: 0, explicitValence: -1 });"
+              "  var prInit = formatInitialAtomFormula({ element: 'Pr', label: 'Pr', charge: 0, isotope: 0, implicitHCount: 0, explicitValence: -1 });"
+              "  return init === 'O' && tsInit === '[Ts]' && acInit === '[Ac]' && prInit === '[Pr]' &&"
+              "         isNoOpAtomFormulaCommit(5, init, 'O', false) === true &&"
               "         isNoOpAtomFormulaCommit(5, init, 'OH', false) === false &&"
               "         isNoOpAtomFormulaCommit(5, init, 'O', true) === false &&"
               "         isNoOpAtomFormulaCommit(-1, '', '', false) === false;"
               "})()") == QLatin1String("true"),
-          "unchanged alkoxy radical atom formula commit is detected as no-op while edits/overrides commit");
+          "formatInitialAtomFormula brackets Ac/Pr/Ts and no-op atom formula commits are detected cleanly");
     CHECK(run(js,
               "(function() {"
               "  var snap = { active: true, preText: 'H2O', preAuto: false, postText: 'H\\u2082O', postAuto: true };"

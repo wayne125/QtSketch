@@ -302,6 +302,7 @@ Item {
     function startInlineFormulaEdit(targetId) {
         if (!sketch || targetId === null || targetId === undefined) return
         if (inlineTextEditor.active) commitInlineTextEdit()
+        _commitNudge()
         const prim = sketch.primitives.atomsById ? sketch.primitives.atomsById[String(targetId)] : null
         if (!prim) return
         selectedTextId = -1
@@ -313,9 +314,13 @@ Item {
     function startInlineFormulaAtPoint(chemX, chemY) {
         if (!sketch) return
         if (inlineTextEditor.active) commitInlineTextEdit()
+        _commitNudge()
         selectedTextId = -1
         selectedImageId = -1
+        sketch.selectItem(null, null)
         inlineFormulaEditor.openAtPoint(chemX, chemY)
+        _renderVersion++
+        _overlayVersion++
     }
 
     function cancelInlineFormulaEdit() {

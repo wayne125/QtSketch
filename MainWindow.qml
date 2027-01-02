@@ -3594,7 +3594,7 @@ ApplicationWindow {
             Layout.preferredHeight: window.biopolymerWorkspaceVisible
                 ? (biopolymerWorkspacePane.drawerOpen
                    ? Math.min(Math.max(330, window.biopolymerWorkspaceHeight, biopolymerWorkspacePane.implicitHeight),
-                              Math.max(330, window.height - 220))
+                              Math.max(190, window.height - 220))
                    : window.biopolymerWorkspaceHeight)
                 : 0
             sketch: window.activeSketch

@@ -226,5 +226,36 @@ void test_textFormulaIdentificationAndExpansion(const TemplateLibrary& lib) {
 
         const QVariantList standaloneSugg = doc.suggestTypedFormulas(lib, -1, QStringLiteral("Pd"));
         CHECK(!standaloneSugg.isEmpty(), "suggestTypedFormulas(-1, 'Pd') returns curated Pd catalysts");
+
+        // Mixed-case chemical symbols (PbS, Ir) must not collide with blocked uppercase acronyms (PBS, IR).
+        checkId(QStringLiteral("PbS"), QStringLiteral("PbS"), 239.27, 0.2,
+                "PbS identifies as Lead(II) sulfide instead of being blocked as PBS");
+        checkId(QStringLiteral("Ir"), QStringLiteral("Ir"), 192.22, 0.2,
+                "Ir identifies as Iridium metal instead of being blocked as IR");
+        CHECK(!identifyTextFormula(QStringLiteral("PBS"), &lib, true).valid &&
+                  !identifyTextFormula(QStringLiteral("IR"), &lib, true).valid &&
+                  !identifyTextFormula(QStringLiteral("MS"), &lib, true).valid &&
+                  !identifyTextFormula(QStringLiteral("PH"), &lib, true).valid &&
+                  !identifyTextFormula(QStringLiteral("pH"), &lib, true).valid,
+              "uppercase non-chemical acronyms PBS, IR, MS, PH and pH remain blocked");
+        const auto condCasing = extractConditionFormulas(QStringLiteral("PbS, Ir, THF"), &lib);
+        CHECK(condCasing.size() == 3 &&
+                  condCasing[0].hillFormula == QLatin1String("PbS") &&
+                  condCasing[1].hillFormula == QLatin1String("Ir") &&
+                  condCasing[2].hillFormula == QLatin1String("C4H8O"),
+              "extractConditionFormulas extracts PbS, Ir, and THF cleanly");
+
+        // Standalone dual-mode preview exposes distinct hydrogen-free Text metrics alongside 2D metrics.
+        const QVariantMap prevC13 = doc.previewTypedFormula(lib, -1, QStringLiteral("[13C]+"));
+        CHECK(prevC13.value(QStringLiteral("valid")).toBool() &&
+                  prevC13.value(QStringLiteral("canPlace2D")).toBool() &&
+                  prevC13.value(QStringLiteral("canPlaceText")).toBool() &&
+                  prevC13.value(QStringLiteral("preferText")).toBool() &&
+                  prevC13.value(QStringLiteral("formula")).toString() == QLatin1String("C H3") &&
+                  std::abs(prevC13.value(QStringLiteral("mw")).toDouble() - 16.027) < 0.02 &&
+                  prevC13.value(QStringLiteral("textFormula")).toString() == QLatin1String("C") &&
+                  std::abs(prevC13.value(QStringLiteral("textMw")).toDouble() - 13.0034) < 0.01 &&
+                  !prevC13.value(QStringLiteral("textSummary")).toString().isEmpty(),
+              "previewTypedFormula(-1, '[13C]+') exposes hydrogen-free Text metrics (~13.00 Da) separate from 2D metrics (~16.03 Da)");
     }
 }

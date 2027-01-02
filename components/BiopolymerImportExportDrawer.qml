@@ -37,6 +37,7 @@ Rectangle {
     border.color: Theme.outline
     border.width: 1
     radius: 4
+    clip: true
     implicitHeight: drawerCol.implicitHeight + 20
 
     signal closeRequested()
@@ -176,11 +177,25 @@ Rectangle {
         }
     }
 
-    ColumnLayout {
-        id: drawerCol
+    Flickable {
+        id: drawerFlick
         anchors.fill: parent
         anchors.margins: 8
-        spacing: 6
+        clip: true
+        contentWidth: width
+        contentHeight: drawerCol.height
+        boundsBehavior: Flickable.StopAtBounds
+        interactive: contentHeight > height
+
+        ScrollBar.vertical: ScrollBar {
+            policy: drawerFlick.contentHeight > drawerFlick.height ? ScrollBar.AsNeeded : ScrollBar.AlwaysOff
+        }
+
+        ColumnLayout {
+            id: drawerCol
+            width: drawerFlick.width
+            height: Math.max(drawerFlick.height, drawerCol.implicitHeight)
+            spacing: 6
 
         RowLayout {
             Layout.fillWidth: true
@@ -463,6 +478,7 @@ Rectangle {
             color: root.statusIsError ? Theme.error : Theme.textSecondary
             text: root.statusMessage
             elide: Text.ElideRight
+        }
         }
     }
 }

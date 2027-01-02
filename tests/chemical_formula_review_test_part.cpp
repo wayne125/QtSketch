@@ -367,4 +367,72 @@ void test_pr37ReviewChemistryRegressions(const TemplateLibrary& lib) {
                   resolveForTarget(QStringLiteral("CH3CH2-"), deg1, &lib).isValid(),
               "condensed parser keeps CH2Me2, CH2-Me2, CH2Cl2, CH2-Cl2, and terminal attachment CH3CH2- valid");
     }
+
+    // 11. Explicit bond-order preservation, standalone H/D/T mass, and duplicate-endpoint S-group guard
+    {
+        const ChemicalFormulaParser::FormulaContext deg0{0, 0, {}};
+        CHECK(!resolveStandalone(QStringLiteral("CH2-CH2"), &lib).isValid() &&
+                  !resolveStandalone(QStringLiteral("CH=CH"), &lib).isValid() &&
+                  !resolveStandalone(QStringLiteral("CH3CH(-O)OH"), &lib).isValid(),
+              "condensed parser preserves explicit bond orders and rejects CH2-CH2, CH=CH, and CH3CH(-O)OH");
+        CHECK(resolveStandalone(QStringLiteral("CH2=CH2"), &lib).isValid() &&
+                  resolveStandalone(QStringLiteral("CH#CH"), &lib).isValid() &&
+                  resolveStandalone(QStringLiteral("CH3-CH3"), &lib).isValid(),
+              "condensed parser accepts compatible explicit bonds CH2=CH2, CH#CH, and CH3-CH3");
+
+        const auto hRes = resolveForTarget(QStringLiteral("H"), deg0, &lib);
+        const auto dRes = resolveForTarget(QStringLiteral("D"), deg0, &lib);
+        const auto tRes = resolveForTarget(QStringLiteral("T"), deg0, &lib);
+        const auto hPlusRes = resolveForTarget(QStringLiteral("H+"), deg0, &lib);
+        const auto h2Txt = identifyTextFormula(QStringLiteral("H2"), &lib, true);
+        const auto hhRes = resolveStandalone(QStringLiteral("HH"), &lib);
+        CHECK(hRes.isValid() && hRes.molecularFormula == QLatin1String("H") &&
+                  std::abs(hRes.molecularWeight - 1.008) < 0.01 &&
+                  dRes.isValid() && dRes.molecularFormula == QLatin1String("H") &&
+                  std::abs(dRes.molecularWeight - 2.0141) < 0.01 &&
+                  tRes.isValid() && tRes.molecularFormula == QLatin1String("H") &&
+                  std::abs(tRes.molecularWeight - 3.0160) < 0.01,
+              "standalone H, D, and T single atoms report monoatomic mass without double-counting implicit H");
+        CHECK(hPlusRes.isValid() && hPlusRes.molecularFormula == QLatin1String("H") &&
+                  std::abs(hPlusRes.molecularWeight - 1.008) < 0.01 &&
+                  h2Txt.valid && std::abs(h2Txt.molecularWeight - 2.016) < 0.02 && !hhRes.isValid(),
+              "H+ keeps monoatomic 1.008 Da mass, text H2 reports ~2.016 Da, and malformed HH is rejected");
+
+        // Cyclopropane A-B-C-A with SUP group {B, C} has two external bonds to the same atom A.
+        DocumentState cycDoc;
+        const AtomId aA = cycDoc.molecule().addAtom(QStringLiteral("C"), 0.0, 0.0);
+        const AtomId aB = cycDoc.molecule().addAtom(QStringLiteral("C"), 1.5, 0.0);
+        const AtomId aC = cycDoc.molecule().addAtom(QStringLiteral("C"), 0.75, 1.3);
+        cycDoc.molecule().addBond(aA, aB, 1);
+        cycDoc.molecule().addBond(aB, aC, 1);
+        cycDoc.molecule().addBond(aC, aA, 1);
+        const SGroupId sgCyc = cycDoc.molecule().createSuperatomFromAtoms({aB, aC});
+        const int histBefore = cycDoc.historyCount();
+        const QVariantMap prevO = cycDoc.previewTypedFormula(lib, sgCyc, QStringLiteral("O"));
+        const QVariantMap prevCf2 = cycDoc.previewTypedFormula(lib, sgCyc, QStringLiteral("CF2"));
+        QString err;
+        CHECK(sgCyc >= 0 && !prevO.value(QStringLiteral("valid")).toBool() &&
+                  !prevCf2.value(QStringLiteral("valid")).toBool() &&
+                  !cycDoc.applyTypedFormula(lib, sgCyc, QStringLiteral("O"), 0.0, 0.0, true, &err) &&
+                  !cycDoc.applyTypedFormula(lib, sgCyc, QStringLiteral("CF2"), 0.0, 0.0, true, &err) &&
+                  cycDoc.molecule().atomCount() == 3 && cycDoc.molecule().bondIds().size() == 3 &&
+                  cycDoc.historyCount() == histBefore &&
+                  cycDoc.molecule().takePendingSnapshotBytes() == 0,
+              "cyclopropane S-group replacement collapsing two bonds to atom A is rejected cleanly");
+
+        // Open-chain A-B-C-D with SUP group {B, C} connects to distinct neighbors A and D -> valid.
+        DocumentState openDoc;
+        const AtomId oA = openDoc.molecule().addAtom(QStringLiteral("C"), 0.0, 0.0);
+        const AtomId oB = openDoc.molecule().addAtom(QStringLiteral("C"), 1.5, 0.0);
+        const AtomId oC = openDoc.molecule().addAtom(QStringLiteral("C"), 3.0, 0.0);
+        const AtomId oD = openDoc.molecule().addAtom(QStringLiteral("C"), 4.5, 0.0);
+        openDoc.molecule().addBond(oA, oB, 1);
+        openDoc.molecule().addBond(oB, oC, 1);
+        openDoc.molecule().addBond(oC, oD, 1);
+        const SGroupId sgOpen = openDoc.molecule().createSuperatomFromAtoms({oB, oC});
+        CHECK(sgOpen >= 0 && openDoc.applyTypedFormula(lib, sgOpen, QStringLiteral("O"), 0.0, 0.0, true, &err) &&
+                  openDoc.molecule().atomCount() == 3 && openDoc.molecule().bondIds().size() == 2 &&
+                  docGrossFormula(openDoc) == QLatin1String("C2H6O"),
+              "open-chain S-group {B, C} connecting distinct neighbors replaces cleanly with O (dimethyl ether)");
+    }
 }

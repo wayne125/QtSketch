@@ -19,6 +19,7 @@ Rectangle {
     color: Theme.surface
     border.color: Theme.outline
     border.width: 1
+    clip: true
     implicitHeight: mainCol.implicitHeight + 12
 
     signal closeRequested()
@@ -243,7 +244,7 @@ Rectangle {
                 Rectangle {
                     Layout.fillWidth: true
                     Layout.fillHeight: true
-                    Layout.minimumHeight: 64
+                    Layout.minimumHeight: 36
                     color: Theme.background
                     border.color: seqGrid.activeFocus ? Theme.accent : Theme.outline
                     border.width: 1
@@ -401,7 +402,7 @@ Rectangle {
                     visible: root.drawerOpen
                     Layout.fillWidth: true
                     Layout.preferredHeight: root.drawerOpen ? Math.max(220, ioDrawer.implicitHeight) : 0
-                    Layout.minimumHeight: root.drawerOpen ? 180 : 0
+                    Layout.minimumHeight: root.drawerOpen ? 84 : 0
                     Behavior on Layout.preferredHeight { NumberAnimation { duration: Theme.effectiveDurationFast } }
                     sketch: root.sketch
                     onCloseRequested: root.drawerOpen = false

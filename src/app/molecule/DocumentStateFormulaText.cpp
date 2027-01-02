@@ -89,6 +89,32 @@ TemplateGeom inspectMolfileGeometry(const QString& molfile, int attachIdx) {
     return g;
 }
 
+bool canReconnectIncidentLinks(const TargetInspect& tInfo,
+                               const ChemicalFormulaParser::FormulaResolution& res,
+                               QString* errorOut) {
+    if (!tInfo.found || tInfo.links.size() < 2) return true;
+    auto slotFor = [&](int idx) -> int {
+        if (res.kind == ChemicalFormulaParser::FormulaKind::SingleAtom) return 0;
+        const QList<int>& att = res.group.attachAtomIndices;
+        if (att.isEmpty()) return 0;
+        return (idx < att.size()) ? att[idx] : att.first();
+    };
+    for (int i = 0; i < tInfo.links.size(); ++i) {
+        const AtomId ni = tInfo.links[i].neighborId;
+        if (ni < 0) continue;
+        const int si = slotFor(i);
+        for (int j = i + 1; j < tInfo.links.size(); ++j) {
+            if (tInfo.links[j].neighborId == ni && slotFor(j) == si) {
+                if (errorOut) {
+                    *errorOut = QStringLiteral("Replacement collapses multiple external bonds onto the same atom pair.");
+                }
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
 } // namespace DocumentStateFormulaDetail
 
 QVariantMap DocumentState::previewTypedFormula(const TemplateLibrary& lib,
@@ -112,18 +138,35 @@ QVariantMap DocumentState::previewTypedFormula(const TemplateLibrary& lib,
         : ChemicalFormulaParser::resolveStandalone(rawFormula, &lib);
 
     QVariantMap out;
-    out[QStringLiteral("valid")] = res.isValid();
-    out[QStringLiteral("summary")] = res.summaryLabel;
-    out[QStringLiteral("formula")] = res.molecularFormula;
-    out[QStringLiteral("mw")] = res.molecularWeight;
-    out[QStringLiteral("displayLabel")] = res.group.displayLabel;
-    out[QStringLiteral("canContract")] = (res.kind == ChemicalFormulaParser::FormulaKind::SubstituentGroup);
-    out[QStringLiteral("canPlace2D")] = res.isValid();
+    bool valid2D = res.isValid();
+    QString err2D = res.error;
+    if (tInfo.found && valid2D) {
+        QString collapseErr;
+        if (!DocumentStateFormulaDetail::canReconnectIncidentLinks(tInfo, res, &collapseErr)) {
+            valid2D = false;
+            err2D = collapseErr;
+        }
+    }
+    out[QStringLiteral("valid")] = valid2D;
+    out[QStringLiteral("summary")] = valid2D ? res.summaryLabel : QString();
+    out[QStringLiteral("formula")] = valid2D ? res.molecularFormula : QString();
+    out[QStringLiteral("mw")] = valid2D ? res.molecularWeight : 0.0;
+    out[QStringLiteral("summary2D")] = valid2D ? res.summaryLabel : QString();
+    out[QStringLiteral("formula2D")] = valid2D ? res.molecularFormula : QString();
+    out[QStringLiteral("mw2D")] = valid2D ? res.molecularWeight : 0.0;
+    out[QStringLiteral("textSummary")] = QString();
+    out[QStringLiteral("textFormula")] = QString();
+    out[QStringLiteral("textMw")] = 0.0;
+    out[QStringLiteral("displayLabel")] = valid2D ? res.group.displayLabel : QString();
+    out[QStringLiteral("canContract")] = (valid2D && res.kind == ChemicalFormulaParser::FormulaKind::SubstituentGroup);
+    out[QStringLiteral("canPlace2D")] = valid2D;
     out[QStringLiteral("canPlaceText")] = false;
     out[QStringLiteral("preferText")] = false;
     out[QStringLiteral("formattedDisplay")] = QString();
-    out[QStringLiteral("error")] = res.error;
-    if (res.kind == ChemicalFormulaParser::FormulaKind::SingleAtom) {
+    out[QStringLiteral("error")] = err2D;
+    if (!valid2D) {
+        out[QStringLiteral("kind")] = QStringLiteral("invalid");
+    } else if (res.kind == ChemicalFormulaParser::FormulaKind::SingleAtom) {
         out[QStringLiteral("kind")] = QStringLiteral("atom");
     } else if (res.kind == ChemicalFormulaParser::FormulaKind::SubstituentGroup) {
         out[QStringLiteral("kind")] = QStringLiteral("group");
@@ -137,17 +180,21 @@ QVariantMap DocumentState::previewTypedFormula(const TemplateLibrary& lib,
         const ChemicalFormulaParser::TextFormulaIdentity textId =
             ChemicalFormulaParser::identifyTextFormula(rawFormula, &lib, /*strictTextAnnotationMode=*/false);
         if (textId.valid) {
+            const QString textSummary = !textId.title.isEmpty()
+                ? QStringLiteral("%1 (%2)").arg(textId.title, textId.formattedDisplay)
+                : QStringLiteral("Formula: %1 (%2)").arg(textId.formattedDisplay, textId.hillFormula);
             out[QStringLiteral("canPlaceText")] = true;
             out[QStringLiteral("formattedDisplay")] = textId.formattedDisplay;
-            out[QStringLiteral("preferText")] = (!res.isValid() || textId.preferTextMode);
-            if (!res.isValid()) {
+            out[QStringLiteral("preferText")] = (!valid2D || textId.preferTextMode);
+            out[QStringLiteral("textSummary")] = textSummary;
+            out[QStringLiteral("textFormula")] = textId.hillFormula;
+            out[QStringLiteral("textMw")] = textId.molecularWeight;
+            if (!valid2D) {
                 out[QStringLiteral("valid")] = true;
                 out[QStringLiteral("formula")] = textId.hillFormula;
                 out[QStringLiteral("mw")] = textId.molecularWeight;
                 out[QStringLiteral("displayLabel")] = textId.formattedDisplay;
-                out[QStringLiteral("summary")] = !textId.title.isEmpty()
-                    ? QStringLiteral("%1 (%2)").arg(textId.title, textId.formattedDisplay)
-                    : QStringLiteral("Formula: %1 (%2)").arg(textId.formattedDisplay, textId.hillFormula);
+                out[QStringLiteral("summary")] = textSummary;
                 out[QStringLiteral("kind")] = QStringLiteral("formula_text");
                 out[QStringLiteral("error")] = QString();
             }

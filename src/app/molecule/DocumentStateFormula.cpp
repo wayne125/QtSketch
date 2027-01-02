@@ -211,21 +211,24 @@ std::optional<double> computeOutwardAngle(const EditableMolecule& mol, const Tar
     return std::nullopt;
 }
 
-void reconnectIncidentLinks(EditableMolecule& mol,
+bool reconnectIncidentLinks(EditableMolecule& mol,
                             const QList<IncidentLink>& links,
                             const QList<AtomId>& attachAtomIds) {
-    if (attachAtomIds.isEmpty()) return;
+    if (links.isEmpty()) return true;
+    if (attachAtomIds.isEmpty()) return false;
     for (int i = 0; i < links.size(); ++i) {
         const IncidentLink& lnk = links[i];
         const AtomId targetAttach = (i < attachAtomIds.size()) ? attachAtomIds[i] : attachAtomIds.first();
-        if (targetAttach < 0 || lnk.neighborId < 0 || targetAttach == lnk.neighborId) continue;
+        if (targetAttach < 0 || lnk.neighborId < 0 || targetAttach == lnk.neighborId) return false;
         const BondId newBid = lnk.neighborWasSource
             ? mol.addBond(lnk.neighborId, targetAttach, lnk.order)
             : mol.addBond(targetAttach, lnk.neighborId, lnk.order);
-        if (newBid >= 0 && lnk.stereo != EditableMolecule::Direction::None) {
+        if (newBid < 0) return false;
+        if (lnk.stereo != EditableMolecule::Direction::None) {
             mol.setBondStereo(newBid, lnk.stereo);
         }
     }
+    return true;
 }
 
 void remapLinksForReplacedAtoms(QList<DocumentState::AnnotationLink>& links,
@@ -278,6 +281,11 @@ bool DocumentState::applyTypedFormula(const TemplateLibrary& lib,
         if (errorOut) *errorOut = res.error;
         return false;
     }
+    QString reconnectErr;
+    if (!canReconnectIncidentLinks(tInfo, res, &reconnectErr)) {
+        if (errorOut) *errorOut = reconnectErr;
+        return false;
+    }
 
     EditableMolecule& mol = m_molecule;
     const double docBondLen = m_drawingStyle.bondLength;
@@ -304,18 +312,25 @@ bool DocumentState::applyTypedFormula(const TemplateLibrary& lib,
             const double px = tInfo.found ? tInfo.anchorX : std::clamp(cx, kPlaceMinX, kPlaceMaxX);
             const double py = tInfo.found ? tInfo.anchorY : std::clamp(cy, kPlaceMinY, kPlaceMaxY);
             const QList<AnnotationLink> beforeLinks = m_annotationLinks;
-            cmd.execute = [this, &mol, tInfo, sp, px, py, beforeLinks]() {
+            cmd.execute = [this, &mol, tInfo, sp, px, py, before, beforeLinks]() {
                 m_annotationLinks = beforeLinks;
                 for (AtomId d : tInfo.doomedAtoms) mol.removeAtom(d);
                 const AtomId aid = mol.addAtom(sp.symbol, px, py);
-                if (aid >= 0) {
-                    mol.setAtomCharge(aid, sp.charge);
-                    mol.setAtomIsotope(aid, sp.isotope);
-                    mol.setAtomRadical(aid, sp.radical);
-                    mol.setAtomExplicitValence(aid, sp.explicitValence);
-                    reconnectIncidentLinks(mol, tInfo.links, {aid});
-                    remapLinksForReplacedAtoms(m_annotationLinks, tInfo.doomedAtoms, {aid});
+                if (aid < 0) {
+                    mol.restore(*before);
+                    m_annotationLinks = beforeLinks;
+                    return;
                 }
+                mol.setAtomCharge(aid, sp.charge);
+                mol.setAtomIsotope(aid, sp.isotope);
+                mol.setAtomRadical(aid, sp.radical);
+                mol.setAtomExplicitValence(aid, sp.explicitValence);
+                if (!reconnectIncidentLinks(mol, tInfo.links, {aid})) {
+                    mol.restore(*before);
+                    m_annotationLinks = beforeLinks;
+                    return;
+                }
+                remapLinksForReplacedAtoms(m_annotationLinks, tInfo.doomedAtoms, {aid});
             };
             cmd.invert = [this, &mol, before, beforeLinks]() {
                 mol.restore(*before);
@@ -366,7 +381,7 @@ bool DocumentState::applyTypedFormula(const TemplateLibrary& lib,
     const QList<AnnotationLink> beforeLinks = m_annotationLinks;
     EditCommand cmd;
     cmd.execute = [this, &mol, tInfo, groupMolfile, attachSrcIndices, displayLabel, isSub, expandFullStructure,
-                   refX, refY, destX, destY, scale, cosR, sinR, useRot, beforeLinks]() {
+                   refX, refY, destX, destY, scale, cosR, sinR, useRot, before, beforeLinks]() {
         m_annotationLinks = beforeLinks;
         for (AtomId d : tInfo.doomedAtoms) mol.removeAtom(d);
         const EditableMolecule::InsertResult ins = mol.insertStructure(
@@ -389,7 +404,11 @@ bool DocumentState::applyTypedFormula(const TemplateLibrary& lib,
             if (mappedAttach.isEmpty() && !ins.createdAtoms.isEmpty()) {
                 mappedAttach.append(ins.createdAtoms.first());
             }
-            reconnectIncidentLinks(mol, tInfo.links, mappedAttach);
+            if (!reconnectIncidentLinks(mol, tInfo.links, mappedAttach)) {
+                mol.restore(*before);
+                m_annotationLinks = beforeLinks;
+                return;
+            }
         }
 
         if (isSub) {

@@ -120,11 +120,13 @@ FormulaResolution validateSingleAtom(const SingleAtomSpec& spec, const FormulaCo
 
     res.kind = FormulaKind::SingleAtom;
     res.singleAtom = validated;
-    const int shownH = (spec.explicitTypedH >= 0) ? spec.explicitTypedH : std::max(0, autoH);
+    const int shownH = (spec.symbol == QLatin1String("H"))
+        ? 0
+        : ((spec.explicitTypedH >= 0) ? spec.explicitTypedH : std::max(0, autoH));
     res.molecularWeight = baseMass + shownH * 1.00794;
     res.molecularFormula = spec.symbol;
-    if (shownH == 1 && spec.symbol != QLatin1String("H")) res.molecularFormula += QStringLiteral(" H");
-    else if (shownH > 1 && spec.symbol != QLatin1String("H")) res.molecularFormula += QStringLiteral(" H%1").arg(shownH);
+    if (shownH == 1) res.molecularFormula += QStringLiteral(" H");
+    else if (shownH > 1) res.molecularFormula += QStringLiteral(" H%1").arg(shownH);
 
     QString label = info->title;
     if (spec.isotope == 2 && spec.symbol == QLatin1String("H")) label = QStringLiteral("Deuterium (D)");
@@ -190,6 +192,7 @@ bool tryMatchSingleAtom(const QString& rawNorm, const FormulaContext& ctx, Formu
                 if (sp.isotope <= 0 || sp.isotope > 310) return false;
             }
             if (!m.captured(3).isEmpty()) {
+                if (sym == QLatin1String("H")) return false;
                 sp.explicitTypedH = m.captured(4).isEmpty() ? 1 : m.captured(4).toInt();
             }
             const bool hadInner = !m.captured(5).isEmpty();

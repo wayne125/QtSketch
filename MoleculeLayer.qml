@@ -179,8 +179,11 @@ Item {
                             halfW += root.measureCached(ctx, isChiralCarbon ? cipDisplay : " " + cipDisplay) / 2
                         }
                         let halfH = fontSize * 0.38
-                        if (dirY > 0 && implicitH > 1) {
+                        if (dirY > 0 && (implicitH > 1 || (a.explicitValence !== undefined && a.explicitValence >= 0))) {
                             halfH = Math.max(halfH, fontSize * (Theme.subscriptOffset + 0.72 * 0.38))
+                        }
+                        if (dirY < 0 && (a.isotope > 0 || !!a.charge || a.attachmentPoints > 0)) {
+                            halfH = Math.max(halfH, fontSize * (Theme.superscriptOffset + 0.72 * 0.38))
                         }
                         const hw = halfW + marginPadPx
                         const hh = halfH + marginPadPx

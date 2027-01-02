@@ -40,7 +40,10 @@ struct TemplateGeom {
 TargetInspect inspectTarget(const EditableMolecule& mol, int targetId);
 TemplateGeom inspectMolfileGeometry(const QString& molfile, int attachIdx);
 std::optional<double> computeOutwardAngle(const EditableMolecule& mol, const TargetInspect& tInfo);
-void reconnectIncidentLinks(EditableMolecule& mol,
+bool canReconnectIncidentLinks(const TargetInspect& tInfo,
+                               const ChemicalFormulaParser::FormulaResolution& res,
+                               QString* errorOut = nullptr);
+bool reconnectIncidentLinks(EditableMolecule& mol,
                             const QList<IncidentLink>& links,
                             const QList<AtomId>& attachAtomIds);
 

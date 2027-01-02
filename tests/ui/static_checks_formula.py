@@ -43,6 +43,7 @@ def _collect_bad_theme_refs(rel, declared):
 def chemical_formula_typing_wired():
     ife = read("components/InlineFormulaEditor.qml")
     for token in ("previewTypedFormula(", "suggestTypedFormulas(", "applyTypedFormula(",
+                  "effectivePreviewSummary", "effectivePreviewMw",
                   'Accessible.name: "Toggle expanded or abbreviated chemical group"'):
         require(token in ife, f"missing {token} in components/InlineFormulaEditor.qml")
     ntsd = read("dialogs/NameToStructureDialog.qml")
@@ -53,6 +54,11 @@ def chemical_formula_typing_wired():
     for token in ("isEditingFormula", "startInlineFormulaEdit(", "InlineFormulaEditor {",
                   "inlineTextEditor.toggleFormulaFormat()"):
         require(token in cc, f"missing {token} in ChemCanvas.qml")
+    require("sketch.selectItem(null, null)" in qml_block(cc, "    function startInlineFormulaAtPoint("),
+            "startInlineFormulaAtPoint must clear chemical selection before standalone placement")
+    ite = read("components/InlineTextEditor.qml")
+    require("autoFormatFormula = false" in qml_block(ite, "    function applySuperscript()"),
+            "InlineTextEditor.applySuperscript must disable autoFormatFormula")
     mw = read("MainWindow.qml")
     require("function onNameOrFormulaIdentified(" in mw,
             "MainWindow.qml missing onNameOrFormulaIdentified handler")
@@ -147,13 +153,16 @@ def split_ribbon_button_label_stays_on_one_line():
 @rule
 def biopolymer_drawer_grows_for_validation_issues():
     dr = read("components/BiopolymerImportExportDrawer.qml")
-    require("implicitHeight: drawerCol.implicitHeight" in dr,
-            "BiopolymerImportExportDrawer must expose implicitHeight from drawerCol")
+    require("implicitHeight: drawerCol.implicitHeight" in dr and
+            "id: drawerFlick" in dr and
+            "Math.max(drawerFlick.height, drawerCol.implicitHeight)" in dr,
+            "BiopolymerImportExportDrawer must expose implicitHeight and scroll drawerCol at small heights")
     pane = read("BiopolymerWorkspacePane.qml")
-    require("Layout.preferredHeight: root.drawerOpen ? Math.max(220, ioDrawer.implicitHeight) : 0" in pane and
-            "Layout.minimumHeight: root.drawerOpen ? 180 : 0" in pane and
-            "Layout.minimumHeight: 64" in pane,
-            "BiopolymerWorkspacePane must grow ioDrawer preferredHeight while bounding minimumHeight")
+    require("clip: true" in pane and
+            "Layout.preferredHeight: root.drawerOpen ? Math.max(220, ioDrawer.implicitHeight) : 0" in pane and
+            "Layout.minimumHeight: root.drawerOpen ? 84 : 0" in pane and
+            "Layout.minimumHeight: 36" in pane,
+            "BiopolymerWorkspacePane must clip and use compatible small-height minimums for sequence and drawer")
     mw = read("MainWindow.qml")
     require("biopolymerWorkspacePane.implicitHeight" in mw,
             "MainWindow must expand biopolymerWorkspacePane dynamically when drawerOpen")

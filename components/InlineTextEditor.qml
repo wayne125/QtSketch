@@ -113,8 +113,7 @@ Item {
             ? canvas.sketch.identifyFormulaText(existingContent, true)
             : null
         autoFormatFormula = !(fInfo && fInfo.valid &&
-                              existingContent.trim() === fInfo.rawNormalized &&
-                              fInfo.formattedDisplay !== fInfo.rawNormalized)
+                              existingContent.trim() !== fInfo.formattedDisplay)
         _toggleSnap = ({ active: false, preText: "", preAuto: autoFormatFormula, postText: "", postAuto: autoFormatFormula })
         _inProgrammaticToggle = false
         editorArea.text = existingContent
@@ -190,8 +189,6 @@ Item {
         const s = Math.min(editorArea.selectionStart, editorArea.selectionEnd)
         const e = Math.max(editorArea.selectionStart, editorArea.selectionEnd)
         if (e > s && (s > 0 || e < editorArea.text.length)) {
-            autoFormatFormula = false
-            _toggleSnap = ({ active: false, preText: "", preAuto: false, postText: "", postAuto: false })
             applySubscript()
             return
         }
@@ -246,10 +243,28 @@ Item {
                 editorArea.cursorPosition = Math.min(next.length, s)
             }
         } else {
-            const cur = editorArea.text
-            const res = TextFormatting.toggleSubscript(cur, s, e)
+            const beforeText = editorArea.text
+            const isPartial = (s > 0 || e < beforeText.length)
+            const prevAuto = autoFormatFormula
+            const res = TextFormatting.toggleSubscript(beforeText, s, e)
             const inserted = res.text.slice(res.selStart, res.selEnd)
+            if (isPartial) {
+                autoFormatFormula = false
+                if (res.text !== beforeText) {
+                    _toggleSnap = ({
+                        active: true,
+                        preText: beforeText,
+                        preAuto: prevAuto,
+                        postText: res.text,
+                        postAuto: false
+                    })
+                } else {
+                    _toggleSnap = ({ active: false, preText: "", preAuto: false, postText: "", postAuto: false })
+                }
+            }
+            _inProgrammaticToggle = isPartial
             _replaceRange(s, e, inserted)
+            _inProgrammaticToggle = false
             editorArea.select(res.selStart, res.selEnd)
         }
         editorArea.forceActiveFocus()
@@ -260,10 +275,26 @@ Item {
         const s = Math.min(editorArea.selectionStart, editorArea.selectionEnd)
         const e = Math.max(editorArea.selectionStart, editorArea.selectionEnd)
         if (s === e) return
-        const res = TextFormatting.toggleSuperscript(editorArea.text, s, e)
+        const beforeText = editorArea.text
+        const prevAuto = autoFormatFormula
+        const res = TextFormatting.toggleSuperscript(beforeText, s, e)
         const inserted = res.text.slice(res.selStart, res.selEnd)
-        _replaceRange(s, e, inserted)
-        editorArea.select(res.selStart, res.selEnd)
+        autoFormatFormula = false
+        if (res.text !== beforeText) {
+            _toggleSnap = ({
+                active: true,
+                preText: beforeText,
+                preAuto: prevAuto,
+                postText: res.text,
+                postAuto: false
+            })
+            _inProgrammaticToggle = true
+            _replaceRange(s, e, inserted)
+            _inProgrammaticToggle = false
+            editorArea.select(res.selStart, res.selEnd)
+        } else {
+            _toggleSnap = ({ active: false, preText: "", preAuto: false, postText: "", postAuto: false })
+        }
         editorArea.forceActiveFocus()
     }
 

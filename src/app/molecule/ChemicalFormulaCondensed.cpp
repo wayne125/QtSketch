@@ -33,13 +33,13 @@ SubFrag parseSegment(const QString& s, int depth) {
                static_cast<qint64>(out.graph.atoms.size()) + pendingPrefixAtoms + addCount <= kMaxFragmentAtoms;
     };
 
-    auto attachSubToBackbone = [&](const SubFrag& sub, int bondOrder) -> bool {
+    auto attachSubToBackbone = [&](const SubFrag& sub, int bondOrder, bool explicitLeadBond) -> bool {
         if (!canAddAtoms(static_cast<qint64>(sub.graph.atoms.size()))) return false;
         const auto [h, t] = out.graph.mergeSub(sub.graph, sub.head, sub.tail);
         if (h < 0 || t < 0) return false;
         if (firstHead < 0) firstHead = h;
         if (lastTail >= 0) {
-            out.graph.addBond(lastTail, h, bondOrder > 0 ? bondOrder : 1);
+            out.graph.addBond(lastTail, h, bondOrder > 0 ? bondOrder : 1, explicitLeadBond);
         }
         lastTail = t;
         for (const SubFrag& pf : pendingPrefix) {
@@ -91,11 +91,12 @@ SubFrag parseSegment(const QString& s, int depth) {
                     }
                 } else {
                     for (int r = 0; r < rep; ++r) {
-                        if (!attachSubToBackbone(sub, 1)) return SubFrag{};
+                        if (!attachSubToBackbone(sub, 1, false)) return SubFrag{};
                     }
                 }
             } else {
                 if (pendingBondOrder > 0 && sub.leadingBondOrder > 0) return SubFrag{};
+                const bool hasExplicitOrd = (pendingBondOrder > 0 || sub.leadingBondOrder > 0);
                 const int ord = (pendingBondOrder > 0)
                     ? pendingBondOrder
                     : ((sub.leadingBondOrder > 0) ? sub.leadingBondOrder : 1);
@@ -104,7 +105,7 @@ SubFrag parseSegment(const QString& s, int depth) {
                                             out.graph.freeVal(lastTail) < neededForPendantDoubles);
                 if (divalentChain) {
                     for (int r = 0; r < rep; ++r) {
-                        if (!attachSubToBackbone(sub, 1)) return SubFrag{};
+                        if (!attachSubToBackbone(sub, 1, r == 0 && hasExplicitOrd)) return SubFrag{};
                     }
                 } else {
                     if (out.graph.freeVal(lastTail) < ord * rep) return SubFrag{};
@@ -112,7 +113,7 @@ SubFrag parseSegment(const QString& s, int depth) {
                     if (sub.graph.freeVal(subAttach) < ord) return SubFrag{};
                     for (int r = 0; r < rep; ++r) {
                         const auto [sh, st] = out.graph.mergeSub(sub.graph, subAttach, subAttach);
-                        out.graph.addBond(lastTail, sh, ord);
+                        out.graph.addBond(lastTail, sh, ord, hasExplicitOrd);
                         Q_UNUSED(st);
                     }
                 }
@@ -123,7 +124,7 @@ SubFrag parseSegment(const QString& s, int depth) {
 
         SubFrag unit;
         if (tryMatchIdiom(s, pos, unit)) {
-            if (!attachSubToBackbone(unit, pendingBondOrder)) return SubFrag{};
+            if (!attachSubToBackbone(unit, pendingBondOrder, pendingBondOrder > 0)) return SubFrag{};
             pendingBondOrder = 0;
             continue;
         }
@@ -141,10 +142,10 @@ SubFrag parseSegment(const QString& s, int depth) {
                 if (pendingBondOrder > 1) return SubFrag{};
                 for (int r = 0; r < rep; ++r) {
                     const auto [sh, st] = out.graph.mergeSub(unit.graph, unit.head, unit.head);
-                    out.graph.addBond(lastTail, sh, 1);
+                    out.graph.addBond(lastTail, sh, 1, pendingBondOrder > 0);
                     Q_UNUSED(st);
                 }
-            } else if (!attachSubToBackbone(unit, pendingBondOrder)) {
+            } else if (!attachSubToBackbone(unit, pendingBondOrder, pendingBondOrder > 0)) {
                 return SubFrag{};
             }
             pendingBondOrder = 0;
@@ -185,7 +186,7 @@ SubFrag parseSegment(const QString& s, int depth) {
         if (count > 1 && isHalogen(sym) && lastTail >= 0) {
             if (pendingBondOrder > 1 || !canAddAtoms(count)) return SubFrag{};
             for (int r = 0; r < count; ++r) {
-                out.graph.addBond(lastTail, out.graph.addAtom(sym, 1, 0), 1);
+                out.graph.addBond(lastTail, out.graph.addAtom(sym, 1, 0), 1, true);
             }
             pendingBondOrder = 0;
             continue;
@@ -202,14 +203,14 @@ SubFrag parseSegment(const QString& s, int depth) {
                 const int hRep = (peek < s.size() && s[peek].isDigit()) ? readInt(s, peek) : 1;
                 if (hRep < 1 || out.graph.freeVal(atomIdx) < hRep || !canAddAtoms(hRep)) break;
                 if (hRep == 1 && peek == s.size() && lastTail >= 0 && out.graph.freeVal(atomIdx) == 1) break;
-                for (int r = 0; r < hRep; ++r) out.graph.addBond(atomIdx, out.graph.addAtom(hs, 1, 0), 1);
+                for (int r = 0; r < hRep; ++r) out.graph.addBond(atomIdx, out.graph.addAtom(hs, 1, 0), 1, true);
                 pos = peek;
             }
         }
 
         if (firstHead < 0) firstHead = atomIdx;
         if (lastTail >= 0) {
-            out.graph.addBond(lastTail, atomIdx, pendingBondOrder > 0 ? pendingBondOrder : 1);
+            out.graph.addBond(lastTail, atomIdx, pendingBondOrder > 0 ? pendingBondOrder : 1, pendingBondOrder > 0);
         }
         lastTail = atomIdx;
         for (const SubFrag& pf : pendingPrefix) {
@@ -251,7 +252,7 @@ FormulaResolution tryParseCondensedFormula(const QString& normalized,
 
     for (int pass = 0; pass < 2; ++pass) {
         for (CBond& b : frag.graph.bonds) {
-            while (b.order < 3 && frag.graph.freeVal(b.u) > 0 && frag.graph.freeVal(b.v) > 0) {
+            while (!b.explicitOrder && b.order < 3 && frag.graph.freeVal(b.u) > 0 && frag.graph.freeVal(b.v) > 0) {
                 ++b.order;
                 ++frag.graph.atoms[b.u].usedOrder;
                 ++frag.graph.atoms[b.v].usedOrder;

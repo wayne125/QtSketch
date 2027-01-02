@@ -317,7 +317,7 @@ function formatInitialAtomFormula(prim) {
     var chgSuffix = chg === 0 ? ""
         : (chg === 1 ? "+" : (chg === -1 ? "-" : (chg > 1 ? (String(chg) + "+") : (String(-chg) + "-"))))
     var spec = isoPrefix + base + chgSuffix
-    if (elem === "Ac" || elem === "Pr") spec = "[" + spec + "]"
+    if (elem === "Ac" || elem === "Pr" || elem === "Ts") spec = "[" + spec + "]"
     return spec
 }
 

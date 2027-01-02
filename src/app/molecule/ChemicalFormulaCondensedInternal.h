@@ -21,6 +21,7 @@ struct CBond {
     int u = -1;
     int v = -1;
     int order = 1;
+    bool explicitOrder = false;
 };
 
 struct CGraph {
@@ -32,9 +33,9 @@ struct CGraph {
         return atoms.size() - 1;
     }
 
-    void addBond(int u, int v, int order = 1) {
+    void addBond(int u, int v, int order = 1, bool explicitOrder = false) {
         if (u < 0 || v < 0 || u >= atoms.size() || v >= atoms.size() || u == v) return;
-        bonds.push_back({u, v, order});
+        bonds.push_back({u, v, order, explicitOrder});
         atoms[u].usedOrder += order;
         atoms[v].usedOrder += order;
     }
@@ -60,7 +61,7 @@ struct CGraph {
     QPair<int, int> mergeSub(const CGraph& sub, int subHead, int subTail) {
         const int off = atoms.size();
         for (const CAtom& a : sub.atoms) atoms.push_back(a);
-        for (const CBond& b : sub.bonds) bonds.push_back({b.u + off, b.v + off, b.order});
+        for (const CBond& b : sub.bonds) bonds.push_back({b.u + off, b.v + off, b.order, b.explicitOrder});
         return {subHead >= 0 ? subHead + off : -1, subTail >= 0 ? subTail + off : -1};
     }
 };

@@ -23,7 +23,7 @@ bool isBlockedNonChemicalAcronym(const QString& norm) {
         QStringLiteral("NMR"), QStringLiteral("MS"), QStringLiteral("IR"),
         QStringLiteral("GC"), QStringLiteral("LC"), QStringLiteral("HPLC")
     };
-    return kBlocked.contains(norm) || kBlocked.contains(norm.toUpper());
+    return kBlocked.contains(norm);
 }
 
 bool isAllowedStandaloneMetalInText(const QString& sym) {

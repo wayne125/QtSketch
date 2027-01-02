@@ -19,10 +19,23 @@ Item {
     property string initialText: ""
     property bool placeAsText: false
     property bool _placeAsTextUserTouched: false
-    property var previewInfo: ({ valid: false, summary: "", formula: "", mw: 0, canContract: false, canPlace2D: false, canPlaceText: false, preferText: false, error: "" })
+    property var previewInfo: ({ valid: false, summary: "", formula: "", mw: 0, textSummary: "", textFormula: "", textMw: 0, canContract: false, canPlace2D: false, canPlaceText: false, preferText: false, error: "" })
     property var suggestions: []
     property int highlightedIdx: -1
     property string submitError: ""
+
+    readonly property bool showingTextMetrics:
+        root.targetId < 0 && root.placeAsText && !!(root.previewInfo && root.previewInfo.canPlaceText)
+    readonly property string effectivePreviewSummary: {
+        if (!root.previewInfo || !root.previewInfo.valid) return ""
+        if (root.showingTextMetrics && root.previewInfo.textSummary) return String(root.previewInfo.textSummary)
+        return String(root.previewInfo.summary || "")
+    }
+    readonly property real effectivePreviewMw: {
+        if (!root.previewInfo || !root.previewInfo.valid) return 0
+        if (root.showingTextMetrics && root.previewInfo.textMw !== undefined) return Number(root.previewInfo.textMw || 0)
+        return Number(root.previewInfo.mw || 0)
+    }
 
     signal applied()
     signal cancelled()
@@ -116,7 +129,7 @@ Item {
         highlightedIdx = -1
         submitError = ""
         suggestions = []
-        previewInfo = ({ valid: false, summary: "", formula: "", mw: 0, canContract: false, canPlace2D: false, canPlaceText: false, preferText: false, error: "" })
+        previewInfo = ({ valid: false, summary: "", formula: "", mw: 0, textSummary: "", textFormula: "", textMw: 0, canContract: false, canPlace2D: false, canPlaceText: false, preferText: false, error: "" })
     }
 
     function _refreshEvaluation() {
@@ -124,7 +137,7 @@ Item {
         const txt = formulaInput.text.trim()
         submitError = ""
         if (txt.length === 0) {
-            previewInfo = ({ valid: false, summary: "", formula: "", mw: 0, canContract: false, canPlace2D: false, canPlaceText: false, preferText: false, error: "" })
+            previewInfo = ({ valid: false, summary: "", formula: "", mw: 0, textSummary: "", textFormula: "", textMw: 0, canContract: false, canPlace2D: false, canPlaceText: false, preferText: false, error: "" })
             suggestions = []
             highlightedIdx = -1
             if (targetId < 0 && !_placeAsTextUserTouched) placeAsText = false
@@ -134,6 +147,8 @@ Item {
         if (targetId < 0 && previewInfo && previewInfo.valid) {
             if (!previewInfo.canPlace2D && previewInfo.canPlaceText) {
                 placeAsText = true
+            } else if (previewInfo.canPlace2D && !previewInfo.canPlaceText) {
+                placeAsText = false
             } else if (!_placeAsTextUserTouched) {
                 placeAsText = !!previewInfo.preferText
             }
@@ -166,9 +181,8 @@ Item {
         }
         if (targetId < 0) {
             const curEval = canvas.sketch.previewTypedFormula(-1, txt)
-            const useText = (curEval && curEval.valid && !curEval.canPlace2D && curEval.canPlaceText)
-                ? true
-                : (root._placeAsTextUserTouched ? root.placeAsText : !!(curEval && curEval.preferText))
+            const useText = !!(curEval && curEval.valid && curEval.canPlaceText &&
+                (!curEval.canPlace2D || (root._placeAsTextUserTouched ? root.placeAsText : !!curEval.preferText)))
             if (useText) {
                 const textRes = canvas.sketch.applyTypedFormulaAsText(txt, chemX, chemY, true)
                 if (textRes && textRes.ok) {
@@ -334,9 +348,9 @@ Item {
                 text: {
                     if (root.submitError.length > 0) return root.submitError
                     if (root.previewInfo && root.previewInfo.valid) {
-                        const mwNum = Number(root.previewInfo.mw || 0)
+                        const mwNum = root.effectivePreviewMw
                         const mwPart = mwNum > 0 ? (" · " + mwNum.toFixed(2) + " g/mol") : ""
-                        return "\u2713 " + String(root.previewInfo.summary || "") + mwPart
+                        return "\u2713 " + root.effectivePreviewSummary + mwPart
                     }
                     return String((root.previewInfo && root.previewInfo.error) || "Keep typing a formula or element…")
                 }
