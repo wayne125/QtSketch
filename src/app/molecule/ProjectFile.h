@@ -85,6 +85,9 @@ public:
     // Format version 1 (legacy)
     static constexpr int LegacyFormatVersion = 1;
 
+    // Maximum readable project file size (50 MiB, matching FileIO::kMaxFileSize)
+    static constexpr qint64 MaxProjectFileBytes = 50 * 1024 * 1024;
+
     // Save a document to .qtsketch format
     static bool saveProject(const QString& filePath, 
                             const EditableMolecule& molecule,

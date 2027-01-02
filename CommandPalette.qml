@@ -26,6 +26,7 @@ Popup {
         { name: "File: Biopolymer Workspace", action: function() { window.openBiopolymerWorkspace("import") } },
         { name: "File: Export as PDF…", action: function() { window.printToPdf() } },
         { name: "File: Export Reaction Scheme (Grid)…", action: function() { window.gridSaveDialog.open() } },
+        { name: "File: Options\u2026", action: function() { window.openAppOptions(0) } },
         { name: "File: Clear Canvas", action: function() { if (window.activeCanvas) window.activeCanvas.clearCanvas() } },
         
         { name: "Edit: Undo", action: function() { if (window.activeCanvas && window.activeCanvas.canUndo) window.activeCanvas.undo() } },

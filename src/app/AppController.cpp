@@ -119,8 +119,7 @@ bool AppController::handleDragEnd() {
             if (!isRealDrag && !haveSmartPoint) { m_previewManager->cancelPreview(); return false; }
 
             if (isFgTool) {
-                QString fgName = toolId.startsWith("LIB_") ? toolId.mid(4) : toolId.mid(3);
-                m_v8->insertFunctionalGroup(fgName, cur.x(), cur.y(), m_previewManager->startAtomId(),
+                m_v8->insertFunctionalGroup(toolId, cur.x(), cur.y(), m_previewManager->startAtomId(),
                                              toolId.startsWith("FG_") ? m_fgFullStructure : false);
             } else if (result.atoms.size() == 1 && result.bonds.size() == 1) {
                 QString label = result.atoms[0].label;

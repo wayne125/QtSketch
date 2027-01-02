@@ -1,16 +1,19 @@
 #include "IndigoServiceInternal.h"
 #include "BioInputGuards.h"
+#include "AppPreferencesService.h"
+#include <QDateTime>
 #include <QDebug>
 #include <QDir>
 #include <QFile>
+#include <QFileInfo>
 #include <QSet>
 #include <QtConcurrent>
 #include <mutex>
 
 // Read the monomer_library.ket once at first use; cache the bytes.
 // Must be called with an active Indigo session — returns a library handle or -1.
-static const QByteArray& monomerLibraryContent() {
-    static QByteArray content;
+static const QByteArray& bundledMonomerLibraryContent() {
+    static QByteArray bundledContent;
     static std::once_flag flag;
     std::call_once(flag, []() {
         const QString rel = QStringLiteral("/indigo/data/molecules/basic/monomer_library.ket");
@@ -37,13 +40,13 @@ static const QByteArray& monomerLibraryContent() {
         for (const QString& path : candidates) {
             QFile f(path);
             if (f.open(QIODevice::ReadOnly)) {
-                content = f.readAll();
+                bundledContent = f.readAll();
                 return;
             }
         }
         qWarning() << "Indigo: monomer library not found. Tried:" << candidates;
     });
-    return content;
+    return bundledContent;
 }
 // The vendored indigo.dll silently crashes the whole process (not a catchable C++ exception --
 // confirmed empirically: an unrecognized character like a digit produces a clean "Invalid
@@ -92,9 +95,49 @@ static bool validateBioSequenceAlphabet(const QString &text, const QString &seqT
 }
 
 static int loadMonomerLibrary() {
-    const QByteArray& bytes = monomerLibraryContent();
-    if (bytes.isEmpty()) return -1;
-    return indigoLoadMonomerLibraryFromString(bytes.constData());
+    const QString customKet = AppPreferencesService::customMonomerKetPathSnapshot();
+    if (!customKet.isEmpty()) {
+        static std::mutex customMutex;
+        static QString cachedPath;
+        static QByteArray cachedBytes;
+        static bool cachedValid = false;
+        QFile f(customKet);
+        if (f.exists() && QFileInfo(customKet).isFile()) {
+            if (f.open(QIODevice::ReadOnly)) {
+                const QByteArray data = f.readAll();
+                if (!data.isEmpty()) {
+                    std::lock_guard<std::mutex> lock(customMutex);
+                    if (cachedPath == customKet && data == cachedBytes) {
+                        if (cachedValid) {
+                            const int lib = indigoLoadMonomerLibraryFromString(cachedBytes.constData());
+                            if (lib >= 0) return lib;
+                        }
+                    } else {
+                        const int lib = indigoLoadMonomerLibraryFromString(data.constData());
+                        if (lib >= 0) {
+                            cachedPath = customKet;
+                            cachedBytes = data;
+                            cachedValid = true;
+                            return lib;
+                        }
+                        qWarning() << "Indigo: custom monomer library rejected by parser, falling back to bundled:"
+                                   << customKet << "-" << indigoGetLastError();
+                        cachedPath = customKet;
+                        cachedBytes = data;
+                        cachedValid = false;
+                    }
+                } else {
+                    qWarning() << "Indigo: custom monomer library could not be read, falling back to bundled:" << customKet;
+                }
+            } else {
+                qWarning() << "Indigo: custom monomer library could not be read, falling back to bundled:" << customKet;
+            }
+        } else {
+            qWarning() << "Indigo: custom monomer library missing, falling back to bundled:" << customKet;
+        }
+    }
+    const QByteArray& bundled = bundledMonomerLibraryContent();
+    return bundled.isEmpty() ? -1 : indigoLoadMonomerLibraryFromString(bundled.constData());
 }
 
 // Shared helper: expand monomer handles to atoms, run layout, export molfile.

@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 import QtQuick.Templates as T
+import QtQuick.Effects
 import Sketch.App
 
 T.AbstractButton {
@@ -123,15 +124,29 @@ T.AbstractButton {
             visible: !root.isInline
             spacing: root.showSplit ? 1 : 2
 
-            Image {
+            Item {
                 Layout.alignment: Qt.AlignHCenter
                 visible: root.iconSource !== ""
-                source: root.iconSource !== "" ? "../" + root.iconSource : ""
                 Layout.preferredWidth: root.showSplit ? 22 : 24
                 Layout.preferredHeight: root.showSplit ? 22 : 24
-                sourceSize: Qt.size(Math.round((root.showSplit ? 22 : 24) * (Screen.devicePixelRatio || 1)),
-                                    Math.round((root.showSplit ? 22 : 24) * (Screen.devicePixelRatio || 1)))
-                opacity: root.enabled ? 1.0 : Theme.disabledOpacity
+                Image {
+                    id: largeIconImg
+                    anchors.fill: parent
+                    visible: !Theme.isDark
+                    source: root.iconSource !== "" ? "../" + root.iconSource : ""
+                    sourceSize: Qt.size(Math.round((root.showSplit ? 22 : 24) * (Screen.devicePixelRatio || 1)),
+                                        Math.round((root.showSplit ? 22 : 24) * (Screen.devicePixelRatio || 1)))
+                    opacity: root.enabled ? 1.0 : Theme.disabledOpacity
+                }
+                MultiEffect {
+                    anchors.fill: largeIconImg
+                    visible: Theme.isDark
+                    source: largeIconImg
+                    brightness: 1.0
+                    colorization: 1.0
+                    colorizationColor: !root.enabled ? Theme.textTertiary : (root.activeState ? Theme.accent : Theme.textPrimary)
+                    opacity: root.enabled ? 1.0 : Theme.disabledOpacity
+                }
             }
 
             Text {
@@ -197,15 +212,29 @@ T.AbstractButton {
             visible: root.isInline
             spacing: root.effectiveMode === "compact" ? 4 : 3
 
-            Image {
+            Item {
                 Layout.alignment: Qt.AlignVCenter
                 visible: root.iconSource !== ""
-                source: root.iconSource !== "" ? "../" + root.iconSource : ""
                 Layout.preferredWidth: root.effectiveMode === "compact" ? 16 : 15
                 Layout.preferredHeight: root.effectiveMode === "compact" ? 16 : 15
-                sourceSize: Qt.size(Math.round((root.effectiveMode === "compact" ? 16 : 15) * (Screen.devicePixelRatio || 1)),
-                                    Math.round((root.effectiveMode === "compact" ? 16 : 15) * (Screen.devicePixelRatio || 1)))
-                opacity: root.enabled ? 1.0 : Theme.disabledOpacity
+                Image {
+                    id: inlineIconImg
+                    anchors.fill: parent
+                    visible: !Theme.isDark
+                    source: root.iconSource !== "" ? "../" + root.iconSource : ""
+                    sourceSize: Qt.size(Math.round((root.effectiveMode === "compact" ? 16 : 15) * (Screen.devicePixelRatio || 1)),
+                                        Math.round((root.effectiveMode === "compact" ? 16 : 15) * (Screen.devicePixelRatio || 1)))
+                    opacity: root.enabled ? 1.0 : Theme.disabledOpacity
+                }
+                MultiEffect {
+                    anchors.fill: inlineIconImg
+                    visible: Theme.isDark
+                    source: inlineIconImg
+                    brightness: 1.0
+                    colorization: 1.0
+                    colorizationColor: !root.enabled ? Theme.textTertiary : (root.activeState ? Theme.accent : Theme.textPrimary)
+                    opacity: root.enabled ? 1.0 : Theme.disabledOpacity
+                }
             }
 
             Text {

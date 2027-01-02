@@ -997,11 +997,15 @@ static QString renderThumbnailJson(const QString& molfile) {
     return QString::fromUtf8(QJsonDocument(result).toJson(QJsonDocument::Compact));
 }
 
-void V8Process::requestTemplateThumbnail(const QString& name, const QString& reqId) {
+void V8Process::requestTemplateThumbnail(const QString& name, const QString& reqId, const QString& category) {
     if (m_templateLibrary) {
-        int handle = m_templateLibrary->functionalGroup(name);
-        if (handle < 0) handle = m_templateLibrary->saltOrSolvent(name);
-        if (handle < 0) handle = m_templateLibrary->libraryTemplate(name);
+        QString effCat = category.trimmed();
+        if (effCat.isEmpty()) {
+            if (reqId.startsWith(QLatin1String("thumb_fg_"))) effCat = QStringLiteral("fg");
+            else if (reqId.startsWith(QLatin1String("thumb_ss_"))) effCat = QStringLiteral("ss");
+            else if (reqId.startsWith(QLatin1String("thumb_lib_"))) effCat = QStringLiteral("lib");
+        }
+        const int handle = m_templateLibrary->templateHandle(name, effCat);
         if (handle < 0) {
             emit structureReady(reqId, QStringLiteral("{}"));
             return;
@@ -1528,12 +1532,10 @@ QVariantList V8Process::getRingPreviewCoords(int n, double cx, double cy, const 
 }
 
 PlacementResult V8Process::getFunctionalGroupPlacementResult(const QString& toolId, double cx, double cy, int targetAtomId) {
-    QString fgName;
-    if (toolId.startsWith("LIB_")) fgName = toolId.mid(4);
-    else if (toolId.startsWith("FG_") || toolId.startsWith("SS_")) fgName = toolId.mid(3);
-    else return PlacementResult{};
+    if (!toolId.startsWith("LIB_") && !toolId.startsWith("FG_") && !toolId.startsWith("SS_"))
+        return PlacementResult{};
     if (!m_templateLibrary) return PlacementResult{};
-    return m_docState->getFunctionalGroupPreview(*m_templateLibrary, fgName, cx, cy, targetAtomId);
+    return m_docState->getFunctionalGroupPreview(*m_templateLibrary, toolId, cx, cy, targetAtomId);
 }
 
 QVariantList V8Process::getFunctionalGroupPreview(const QString& toolId, double cx, double cy, const QVariant& hoverAtomId) {

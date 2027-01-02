@@ -120,7 +120,10 @@ Item {
             const ds = canvas.docStyle || ({})
             const ptPx = canvas.ptToCanvasPx
             const colorMode = ds.colorMode || (canvas.sketch.docMonochrome ? "monochrome" : "cpk")
-            const fgColor = (colorMode === "custom" && ds.customForegroundHex) ? ds.customForegroundHex : Theme.textPrimary
+            const rawCustomFg = (colorMode === "custom" && ds.customForegroundHex) ? ds.customForegroundHex : ""
+            const fgColor = (rawCustomFg && !(Theme.darkCanvasActive && Theme.isDefaultBlackColor(rawCustomFg)))
+                ? rawCustomFg
+                : Theme.canvasStrokeColor
             const carbonDisplay = ds.carbonDisplay || "skeletal"
             const docShowH = !!(ds.showExplicitH !== undefined ? ds.showExplicitH : canvas.showExplicitH)
             const atomFamily = (ds.atomFontFamily && ds.atomFontFamily.length > 0) ? ds.atomFontFamily : Theme.fontFamily
@@ -330,15 +333,15 @@ Item {
                     const pillH = fontSize + padY * 2
                     const rx = pillH / 2
                     // Background pill
-                    ctx.fillStyle = isSelected ? Theme.selected : Theme.background
-                    ctx.strokeStyle = isSelected ? Theme.accent : fgColor
+                    ctx.fillStyle = isSelected ? Theme.canvasSelectedFillColor : Theme.canvasPillFillColor
+                    ctx.strokeStyle = isSelected ? Theme.canvasAccentColor : fgColor
                     ctx.lineWidth = Theme.clampStrokeWidth(1.2, root.scale)
                     ctx.beginPath()
                     drawRoundedRect(ctx, p.x - pillW / 2, p.y - pillH / 2, pillW, pillH, rx)
                     ctx.fill()
                     ctx.stroke()
                     // Label text
-                    ctx.fillStyle = isSelected ? Theme.accent : fgColor
+                    ctx.fillStyle = isSelected ? Theme.canvasAccentColor : fgColor
                     ctx.textAlign = "center"
                     ctx.textBaseline = "middle"
                     ctx.fillText(a.label, p.x, p.y)
@@ -399,7 +402,7 @@ Item {
                     const cipOffset = 10 * root.scale + Math.max(0, (cipW - cipFontSize) * 0.45)
                     ctx.textAlign = "center"
                     ctx.textBaseline = "middle"
-                    ctx.fillStyle = Theme.accent
+                    ctx.fillStyle = Theme.canvasAccentColor
                     ctx.fillText(cipLabel, p.x + perpX * cipOffset, p.y + perpY * cipOffset)
                     if (aam > 0) {
                         const r = Math.max(6, 8 * root.scale)
@@ -465,13 +468,13 @@ Item {
                 const pillW = totalWidth + padX * 2
                 const pillH = fontSize * 1.1 + padY * 2
 
-                ctx.fillStyle = Theme.surface
+                ctx.fillStyle = Theme.canvasPaperColor
                 ctx.beginPath()
                 ctx.ellipse(p.x, p.y, pillW / 2, pillH / 2, 0, 0, Math.PI * 2)
                 ctx.fill()
 
-                const colorStr = (colorMode === "cpk") ? (a.color || Theme.getElementColor(a.element)) : fgColor
-                const textColor = isSelected ? Theme.accent : colorStr
+                const colorStr = (colorMode === "cpk") ? Theme.getCanvasElementColor(a.element, a.color) : fgColor
+                const textColor = isSelected ? Theme.canvasAccentColor : colorStr
 
                 // ── Draw label left-to-right ─────────────────────────────────
                 let cx = p.x - totalWidth / 2
@@ -538,14 +541,14 @@ Item {
 
                 if (valText) {
                     ctx.font = atomFontWeight + subSize + "px " + atomFamilyCss
-                    ctx.fillStyle = isSelected ? Theme.accent : Theme.textSecondary
+                    ctx.fillStyle = isSelected ? Theme.canvasAccentColor : Theme.canvasSecondaryTextColor
                     ctx.fillText(valText, cx, p.y + fontSize * Theme.subscriptOffset)
                     cx += valW
                 }
 
                 if (cipLabel) {
                     ctx.font = "bold " + subSize + "px " + atomFamilyCss
-                    ctx.fillStyle = Theme.accent
+                    ctx.fillStyle = Theme.canvasAccentColor
                     ctx.fillText(cipText, cx, p.y)
                     cx += cipW
                 }
@@ -622,7 +625,10 @@ Item {
                     const effPt = TextFormatting.effectiveFontSizePt(t, docSize)
                     const txFont = Math.max(1, effPt * ptPx)
                     ctx.font = TextFormatting.cssFontString(!!t.bold, !!t.italic, txFont, effFamily)
-                    const fillCol = (t.color && t.color.length > 0) ? t.color : Theme.textPrimary
+                    const rawTextColor = (t.color && t.color.length > 0) ? String(t.color) : ""
+                    const fillCol = (!rawTextColor || (Theme.darkCanvasActive && Theme.isDefaultBlackColor(rawTextColor)))
+                        ? Theme.canvasStrokeColor
+                        : rawTextColor
                     ctx.fillStyle = fillCol
                     ctx.strokeStyle = fillCol
 
@@ -717,7 +723,7 @@ Item {
                     ctx.font = "bold " + cipFontSize + "px " + Theme.fontFamilyCss
                     ctx.textAlign = "center"
                     ctx.textBaseline = "middle"
-                    ctx.fillStyle = Theme.accent
+                    ctx.fillStyle = Theme.canvasAccentColor
                     ctx.fillText(bb.cipLabel, midX + perpX * cipOffset, midY + perpY * cipOffset)
                 }
             }
@@ -855,5 +861,11 @@ Item {
         id: checkWarningTip
         visible: false
         timeout: -1
+    }
+
+    Connections {
+        target: Theme
+        function onDarkCanvasActiveChanged() { labelCanvas.requestPaint() }
+        function onIsDarkChanged() { labelCanvas.requestPaint() }
     }
 }

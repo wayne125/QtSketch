@@ -410,38 +410,59 @@ StylePreset SettingsService::resolvePresetByName(const QString& name) const {
     return builtInPresets().first();
 }
 
-StylePreset SettingsService::resolveDefaultNewDocumentPreset() {
+StylePreset SettingsService::resolveDefaultNewDocumentPreset(const QString& preferredPresetName) {
+    const QString preferred = preferredPresetName.trimmed();
     if (s_instance) {
+        if (!preferred.isEmpty() && s_instance->findPresetIndex(preferred) >= 0) {
+            return s_instance->resolvePresetByName(preferred);
+        }
         return s_instance->resolvePresetByName(s_instance->m_defaultPresetName);
     }
     const QList<StylePreset> builtins = builtInPresets();
-    QString wanted = QStringLiteral("ACD/ChemSketch");
+    QJsonObject root;
+    QJsonArray presetsArray;
     QFile file(defaultPresetsFilePath());
     if (file.open(QIODevice::ReadOnly)) {
         const QJsonDocument doc = QJsonDocument::fromJson(file.readAll());
         file.close();
-        if (doc.isObject()) {
-            const QJsonObject root = doc.object();
-            const QString defName = root[QLatin1String("defaultNewDocumentPreset")].toString().trimmed();
-            if (!defName.isEmpty()) wanted = defName;
-            for (const StylePreset& b : builtins) {
-                if (b.name.compare(wanted, Qt::CaseInsensitive) == 0) return b;
-            }
-            for (const QJsonValue& v : root[QLatin1String("presets")].toArray()) {
-                if (!v.isObject()) continue;
-                const QJsonObject obj = v.toObject();
-                const QString n = obj[QLatin1String("name")].toString().trimmed();
-                if (n.compare(wanted, Qt::CaseInsensitive) == 0) {
-                    StylePreset custom;
-                    custom.name = n;
-                    custom.provenance = obj[QLatin1String("provenance")].toString(QStringLiteral("Custom user preset"));
-                    custom.isBuiltIn = false;
-                    custom.drawingStyle = DrawingStyle::fromJson(obj[QLatin1String("drawingStyle")].toObject(), DrawingStyle::defaults());
-                    custom.pageSettings = PageSettings::fromJson(obj[QLatin1String("pageSettings")].toObject(), PageSettings::defaults());
-                    return custom;
-                }
-            }
+        if (doc.isArray()) {
+            presetsArray = doc.array();
+        } else if (doc.isObject()) {
+            root = doc.object();
+            presetsArray = root[QLatin1String("presets")].toArray();
         }
     }
+    const auto findByName = [&](const QString& wanted, StylePreset& out) -> bool {
+        if (wanted.isEmpty()) return false;
+        for (const StylePreset& b : builtins) {
+            if (b.name.compare(wanted, Qt::CaseInsensitive) == 0) { out = b; return true; }
+        }
+        for (const QJsonValue& v : presetsArray) {
+            if (!v.isObject()) continue;
+            const QJsonObject obj = v.toObject();
+            const QString n = obj[QLatin1String("name")].toString().trimmed();
+            if (n.isEmpty()) continue;
+            const bool markedBuiltIn = obj.contains(QLatin1String("isBuiltIn"))
+                ? obj[QLatin1String("isBuiltIn")].toBool()
+                : isLegacyBuiltInName(n);
+            if (markedBuiltIn) continue;
+            if (n.compare(wanted, Qt::CaseInsensitive) == 0) {
+                out.name = n;
+                out.provenance = obj[QLatin1String("provenance")].toString(QStringLiteral("Custom user preset"));
+                out.isBuiltIn = false;
+                out.drawingStyle = DrawingStyle::fromJson(obj[QLatin1String("drawingStyle")].toObject(), DrawingStyle::defaults());
+                out.pageSettings = PageSettings::fromJson(obj[QLatin1String("pageSettings")].toObject(), PageSettings::defaults());
+                return true;
+            }
+        }
+        return false;
+    };
+    // Precedence: AppPreferencesService::defaultStylePreset (migrated from stored
+    // defaultNewDocumentPreset on first run and kept bidirectionally synced) wins when
+    // non-empty; root["defaultNewDocumentPreset"] serves standalone callers/tests.
+    StylePreset resolved;
+    if (findByName(preferred, resolved)) return resolved;
+    const QString defName = root[QLatin1String("defaultNewDocumentPreset")].toString().trimmed();
+    if (findByName(defName, resolved)) return resolved;
     return builtins.first();
 }

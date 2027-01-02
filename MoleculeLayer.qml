@@ -56,7 +56,10 @@ Item {
             const ds = canvas.docStyle || ({})
             const ptPx = canvas.ptToCanvasPx
             const colorMode = ds.colorMode || (canvas.sketch.docMonochrome ? "monochrome" : "cpk")
-            const fgColor = (colorMode === "custom" && ds.customForegroundHex) ? ds.customForegroundHex : Theme.textPrimary
+            const rawCustomFg = (colorMode === "custom" && ds.customForegroundHex) ? ds.customForegroundHex : ""
+            const fgColor = (rawCustomFg && !(Theme.darkCanvasActive && Theme.isDefaultBlackColor(rawCustomFg)))
+                ? rawCustomFg
+                : Theme.canvasStrokeColor
             const carbonDisplay = ds.carbonDisplay || "skeletal"
             const docShowH = !!(ds.showExplicitH !== undefined ? ds.showExplicitH : canvas.showExplicitH)
             const atomFamily = (ds.atomFontFamily && ds.atomFontFamily.length > 0) ? ds.atomFontFamily : Theme.fontFamily
@@ -142,7 +145,7 @@ Item {
                 
                 const isSelected = canvas.sketch.selection.bond_ids && canvas.sketch.selection.bond_ids.indexOf(b.id) >= 0
                 const warnBond = showCheckBadges && (b.invalidStereo || b.checkWarning)
-                ctx.strokeStyle = isSelected ? Theme.accent : (warnBond ? Theme.error : fgColor)
+                ctx.strokeStyle = isSelected ? Theme.canvasAccentColor : (warnBond ? Theme.error : fgColor)
 
                 // --- Bond Retraction ---
                 // Shorten bond endpoints if atom has a visible label
@@ -338,7 +341,7 @@ Item {
                         ctx.font = "bold " + rcFontSize + "px " + Theme.fontFamilyCss
                         ctx.textAlign = "center"
                         ctx.textBaseline = "middle"
-                        ctx.fillStyle = Theme.badgeReactingCenter
+                        ctx.fillStyle = Theme.canvasReactingCenterColor
                         ctx.fillText(rcLabel, rcMidX + rcPerpX * rcOffset, rcMidY + rcPerpY * rcOffset)
                     }
                 }
@@ -392,7 +395,7 @@ Item {
                     ctx.font = "italic " + fontSize + "px " + Theme.fontDisplayCss
                     ctx.textAlign = "center"
                     ctx.textBaseline = "middle"
-                    ctx.fillStyle = Theme.textPrimary
+                    ctx.fillStyle = Theme.canvasStrokeColor
                     ctx.fillText(text, x, y)
                 }
 
@@ -509,7 +512,7 @@ Item {
                     const rp = canvas.sketch.primitives.rxnPluses[i]
                     const p = canvas.chemToCanvas(rp.x, rp.y)
                     const isSelected = canvas.sketch.selection.rxnPlus_ids && canvas.sketch.selection.rxnPlus_ids.indexOf(rp.id) >= 0
-                    const color = isSelected ? Theme.accent : fgColor
+                    const color = isSelected ? Theme.canvasAccentColor : fgColor
                     const fontSize = plusFontPx
                     ctx.font = "bold " + fontSize + "px " + Theme.fontDisplayCss
                     ctx.textAlign = "center"
@@ -526,7 +529,7 @@ Item {
                     const spineTop = canvas.chemToCanvas(mta.spineTopX, mta.spineTopY)
                     const spineBot = canvas.chemToCanvas(mta.spineTopX, mta.spineTopY + mta.height)
                     const isSelected = canvas.sketch.selection.multitailArrow_ids && canvas.sketch.selection.multitailArrow_ids.indexOf(mta.id) >= 0
-                    const color = isSelected ? Theme.accent : fgColor
+                    const color = isSelected ? Theme.canvasAccentColor : fgColor
                     ctx.strokeStyle = color
                     ctx.fillStyle = color
                     ctx.lineWidth = bondLineW
@@ -599,5 +602,11 @@ Item {
         function onOffsetXChanged() { if (!panCoalesce.running) panCoalesce.start() }
         function onOffsetYChanged() { if (!panCoalesce.running) panCoalesce.start() }
         function onRenderVersionChanged() { paintCanvas.requestPaint() }
+    }
+
+    Connections {
+        target: Theme
+        function onDarkCanvasActiveChanged() { paintCanvas.requestPaint() }
+        function onIsDarkChanged() { paintCanvas.requestPaint() }
     }
 }

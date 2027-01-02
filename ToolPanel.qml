@@ -339,6 +339,43 @@ Rectangle {
     property var _libraryAllItems: []
     property var _libraryGroups: []
     property var _thumbnails: ({})
+    // Bumped when the template catalog reloads; thumbnail request ids embed it so a late
+    // reply computed from the previous catalog is ignored.
+    property int _thumbEpoch: 0
+
+    function _thumbReqId(kind, name) { return "thumb_" + kind + "_" + root._thumbEpoch + ":" + name }
+    // Returns the template name when reqId (already known to start with prefix) belongs to the current epoch, else "".
+    function _thumbName(reqId, prefix) {
+        var rest = reqId.substring(prefix.length)
+        var sep = rest.indexOf(":")
+        if (sep < 0 || parseInt(rest.substring(0, sep)) !== root._thumbEpoch) return ""
+        return rest.substring(sep + 1)
+    }
+
+    Connections {
+        target: DocumentManager
+        function onTemplateLibraryReloaded() {
+            root._thumbEpoch++
+            root._thumbnails = ({})
+            if (fgPopup.opened) {
+                fgList.model = []
+                if (root.sketch) root.sketch.requestFunctionalGroupsList()
+                else fgPopup.close()
+            }
+            if (ssPopup.opened) {
+                saltsList.model = []
+                if (root.sketch) root.sketch.requestSaltsAndSolventsList()
+                else ssPopup.close()
+            }
+            if (libPopup.opened) {
+                root._libraryAllItems = []
+                libGroupCombo.currentIndex = 0
+                libItemList.model = []
+                if (root.sketch) root.sketch.requestTemplateLibraryList()
+                else libPopup.close()
+            }
+        }
+    }
 
     Connections {
         target: root.sketch
@@ -349,9 +386,8 @@ Rectangle {
                     var labels = []
                     for (var i = 0; i < items.length; ++i) labels.push(items[i].label)
                     saltsList.model = labels
-                    root._thumbnails = ({})
                     for (var s = 0; s < labels.length; ++s) {
-                        sketch.requestTemplateThumbnail(labels[s], "thumb_ss_" + labels[s])
+                        sketch.requestTemplateThumbnail(labels[s], root._thumbReqId("ss", labels[s]), "ss")
                     }
                 } catch (e) {}
             } else if (reqId === "fg_list") {
@@ -361,33 +397,35 @@ Rectangle {
                     for (var j = 0; j < fgItems.length; ++j) fgLabels.push(fgItems[j].label)
                     fgList.model = fgLabels
                     // Request thumbnails for each FG
-                    root._thumbnails = ({})
                     for (var t = 0; t < fgLabels.length; ++t) {
-                        sketch.requestTemplateThumbnail(fgLabels[t], "thumb_fg_" + fgLabels[t])
+                        sketch.requestTemplateThumbnail(fgLabels[t], root._thumbReqId("fg", fgLabels[t]), "fg")
                     }
                 } catch (e) {}
             } else if (reqId.indexOf("thumb_fg_") === 0) {
                 try {
-                    var name = reqId.substring(9)
+                    var name = root._thumbName(reqId, "thumb_fg_")
+                    if (name === "") return
                     var thumb = JSON.parse(data)
                     var updated = Object.assign({}, root._thumbnails)
-                    updated[name] = thumb
+                    updated["fg:" + name] = thumb
                     root._thumbnails = updated
                 } catch (e) {}
             } else if (reqId.indexOf("thumb_ss_") === 0) {
                 try {
-                    var name = reqId.substring(9)
+                    var name = root._thumbName(reqId, "thumb_ss_")
+                    if (name === "") return
                     var thumb = JSON.parse(data)
                     var updated = Object.assign({}, root._thumbnails)
-                    updated[name] = thumb
+                    updated["ss:" + name] = thumb
                     root._thumbnails = updated
                 } catch (e) {}
             } else if (reqId.indexOf("thumb_lib_") === 0) {
                 try {
-                    var name = reqId.substring(10)
+                    var name = root._thumbName(reqId, "thumb_lib_")
+                    if (name === "") return
                     var thumb = JSON.parse(data)
                     var updated = Object.assign({}, root._thumbnails)
-                    updated[name] = thumb
+                    updated["lib:" + name] = thumb
                     root._thumbnails = updated
                 } catch (e) {}
             } else if (reqId === "library_list") {
@@ -405,9 +443,8 @@ Rectangle {
                     libGroupCombo.model = groups
                     libGroupCombo.currentIndex = 0
                     root._applyLibraryFilter()
-                    root._thumbnails = ({})
                     for (var l = 0; l < libItems.length; ++l) {
-                        sketch.requestTemplateThumbnail(libItems[l].label, "thumb_lib_" + libItems[l].label)
+                        sketch.requestTemplateThumbnail(libItems[l].label, root._thumbReqId("lib", libItems[l].label), "lib")
                     }
                 } catch (e) {}
             }
@@ -446,7 +483,7 @@ Rectangle {
                 required property string modelData
                 required property int index
                 label: modelData
-                thumbData: root._thumbnails[modelData] || null
+                thumbData: root._thumbnails["ss:" + modelData] || null
                 onClicked: {
                     root.toolSelected("SS_" + modelData)
                     ssPopup.close()
@@ -489,7 +526,7 @@ Rectangle {
                 required property string modelData
                 required property int index
                 label: modelData
-                thumbData: root._thumbnails[modelData] || null
+                thumbData: root._thumbnails["fg:" + modelData] || null
                 onClicked: {
                     root.toolSelected("FG_" + modelData)
                     fgPopup.close()
@@ -539,7 +576,7 @@ Rectangle {
                     required property string modelData
                     required property int index
                     label: modelData
-                    thumbData: root._thumbnails[modelData] || null
+                    thumbData: root._thumbnails["lib:" + modelData] || null
                     onClicked: {
                         root.toolSelected("LIB_" + modelData)
                         libPopup.close()

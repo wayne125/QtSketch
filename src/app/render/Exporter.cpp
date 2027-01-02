@@ -532,7 +532,7 @@ bool PngExporter::exportToFile(const RenderScene& scene, const QString& filePath
 QVariantMap PngExporter::exportOptions() const {
     QVariantMap options;
     options["dpi"] = m_dpi;
-    options["backgroundColor"] = m_backgroundColor.name();
+    options["backgroundColor"] = (m_backgroundColor.alpha() == 0) ? QStringLiteral("transparent") : m_backgroundColor.name();
     return options;
 }
 
@@ -541,7 +541,10 @@ void PngExporter::setExportOptions(const QVariantMap& options) {
         m_dpi = options["dpi"].toInt();
     }
     if (options.contains("backgroundColor")) {
-        m_backgroundColor = QColor(options["backgroundColor"].toString());
+        const QString bg = options["backgroundColor"].toString().trimmed();
+        m_backgroundColor = (bg.compare(QLatin1String("transparent"), Qt::CaseInsensitive) == 0)
+            ? QColor(Qt::transparent)
+            : QColor(bg);
     }
     if (options.contains("cropMarginPt")) {
         const double v = options["cropMarginPt"].toDouble();

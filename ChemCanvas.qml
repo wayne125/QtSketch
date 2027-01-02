@@ -1184,7 +1184,7 @@ Item {
             if (!(gridSize > 0)) return
             while (gridSize < 8) gridSize *= 2
             const dotRadius = Math.max(0.8, 1.2 * root.scale)
-            ctx.fillStyle = Theme.rulerColor
+            ctx.fillStyle = Theme.canvasGridColor
             ctx.globalAlpha = 0.25
             const startX = ((root.offsetX % gridSize) + gridSize) % gridSize
             const startY = ((root.offsetY % gridSize) + gridSize) % gridSize
@@ -1210,6 +1210,12 @@ Item {
         function onGridVisibleChanged() { gridCanvas.requestPaint() }
         function onGridSpacingMmChanged() { gridCanvas.requestPaint() }
         function onDocModelToMmChanged() { gridCanvas.requestPaint() }
+    }
+
+    Connections {
+        target: Theme
+        function onDarkCanvasActiveChanged() { gridCanvas.requestPaint() }
+        function onIsDarkChanged() { gridCanvas.requestPaint() }
     }
 
     MoleculeLayer {
@@ -1760,9 +1766,8 @@ Item {
                             sketch.addAtom(atomLabel, cP.x, cP.y, 0)
                             refresh()
                         } else if (currentTool.startsWith("FG_") || currentTool.startsWith("SS_")) {
-                            const fgName = currentTool.substring(3)
                             const cP = canvasToChem(m.x, m.y)
-                            sketch.insertFunctionalGroup(fgName, cP.x, cP.y, -1, currentTool.startsWith("FG_") ? AppController.fgFullStructure : false)
+                            sketch.insertFunctionalGroup(currentTool, cP.x, cP.y, -1, currentTool.startsWith("FG_") ? AppController.fgFullStructure : false)
                             refresh()
                         } else if (currentTool.startsWith("LIB_")) {
                             const cP = canvasToChem(m.x, m.y)
@@ -1773,9 +1778,9 @@ Item {
                             // Mirrors the TEMPLATE_ branch below, which already passes
                             // hitBond into getRingPreviewCoords the same way.
                             if (hitBond !== null)
-                                sketch.insertLibraryTemplateFused(currentTool.substring(4), cP.x, cP.y, hitBond)
+                                sketch.insertLibraryTemplateFused(currentTool, cP.x, cP.y, hitBond)
                             else
-                                sketch.insertFunctionalGroup(currentTool.substring(4), cP.x, cP.y, -1, false)
+                                sketch.insertFunctionalGroup(currentTool, cP.x, cP.y, -1, false)
                             refresh()
                         } else if (currentTool.startsWith("TEMPLATE_")) {
                             const cP2 = canvasToChem(m.x, m.y)
@@ -2232,12 +2237,11 @@ Item {
                             sketch.changeAtomLabel(resolveHitAtom(sketch.overlayState.hoverAtomId), atomLabel)
                         }
                     } else if (currentTool.startsWith("FG_") || currentTool.startsWith("SS_") || currentTool.startsWith("LIB_")) {
-                        const fgName = currentTool.startsWith("LIB_") ? currentTool.substring(4) : currentTool.substring(3)
                         if (sketch.overlayState.hoverAtomId !== null) {
                             const hid = sketch.overlayState.hoverAtomId
                             const atom = sketch.primitives.atomsById[hid.toString()]
                             const realTargetId = resolveHitAtom(hid)
-                            sketch.insertFunctionalGroup(fgName, atom.x, atom.y, realTargetId, currentTool.startsWith("FG_") ? AppController.fgFullStructure : false)
+                            sketch.insertFunctionalGroup(currentTool, atom.x, atom.y, realTargetId, currentTool.startsWith("FG_") ? AppController.fgFullStructure : false)
                         }
                     } else if (currentTool.startsWith("TEMPLATE_")) {
                         const cP2 = canvasToChem(m.x, m.y)

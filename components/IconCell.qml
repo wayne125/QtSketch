@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Templates as T
+import QtQuick.Effects
 import Sketch.App
 
 // The icon-button/grid-cell primitive: replaces the ~15 hand-rolled
@@ -89,8 +90,9 @@ T.AbstractButton {
 
     contentItem: Item {
         Image {
+            id: iconImg
             anchors.centerIn: parent
-            visible: root.iconSource !== ""
+            visible: root.iconSource !== "" && !Theme.isDark
             source: root.iconSource !== "" ? "../" + root.iconSource : ""
             width: root.iconSize
             height: root.iconSize
@@ -103,6 +105,15 @@ T.AbstractButton {
                     console.warn("Failed to load icon:", root.iconSource, "(glyphFontFamily: " + root.glyphFontFamily + ")")
                 }
             }
+        }
+        MultiEffect {
+            anchors.fill: iconImg
+            visible: root.iconSource !== "" && Theme.isDark
+            source: iconImg
+            brightness: 1.0
+            colorization: 1.0
+            colorizationColor: !root.enabled ? Theme.textTertiary : (root.selected ? root.accentColor : Theme.textPrimary)
+            opacity: root.enabled ? 1.0 : Theme.disabledOpacity
         }
         Text {
             textFormat: Text.PlainText

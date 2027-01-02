@@ -1,0 +1,698 @@
+pragma ComponentBehavior: Bound
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Dialogs
+import QtQuick.Layouts
+import QtQuick.Templates as T
+import "../components"
+import ".."
+
+TaskDialog {
+    id: root
+    required property var win
+    property int currentCategory: 0
+
+    title: "Application Options"
+    width: 720
+    height: 560
+    standardButtons: Dialog.NoButton
+
+    function syncControlsFromService() {
+        themeModeCombo.currentIndex = _indexOf(themeModeCombo.values, AppPreferencesService.themeMode)
+        whitePaperCheck.checked = AppPreferencesService.keepCanvasPaperWhiteInDarkMode
+        densityCombo.currentIndex = AppPreferencesService.compactDensity ? 1 : 0
+        ribbonModeCombo.currentIndex = _indexOf(ribbonModeCombo.values, AppPreferencesService.defaultRibbonMode)
+        startupCombo.currentIndex = _indexOf(startupCombo.values, AppPreferencesService.startupBehavior)
+        reducedMotionCheck.checked = AppPreferencesService.reducedMotion
+        showRulersCheck.checked = AppPreferencesService.defaultShowRulers
+        showGridCheck.checked = AppPreferencesService.defaultShowGrid
+        showPageFrameCheck.checked = AppPreferencesService.defaultShowPageFrame
+        showInspectorCheck.checked = AppPreferencesService.defaultShowInspector
+
+        const names = SettingsService.presetNames
+        const pIdx = names.indexOf(SettingsService.defaultNewDocumentPreset)
+        defaultPresetCombo.currentIndex = pIdx >= 0 ? pIdx : 0
+        fgPlacementCombo.currentIndex = AppPreferencesService.defaultFgExpanded ? 0 : 1
+
+        autosaveCombo.currentIndex = _indexOf(autosaveCombo.values, AppPreferencesService.crashRecoveryIntervalSec)
+        autoSaveInPlaceCheck.checked = AppPreferencesService.autoSaveSavedFilesInPlace
+        templatesDirField.text = AppPreferencesService.customTemplatesDir
+        monomerKetField.text = AppPreferencesService.customMonomerKetPath
+        pngDpiCombo.currentIndex = _indexOf(pngDpiCombo.values, AppPreferencesService.exportPngDpi)
+        pngBgCombo.currentIndex = _indexOf(pngBgCombo.values, AppPreferencesService.exportPngBackground)
+        cropMarginSpin.value = Math.round(AppPreferencesService.exportCropMarginPt)
+
+        strictOfflineCheck.checked = AppPreferencesService.strictOfflineMode
+        allowPubChemCheck.checked = !AppPreferencesService.strictOfflineMode && AppPreferencesService.allowPubChemNameLookup
+    }
+
+    onOpened: root.syncControlsFromService()
+
+    Connections {
+        target: AppPreferencesService
+        function onPreferencesReloaded() { root.syncControlsFromService() }
+        function onCustomTemplatesDirChanged() {
+            if (!templatesDirField.activeFocus) templatesDirField.text = AppPreferencesService.customTemplatesDir
+        }
+        function onCustomMonomerKetPathChanged() {
+            if (!monomerKetField.activeFocus) monomerKetField.text = AppPreferencesService.customMonomerKetPath
+        }
+        function onStrictOfflineModeChanged() {
+            strictOfflineCheck.checked = AppPreferencesService.strictOfflineMode
+            allowPubChemCheck.checked = !AppPreferencesService.strictOfflineMode && AppPreferencesService.allowPubChemNameLookup
+        }
+        function onAllowPubChemNameLookupChanged() {
+            allowPubChemCheck.checked = !AppPreferencesService.strictOfflineMode && AppPreferencesService.allowPubChemNameLookup
+        }
+        function onDefaultStylePresetChanged() {
+            if (AppPreferencesService.defaultStylePreset && SettingsService.hasPreset(AppPreferencesService.defaultStylePreset)
+                    && SettingsService.defaultNewDocumentPreset !== AppPreferencesService.defaultStylePreset) {
+                SettingsService.defaultNewDocumentPreset = AppPreferencesService.defaultStylePreset
+            }
+            const names = SettingsService.presetNames
+            const pIdx = names.indexOf(SettingsService.defaultNewDocumentPreset)
+            defaultPresetCombo.currentIndex = pIdx >= 0 ? pIdx : 0
+        }
+    }
+
+    function openCategory(idx) {
+        currentCategory = Math.max(0, Math.min(3, idx !== undefined ? idx : 0))
+        open()
+    }
+
+    readonly property var _categories: [
+        { label: "General & Appearance", glyph: Theme.icon(0xE771, 0xF03D8) },
+        { label: "Editing & Chemistry", glyph: Theme.icon(0xE70F, 0xF03EB) },
+        { label: "Files & Export", glyph: Theme.icon(0xE8B7, 0xF024B) },
+        { label: "Privacy & Network", glyph: Theme.icon(0xE72E, 0xF033E) }
+    ]
+
+    function _indexOf(arr, value) {
+        for (let i = 0; i < arr.length; ++i) {
+            if (arr[i] === value) return i
+        }
+        return 0
+    }
+
+    function _showError(msg) {
+        if (root.win && root.win.messageDialogsGroup && root.win.messageDialogsGroup.workerErrorDialog) {
+            root.win.messageDialogsGroup.workerErrorDialog.errorText = msg
+            root.win.messageDialogsGroup.workerErrorDialog.severe = false
+            root.win.messageDialogsGroup.workerErrorDialog.open()
+        }
+    }
+
+    FileDialog {
+        id: exportPrefsDialog
+        title: "Export Application Options"
+        fileMode: FileDialog.SaveFile
+        defaultSuffix: "json"
+        nameFilters: ["QtSketch Options (*.json)"]
+        onAccepted: {
+            if (root.win) root.win.suppressPrefsErrorPopup = true
+            const ok = AppPreferencesService.exportPreferencesToFile(selectedFile)
+            if (root.win) root.win.suppressPrefsErrorPopup = false
+            if (!ok) {
+                root._showError(AppPreferencesService.lastError || "Could not export application options.")
+            }
+        }
+    }
+
+    FileDialog {
+        id: importPrefsDialog
+        title: "Import Application Options"
+        fileMode: FileDialog.OpenFile
+        nameFilters: ["QtSketch Options (*.json)", "All files (*)"]
+        onAccepted: {
+            if (root.win) root.win.suppressPrefsErrorPopup = true
+            const ok = AppPreferencesService.importPreferencesFromFile(selectedFile)
+            if (root.win) root.win.suppressPrefsErrorPopup = false
+            if (!ok) {
+                root._showError(AppPreferencesService.lastError || "Could not import application options.")
+            }
+        }
+    }
+
+    FolderDialog {
+        id: templatesFolderDialog
+        title: "Select Custom Templates Folder"
+        onAccepted: AppPreferencesService.customTemplatesDir = AppPreferencesService.urlToLocalPath(selectedFolder)
+    }
+
+    FileDialog {
+        id: monomerKetDialog
+        title: "Select Custom Monomer Library (.ket)"
+        fileMode: FileDialog.OpenFile
+        nameFilters: ["KET Monomer Library (*.ket)", "All files (*)"]
+        onAccepted: AppPreferencesService.customMonomerKetPath = AppPreferencesService.urlToLocalPath(selectedFile)
+    }
+
+    MessageDialog {
+        id: resetConfirmDialog
+        title: "Reset Application Options"
+        text: "Reset all application preferences (appearance, startup, autosave, export defaults, library paths, and privacy) back to factory defaults?"
+        buttons: MessageDialog.Yes | MessageDialog.Cancel
+        onButtonClicked: (button) => {
+            if (button === MessageDialog.Yes) {
+                AppPreferencesService.resetToFactoryDefaults()
+                SettingsService.defaultNewDocumentPreset = "ACD/ChemSketch"
+                if (root.win && root.win.uiSettings) {
+                    root.win.uiSettings.allowPubChemNameLookup = false
+                    root.win.uiSettings.compactDensityV2 = false
+                    root.win.uiSettings.ribbonMode = "classic"
+                    root.win.uiSettings.ribbonCollapsed = false
+                    root.win.uiSettings.panelState = "docked"
+                    root.win.uiSettings.fgFullStructure = true
+                }
+                AppController.fgFullStructure = true
+            }
+        }
+    }
+
+    ColumnLayout {
+        anchors.fill: parent
+        spacing: 12
+
+        RowLayout {
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            spacing: 14
+
+            // Left category rail
+            Rectangle {
+                Layout.preferredWidth: 196
+                Layout.fillHeight: true
+                radius: Theme.radiusSurface
+                color: Theme.paneBackground
+                border.color: Theme.outline
+                border.width: 1
+
+                ColumnLayout {
+                    anchors.fill: parent
+                    anchors.margins: 6
+                    spacing: 4
+
+                    Repeater {
+                        model: root._categories
+                        delegate: T.AbstractButton {
+                            id: navBtn
+                            required property var modelData
+                            required property int index
+                            readonly property bool selected: root.currentCategory === index
+                            Layout.fillWidth: true
+                            implicitHeight: 36
+                            hoverEnabled: true
+                            focusPolicy: Qt.TabFocus
+                            Accessible.role: Accessible.PageTab
+                            Accessible.name: modelData.label
+                            Accessible.checkable: true
+                            Accessible.checked: navBtn.selected
+                            onClicked: root.currentCategory = index
+                            Keys.onReturnPressed: clicked()
+                            Keys.onEnterPressed: clicked()
+                            Keys.onSpacePressed: clicked()
+
+                            background: Rectangle {
+                                radius: Theme.radiusControl
+                                color: navBtn.selected ? Theme.selected : (navBtn.hovered ? Theme.hover : "transparent")
+
+                                Rectangle {
+                                    visible: navBtn.selected
+                                    width: 3
+                                    height: 18
+                                    radius: 1
+                                    color: Theme.accent
+                                    anchors {
+                                        left: parent.left
+                                        leftMargin: 2
+                                        verticalCenter: parent.verticalCenter
+                                    }
+                                }
+                            }
+
+                            contentItem: RowLayout {
+                                anchors.fill: parent
+                                anchors.leftMargin: 12
+                                anchors.rightMargin: 8
+                                spacing: 8
+                                Text {
+                                    text: navBtn.modelData.glyph
+                                    font { family: Theme.fontIcons; pixelSize: 14 }
+                                    color: navBtn.selected ? Theme.accent : Theme.textSecondary
+                                }
+                                Text {
+                                    Layout.fillWidth: true
+                                    textFormat: Text.PlainText
+                                    text: navBtn.modelData.label
+                                    elide: Text.ElideRight
+                                    color: navBtn.selected ? Theme.textPrimary : Theme.textSecondary
+                                    font {
+                                        family: Theme.fontFamily
+                                        pixelSize: Theme.fontSizeLabel
+                                        bold: navBtn.selected
+                                    }
+                                }
+                            }
+
+                            FocusRing {
+                                anchors.fill: parent
+                                visible: navBtn.activeFocus
+                                radius: Theme.radiusControl
+                            }
+                        }
+                    }
+
+                    Item { Layout.fillHeight: true }
+                }
+            }
+
+            // Right category content stack
+            ScrollView {
+                id: optScroll
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                clip: true
+                contentWidth: availableWidth
+
+                StackLayout {
+                    width: optScroll.availableWidth
+                    currentIndex: root.currentCategory
+
+                    // ── Category 0: General & Appearance ─────────────────────
+                    ColumnLayout {
+                        spacing: 12
+
+                        Text {
+                            text: "General & Appearance"
+                            color: Theme.textPrimary
+                            font { family: Theme.fontDisplay; pixelSize: Theme.fontSizeHeadline; bold: true }
+                        }
+
+                        GridLayout {
+                            Layout.fillWidth: true
+                            columns: 2
+                            rowSpacing: 10
+                            columnSpacing: 14
+
+                            Label { text: "Theme Mode:" }
+                            ComboBox {
+                                id: themeModeCombo
+                                Layout.fillWidth: true
+                                readonly property var values: ["light", "dark", "system"]
+                                model: ["Light", "Dark", "System (follow OS)"]
+                                currentIndex: root._indexOf(values, AppPreferencesService.themeMode)
+                                onActivated: AppPreferencesService.themeMode = values[currentIndex]
+                            }
+
+                            Item { Layout.preferredWidth: 1 }
+                            CheckBox {
+                                id: whitePaperCheck
+                                Layout.fillWidth: true
+                                text: "Keep canvas paper white in Dark Mode"
+                                checked: AppPreferencesService.keepCanvasPaperWhiteInDarkMode
+                                onToggled: AppPreferencesService.keepCanvasPaperWhiteInDarkMode = checked
+                            }
+
+                            Label { text: "UI Density:" }
+                            ComboBox {
+                                id: densityCombo
+                                Layout.fillWidth: true
+                                model: ["Standard", "Compact"]
+                                currentIndex: AppPreferencesService.compactDensity ? 1 : 0
+                                onActivated: {
+                                    const nextCompact = (currentIndex === 1)
+                                    AppPreferencesService.compactDensity = nextCompact
+                                    if (root.win && root.win.uiSettings) root.win.uiSettings.compactDensityV2 = nextCompact
+                                }
+                            }
+
+                            Label { text: "Default Ribbon Mode:" }
+                            ComboBox {
+                                id: ribbonModeCombo
+                                Layout.fillWidth: true
+                                readonly property var values: ["classic", "simplified", "minimized"]
+                                model: ["Classic Ribbon", "Single-Line Ribbon", "Show Tabs Only"]
+                                currentIndex: root._indexOf(values, AppPreferencesService.defaultRibbonMode)
+                                onActivated: {
+                                    const mode = values[currentIndex]
+                                    AppPreferencesService.defaultRibbonMode = mode
+                                    if (root.win) root.win.setRibbonMode(mode)
+                                }
+                            }
+
+                            Label { text: "Startup Behavior:" }
+                            ComboBox {
+                                id: startupCombo
+                                Layout.fillWidth: true
+                                readonly property var values: ["blank", "restore"]
+                                model: ["New Blank Tab", "Restore Previous Session Tabs"]
+                                currentIndex: root._indexOf(values, AppPreferencesService.startupBehavior)
+                                onActivated: AppPreferencesService.startupBehavior = values[currentIndex]
+                            }
+                        }
+
+                        CheckBox {
+                            id: reducedMotionCheck
+                            text: "Reduced motion (minimize UI animations)"
+                            checked: AppPreferencesService.reducedMotion
+                            onToggled: AppPreferencesService.reducedMotion = checked
+                        }
+
+                        Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: Theme.outline }
+
+                        Text {
+                            text: "Default Workspace Overlays (New Tabs)"
+                            color: Theme.textPrimary
+                            font { family: Theme.fontDisplay; pixelSize: Theme.fontSizeBody; bold: true }
+                        }
+
+                        GridLayout {
+                            Layout.fillWidth: true
+                            columns: 2
+                            rowSpacing: 6
+                            columnSpacing: 16
+
+                            CheckBox {
+                                id: showRulersCheck
+                                text: "Show Rulers"
+                                checked: AppPreferencesService.defaultShowRulers
+                                onToggled: AppPreferencesService.defaultShowRulers = checked
+                            }
+                            CheckBox {
+                                id: showGridCheck
+                                text: "Show Grid"
+                                checked: AppPreferencesService.defaultShowGrid
+                                onToggled: AppPreferencesService.defaultShowGrid = checked
+                            }
+                            CheckBox {
+                                id: showPageFrameCheck
+                                text: "Show Page Frame (Paged Mode)"
+                                checked: AppPreferencesService.defaultShowPageFrame
+                                onToggled: AppPreferencesService.defaultShowPageFrame = checked
+                            }
+                            CheckBox {
+                                id: showInspectorCheck
+                                text: "Show Properties Pane"
+                                checked: AppPreferencesService.defaultShowInspector
+                                onToggled: {
+                                    AppPreferencesService.defaultShowInspector = checked
+                                    if (root.win && root.win.uiSettings) {
+                                        root.win.uiSettings.panelState = checked ? "docked" : "collapsed"
+                                    }
+                                }
+                            }
+                        }
+
+                        Text {
+                            Layout.fillWidth: true
+                            wrapMode: Text.WordWrap
+                            textFormat: Text.PlainText
+                            text: "Exports (PDF, SVG, PNG, Copy as Image) always render publication black/standard-CPK strokes on a white or transparent background regardless of Dark Mode."
+                            color: Theme.textSecondary
+                            font { family: Theme.fontFamily; pixelSize: Theme.fontSizeCaption }
+                        }
+
+                        Item { Layout.fillHeight: true }
+                    }
+
+                    // ── Category 1: Editing & Chemistry ──────────────────────
+                    ColumnLayout {
+                        spacing: 12
+
+                        Text {
+                            text: "Editing & Chemistry"
+                            color: Theme.textPrimary
+                            font { family: Theme.fontDisplay; pixelSize: Theme.fontSizeHeadline; bold: true }
+                        }
+
+                        GridLayout {
+                            Layout.fillWidth: true
+                            columns: 2
+                            rowSpacing: 10
+                            columnSpacing: 14
+
+                            Label { text: "Default Style Preset (Ctrl+N):" }
+                            ComboBox {
+                                id: defaultPresetCombo
+                                Layout.fillWidth: true
+                                model: SettingsService.presetNames
+                                currentIndex: {
+                                    const names = SettingsService.presetNames
+                                    const idx = names.indexOf(SettingsService.defaultNewDocumentPreset)
+                                    return idx >= 0 ? idx : 0
+                                }
+                                onActivated: {
+                                    const chosen = model[currentIndex]
+                                    SettingsService.defaultNewDocumentPreset = chosen
+                                    AppPreferencesService.defaultStylePreset = chosen
+                                    AppPreferencesService.newDocColorModeOverride = ""
+                                }
+                            }
+
+                            Label { text: "Functional Group Placement:" }
+                            ComboBox {
+                                id: fgPlacementCombo
+                                Layout.fillWidth: true
+                                model: ["Expanded (full structure)", "Contracted (abbreviation)"]
+                                currentIndex: AppPreferencesService.defaultFgExpanded ? 0 : 1
+                                onActivated: {
+                                    const expanded = (currentIndex === 0)
+                                    AppPreferencesService.defaultFgExpanded = expanded
+                                    AppController.fgFullStructure = expanded
+                                }
+                            }
+                        }
+
+                        Text {
+                            Layout.fillWidth: true
+                            visible: AppPreferencesService.newDocColorModeOverride === "monochrome"
+                            wrapMode: Text.WordWrap
+                            textFormat: Text.PlainText
+                            text: "Migrated color override: new documents currently default to Monochrome to preserve your previous CPK setting. Choosing a style preset above resets this override."
+                            color: Theme.caution
+                            font { family: Theme.fontFamily; pixelSize: Theme.fontSizeCaption }
+                        }
+
+                        Item { Layout.fillHeight: true }
+                    }
+
+                    // ── Category 2: Files & Export ───────────────────────────
+                    ColumnLayout {
+                        spacing: 12
+
+                        Text {
+                            text: "Files & Export"
+                            color: Theme.textPrimary
+                            font { family: Theme.fontDisplay; pixelSize: Theme.fontSizeHeadline; bold: true }
+                        }
+
+                        GridLayout {
+                            Layout.fillWidth: true
+                            columns: 2
+                            rowSpacing: 10
+                            columnSpacing: 14
+
+                            Label { text: "Crash-Recovery Autosave:" }
+                            ComboBox {
+                                id: autosaveCombo
+                                Layout.fillWidth: true
+                                readonly property var values: [30, 60, 300, 0]
+                                model: ["Every 30 seconds", "Every 1 minute", "Every 5 minutes", "Off"]
+                                currentIndex: root._indexOf(values, AppPreferencesService.crashRecoveryIntervalSec)
+                                onActivated: AppPreferencesService.crashRecoveryIntervalSec = values[currentIndex]
+                            }
+                        }
+
+                        CheckBox {
+                            id: autoSaveInPlaceCheck
+                            text: "Auto-save already-saved .qtsketch files in place"
+                            checked: AppPreferencesService.autoSaveSavedFilesInPlace
+                            onToggled: AppPreferencesService.autoSaveSavedFilesInPlace = checked
+                        }
+
+                        Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: Theme.outline }
+
+                        Text {
+                            text: "Custom Library Paths"
+                            color: Theme.textPrimary
+                            font { family: Theme.fontDisplay; pixelSize: Theme.fontSizeBody; bold: true }
+                        }
+
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: 6
+                            Label { text: "User Templates Folder:" }
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: 6
+                                TextField {
+                                    id: templatesDirField
+                                    Layout.fillWidth: true
+                                    placeholderText: "Bundled default"
+                                    text: AppPreferencesService.customTemplatesDir
+                                    onEditingFinished: AppPreferencesService.customTemplatesDir = text
+                                }
+                                Button { text: "Browse\u2026"; onClicked: templatesFolderDialog.open() }
+                                Button { text: "Reset"; enabled: AppPreferencesService.customTemplatesDir !== ""; onClicked: AppPreferencesService.customTemplatesDir = "" }
+                            }
+                            Label { text: "Custom Monomer Library (.ket):" }
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: 6
+                                TextField {
+                                    id: monomerKetField
+                                    Layout.fillWidth: true
+                                    placeholderText: "Bundled default monomer_library.ket"
+                                    text: AppPreferencesService.customMonomerKetPath
+                                    onEditingFinished: AppPreferencesService.customMonomerKetPath = text
+                                }
+                                Button { text: "Browse\u2026"; onClicked: monomerKetDialog.open() }
+                                Button { text: "Reset"; enabled: AppPreferencesService.customMonomerKetPath !== ""; onClicked: AppPreferencesService.customMonomerKetPath = "" }
+                            }
+                        }
+
+                        Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: Theme.outline }
+
+                        Text {
+                            text: "Export Defaults"
+                            color: Theme.textPrimary
+                            font { family: Theme.fontDisplay; pixelSize: Theme.fontSizeBody; bold: true }
+                        }
+
+                        GridLayout {
+                            Layout.fillWidth: true
+                            columns: 2
+                            rowSpacing: 10
+                            columnSpacing: 14
+
+                            Label { text: "PNG Resolution (DPI):" }
+                            ComboBox {
+                                id: pngDpiCombo
+                                Layout.fillWidth: true
+                                readonly property var values: [150, 300, 600, 1200]
+                                model: ["150 DPI", "300 DPI", "600 DPI", "1200 DPI"]
+                                currentIndex: root._indexOf(values, AppPreferencesService.exportPngDpi)
+                                onActivated: AppPreferencesService.exportPngDpi = values[currentIndex]
+                            }
+
+                            Label { text: "PNG Background:" }
+                            ComboBox {
+                                id: pngBgCombo
+                                Layout.fillWidth: true
+                                readonly property var values: ["white", "transparent"]
+                                model: ["White", "Transparent"]
+                                currentIndex: root._indexOf(values, AppPreferencesService.exportPngBackground)
+                                onActivated: AppPreferencesService.exportPngBackground = values[currentIndex]
+                            }
+
+                            Label { text: "Tight-Crop Margin (pt):" }
+                            SpinBox {
+                                id: cropMarginSpin
+                                from: 0
+                                to: 36
+                                stepSize: 1
+                                value: Math.round(AppPreferencesService.exportCropMarginPt)
+                                onValueModified: AppPreferencesService.exportCropMarginPt = value
+                            }
+                        }
+
+                        Item { Layout.fillHeight: true }
+                    }
+
+                    // ── Category 3: Privacy & Network ────────────────────────
+                    ColumnLayout {
+                        spacing: 12
+
+                        Text {
+                            text: "Privacy & Network"
+                            color: Theme.textPrimary
+                            font { family: Theme.fontDisplay; pixelSize: Theme.fontSizeHeadline; bold: true }
+                        }
+
+                        Rectangle {
+                            Layout.fillWidth: true
+                            implicitHeight: offlineCardCol.implicitHeight + 20
+                            radius: Theme.radiusSurface
+                            color: AppPreferencesService.strictOfflineMode ? Theme.accentLight : Theme.paneBackground
+                            border.color: AppPreferencesService.strictOfflineMode ? Theme.accent : Theme.outline
+                            border.width: 1
+
+                            ColumnLayout {
+                                id: offlineCardCol
+                                anchors.fill: parent
+                                anchors.margins: 10
+                                spacing: 6
+
+                                CheckBox {
+                                    id: strictOfflineCheck
+                                    text: "Strict Offline Mode (block all outbound HTTP requests)"
+                                    checked: AppPreferencesService.strictOfflineMode
+                                    onToggled: AppPreferencesService.strictOfflineMode = checked
+                                }
+
+                                Text {
+                                    Layout.fillWidth: true
+                                    wrapMode: Text.WordWrap
+                                    textFormat: Text.PlainText
+                                    text: "When enabled, QtSketch enforces offline-only operation inside the C++ service layer. Online PubChem lookup is blocked even if previously enabled, and a lock badge appears in the status bar."
+                                    color: Theme.textSecondary
+                                    font { family: Theme.fontFamily; pixelSize: Theme.fontSizeCaption }
+                                }
+                            }
+                        }
+
+                        CheckBox {
+                            id: allowPubChemCheck
+                            text: "Allow online PubChem fallback in Name \u2192 Structure"
+                            enabled: !AppPreferencesService.strictOfflineMode
+                            checked: !AppPreferencesService.strictOfflineMode && AppPreferencesService.allowPubChemNameLookup
+                            onToggled: {
+                                AppPreferencesService.allowPubChemNameLookup = checked
+                                if (root.win && root.win.uiSettings) root.win.uiSettings.allowPubChemNameLookup = checked
+                            }
+                        }
+
+                        Text {
+                            Layout.fillWidth: true
+                            visible: AppPreferencesService.strictOfflineMode
+                            wrapMode: Text.WordWrap
+                            textFormat: Text.PlainText
+                            text: "Disabled by Strict Offline Mode."
+                            color: Theme.caution
+                            font { family: Theme.fontFamily; pixelSize: Theme.fontSizeCaption }
+                        }
+
+                        Item { Layout.fillHeight: true }
+                    }
+                }
+            }
+        }
+
+        // Footer bar
+        Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: Theme.outline }
+
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: 8
+
+            Button {
+                text: "Import Options\u2026"
+                onClicked: importPrefsDialog.open()
+            }
+            Button {
+                text: "Export Options\u2026"
+                onClicked: exportPrefsDialog.open()
+            }
+            Button {
+                text: "Reset Defaults"
+                onClicked: resetConfirmDialog.open()
+            }
+            Item { Layout.fillWidth: true }
+            Button {
+                text: "Close"
+                highlighted: true
+                onClicked: root.close()
+            }
+        }
+    }
+}

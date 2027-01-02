@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Layouts
 import QtQuick.Window
 import QtQuick.Templates as T
+import QtQuick.Effects
 import Sketch.App
 
 T.AbstractButton {
@@ -47,13 +48,26 @@ T.AbstractButton {
             anchors.fill: parent
             spacing: 8
 
-            Image {
+            Item {
                 visible: control.iconSource !== ""
-                source: control.iconSource !== "" ? "../icons/" + control.iconSource : ""
                 Layout.preferredWidth: 16
                 Layout.preferredHeight: 16
-                sourceSize: Qt.size(Math.max(16, Math.round(16 * Screen.devicePixelRatio)),
-                                    Math.max(16, Math.round(16 * Screen.devicePixelRatio)))
+                Image {
+                    id: menuIconImg
+                    anchors.fill: parent
+                    visible: !Theme.isDark
+                    source: control.iconSource !== "" ? "../icons/" + control.iconSource : ""
+                    sourceSize: Qt.size(Math.max(16, Math.round(16 * Screen.devicePixelRatio)),
+                                        Math.max(16, Math.round(16 * Screen.devicePixelRatio)))
+                }
+                MultiEffect {
+                    anchors.fill: menuIconImg
+                    visible: Theme.isDark
+                    source: menuIconImg
+                    brightness: 1.0
+                    colorization: 1.0
+                    colorizationColor: Theme.textPrimary
+                }
             }
 
             Text {

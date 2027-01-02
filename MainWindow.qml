@@ -136,6 +136,14 @@ ApplicationWindow {
                 }
             }
             CaptionButton {
+                glyph: Theme.icon(0xE713, 0xF0493)                       // Settings gear
+                Accessible.name: "Application Options"
+                ToolTip.text: "Options (Ctrl+,)"
+                ToolTip.visible: hovered
+                ToolTip.delay: 500
+                onClicked: window.openAppOptions(0)
+            }
+            CaptionButton {
                 glyph: Theme.icon(0xE921, 0xF05B0)                       // ChromeMinimize
                 Accessible.name: "Minimize"
                 onClicked: window.showMinimized()
@@ -211,6 +219,13 @@ ApplicationWindow {
     }
 
     property bool isProcessing: false
+    onIsProcessingChanged: if (!isProcessing) window._retryPendingAutoSaveIfIdle()
+    property bool _pendingInPlaceAutoSave: false
+    property int _inPlaceAutoSaveFailures: 0
+    property var _sessionRestoreQueue: []
+    property bool _sessionRestoreOpenedAny: false
+    property int _sessionRestoreAddedTabId: -1
+    property bool _sessionRestoreWaitingBatch: false
     property int _explicitCheckReqId: 0
     property real canvasScaleX: 1.0
     property real canvasScaleY: 1.0
@@ -220,6 +235,8 @@ ApplicationWindow {
     // Page of the active document, in millimetres (see syncUiFromDocumentPageSettings).
     property var pageMm: ({ w: 210, h: 297 })
     property string canvasMode: "paged"
+    property bool rulersVisible: true
+    property bool _restoringSession: false
 
     // The currently-visible ChemCanvas instance and its bound document. Resolved once the
     // per-document Repeater below has instantiated at least one activeCanvas.
@@ -272,30 +289,67 @@ ApplicationWindow {
     // Per-document file paths + display titles (UI-only state). titleRev bumps
     // force TabButton text bindings to re-evaluate after open/save-as/rename.
     property var docFilePaths: ({})
+    property var docDiskFingerprints: ({})
+    property var _autoSaveConflictWarned: ({})
     property int titleRev: 0
     property url pendingSaveUrl
     property url pendingRenderUrl
     property int pendingSdfBatchCount: 0
-    function setDocFile(docId, fileUrl) {
+    function findOpenDocByUrl(fileUrl) {
+        const key = fileIO.canonicalKey(fileUrl)
+        if (key === "") return -1
+        const ids = DocumentManager.docIds || []
+        for (let i = 0; i < ids.length; ++i) {
+            const id = ids[i]
+            if (docFilePaths[id] && fileIO.canonicalKey(docFilePaths[id]) === key) {
+                return id
+            }
+        }
+        return -1
+    }
+    function hasDuplicateOpenPath(docId, canonKey) {
+        if (canonKey === "") return false
+        const ids = DocumentManager.docIds || []
+        for (let i = 0; i < ids.length; ++i) {
+            const otherId = ids[i]
+            if (otherId === docId) continue
+            if (docFilePaths[otherId] && fileIO.canonicalKey(docFilePaths[otherId]) === canonKey) {
+                return true
+            }
+        }
+        return false
+    }
+    function setDocFile(docId, fileUrl, precomputedFp) {
         docFilePaths[docId] = fileUrl
+        docDiskFingerprints[docId] = (precomputedFp !== undefined && precomputedFp !== "")
+            ? precomputedFp
+            : fileIO.fileFingerprint(fileUrl)
+        delete _autoSaveConflictWarned[docId]
         const s = fileUrl.toString()
         docTitles[docId] = decodeURIComponent(s.substring(s.lastIndexOf("/") + 1))
         titleRev++
         addRecentFile(fileUrl)
+        recordSessionFilesForRestore()
     }
     function setImportedDocTitle(docId, fileUrl) {
         delete docFilePaths[docId]
+        delete docDiskFingerprints[docId]
+        delete _autoSaveConflictWarned[docId]
         const s = fileUrl.toString()
         docTitles[docId] = decodeURIComponent(s.substring(s.lastIndexOf("/") + 1))
         titleRev++
         addRecentFile(fileUrl)
+        recordSessionFilesForRestore()
     }
     function clearDocSaveAssociation(docId) {
         if (docId < 0) return
         if (docFilePaths[docId]) {
             delete docFilePaths[docId]
+            delete docDiskFingerprints[docId]
+            delete _autoSaveConflictWarned[docId]
             delete docTitles[docId]   // titleFor() gives it a fresh "Untitled N"
             titleRev++
+            recordSessionFilesForRestore()
         }
     }
     function clearAutosaveForDoc(docId) {
@@ -409,6 +463,7 @@ ApplicationWindow {
         const docId = _afterSaveDocId
         cancelAfterSave()
         if (action === "close") {
+            window.flushPendingCanvasEdits(docId)
             if (!dirtyDocs[docId]) DocumentManager.closeDocument(docId)
         } else if (action === "quit") {
             Qt.callLater(function() { window.close() })
@@ -571,6 +626,7 @@ ApplicationWindow {
         if (batch.remaining > 0) return
 
         window._annotationBatch = null
+        window._retryPendingAutoSaveIfIdle()
         propPanel.iupacLoading = false
         propPanel.copyBusy = false
         syncFloatingPanel({ iupacLoading: false, copyBusy: false })
@@ -806,9 +862,11 @@ ApplicationWindow {
                 // fall back to writing a bare MOL file at the .qtsketch path (that
                 // silently downgrades/corrupts the project) and do NOT mark clean or
                 // delete the recovery file -- the document is still unsaved.
-                const success = activeSketch.saveProject(path)
-                if (success) {
+                const saveRes = DocumentManager.saveDocumentProject(DocumentManager.activeDocId, path, "")
+                if (saveRes && saveRes.ok) {
                     pendingSaveUrl = path
+                    docDiskFingerprints[DocumentManager.activeDocId] = saveRes.fingerprint || fileIO.fileFingerprint(path)
+                    delete _autoSaveConflictWarned[DocumentManager.activeDocId]
                     if (activeCanvas) activeCanvas.setClean()
                     const appData = StandardPaths.writableLocation(StandardPaths.AppDataLocation)
                     const rid = DocumentManager.recoveryIdFor(DocumentManager.activeDocId)
@@ -817,9 +875,10 @@ ApplicationWindow {
                     continueAfterSave()
                 } else {
                     cancelAfterSave()
+                    const detail = (saveRes && saveRes.error) ? (" " + saveRes.error) : ""
                     messageDialogsGroup.workerErrorDialog.errorText =
-                        "Save failed: could not write the project file to " + path + ". The document was not modified on disk; your previous save (if any) is intact."
-                    messageDialogsGroup.workerErrorDialog.severe = true
+                        "Save failed: could not write the project file to " + path + "." + detail + " The document was not modified on disk; your previous save (if any) is intact."
+                    messageDialogsGroup.workerErrorDialog.severe = !(saveRes && saveRes.error)
                     messageDialogsGroup.workerErrorDialog.open()
                 }
             } else {
@@ -942,30 +1001,30 @@ ApplicationWindow {
             return 0
         })
         // Each recovery file must land in its own new document -- loadFromFile
-        // operates on the currently-active document, so without creating a
-        // fresh one per file, a second or later recovery file silently
-        // replaces whatever the previous one just restored (confirmed real
-        // bug: only the LAST recovered file ever survived). The very first
-        // file reuses whatever document is already active (normally the
-        // single blank tab the app opened with) instead of leaving an extra
-        // empty tab behind.
+        // operates on the currently-active document. Reuse only an empty starting
+        // tab so session-restored documents are never replaced.
+        window.flushPendingCanvasEdits(-1)
         let restored = 0
         for (let i = 0; i < sortedFiles.length; i++) {
-            // Reuse the starting tab until something has been restored into it.
-            const addedId = restored > 0 ? DocumentManager.addDocument() : -1
+            const reuseActive = (restored === 0 && window.isReusableBlankTab(DocumentManager.activeDocId))
+            const addedId = reuseActive ? -1 : window.addDocumentFlushed()
             let path = appData + "/recovery/" + sortedFiles[i]
-            const fwd = path.replace(/\\/g, "/")
-            const url = Qt.url(fwd.startsWith("file:") ? fwd : ((fwd.startsWith("/") ? "file://" : "file:///") + fwd))
+            const url = AppPreferencesService.localPathToUrl(path)
             const ok = window.loadFromFile(url, true)
             // Keep an unreadable or unloadable recovery file for the next launch.
             if (!ok) {
                 console.warn("Recovery: could not restore", path, "- file kept")
-                if (addedId >= 0) DocumentManager.closeDocument(addedId)
+                if (addedId >= 0) {
+                    window.flushPendingCanvasEdits(addedId)
+                    if (window.isReusableBlankTab(addedId)) DocumentManager.closeDocument(addedId)
+                }
                 continue
             }
             restored++
             // Recovered work is unsaved: drop the recovery path and keep the doc dirty.
             delete docFilePaths[DocumentManager.activeDocId]
+            delete docDiskFingerprints[DocumentManager.activeDocId]
+            delete _autoSaveConflictWarned[DocumentManager.activeDocId]
             delete docTitles[DocumentManager.activeDocId]
             titleRev++
             removeRecentFile(url)
@@ -990,11 +1049,26 @@ ApplicationWindow {
         window._recoveredFiles = []
     }
 
+    // Set by dialogs that surface AppPreferencesService.lastError themselves (export/import) to avoid a duplicate popup.
+    property bool suppressPrefsErrorPopup: false
+
+    // Failed preference saves from ordinary setters would otherwise be silent (UI shows the change, disk does not).
+    function _reportPrefsError() {
+        const msg = AppPreferencesService.lastError
+        if (window.suppressPrefsErrorPopup || !msg || msg.length === 0) return
+        if (messageDialogsGroup && messageDialogsGroup.workerErrorDialog) {
+            messageDialogsGroup.workerErrorDialog.errorText = msg
+            messageDialogsGroup.workerErrorDialog.severe = false
+            messageDialogsGroup.workerErrorDialog.open()
+        }
+    }
+
     property var _userTemplates: []
 
     function loadUserTemplates() {
-        const appData = StandardPaths.writableLocation(StandardPaths.AppDataLocation)
-        const path = appData + "/user_templates.json"
+        // Always AppData: switching the custom library folder must not hide or orphan saved user templates.
+        const baseDir = StandardPaths.writableLocation(StandardPaths.AppDataLocation)
+        const path = baseDir + "/user_templates.json"
         if (fileIO.exists(path)) {
             const data = fileIO.read(path)
             try {
@@ -1002,13 +1076,213 @@ ApplicationWindow {
             } catch (e) {
                 window._userTemplates = []
             }
+        } else {
+            window._userTemplates = []
         }
     }
     
     function saveUserTemplates() {
-        const appData = StandardPaths.writableLocation(StandardPaths.AppDataLocation)
-        fileIO.mkpath(appData)
-        fileIO.write(appData + "/user_templates.json", JSON.stringify(window._userTemplates))
+        // Always AppData: switching the custom library folder must not hide or orphan saved user templates.
+        const baseDir = StandardPaths.writableLocation(StandardPaths.AppDataLocation)
+        fileIO.mkpath(baseDir)
+        fileIO.write(baseDir + "/user_templates.json", JSON.stringify(window._userTemplates))
+    }
+
+    function recordSessionFilesForRestore() {
+        if (window._restoringSession) return
+        const recoveryDir = StandardPaths.writableLocation(StandardPaths.AppDataLocation) + "/recovery"
+        const recoveryKey = fileIO.canonicalKey(AppPreferencesService.localPathToUrl(recoveryDir))
+        const recoveryPrefix = recoveryKey ? (recoveryKey.endsWith("/") ? recoveryKey : (recoveryKey + "/")) : ""
+        const paths = []
+        const ids = DocumentManager.docIds || []
+        for (let i = 0; i < ids.length; ++i) {
+            const u = docFilePaths[ids[i]]
+            if (!u) continue
+            const s = AppPreferencesService.urlToLocalPath(u)
+            const fileKey = fileIO.canonicalKey(u)
+            if (s && !(recoveryPrefix && fileKey.startsWith(recoveryPrefix)) && paths.indexOf(s) < 0) {
+                paths.push(s)
+            }
+        }
+        AppPreferencesService.lastSessionFiles = paths
+    }
+
+    function isReusableBlankTab(docId) {
+        const sk = DocumentManager.documentFor(docId)
+        return !!(sk && !docFilePaths[docId] && !dirtyDocs[docId] && !canvasHasAnyContent(sk))
+    }
+
+    function canvasForDocId(docId) {
+        for (let k = 0; k < canvasRepeater.count; ++k) {
+            const c = canvasRepeater.itemAt(k)
+            if (c && c.modelData === docId) return c
+        }
+        return null
+    }
+
+    function _retryPendingAutoSaveIfIdle() {
+        if (!AppPreferencesService.autoSaveSavedFilesInPlace) return
+        if (window.isProcessing || window._annotationBatch !== null) return
+        if (window._pendingInPlaceAutoSave) {
+            inPlaceAutoSaveTimer.restart()
+        }
+    }
+
+    function _startSessionRestore(paths) {
+        window._sessionRestoreQueue = paths ? paths.slice() : []
+        window._sessionRestoreOpenedAny = false
+        window._sessionRestoreAddedTabId = -1
+        window._sessionRestoreWaitingBatch = false
+        window._restoringSession = true
+        window._stepSessionRestore()
+    }
+
+    function _finishSessionRestore() {
+        window._sessionRestoreQueue = []
+        window._sessionRestoreAddedTabId = -1
+        window._sessionRestoreWaitingBatch = false
+        window._restoringSession = false
+        if (window._recoveredFiles && window._recoveredFiles.length > 0) {
+            recoveryPromptTimer.start()
+        }
+    }
+
+    function _onSessionRestoreItemDone(succeeded) {
+        window._sessionRestoreWaitingBatch = false
+        if (succeeded) {
+            window._sessionRestoreOpenedAny = true
+        } else if (window._sessionRestoreAddedTabId >= 0) {
+            const tabId = window._sessionRestoreAddedTabId
+            window.flushPendingCanvasEdits(tabId)
+            if (window.isReusableBlankTab(tabId)) {
+                DocumentManager.closeDocument(tabId)
+            }
+        }
+        window._sessionRestoreAddedTabId = -1
+        Qt.callLater(window._stepSessionRestore)
+    }
+
+    function _stepSessionRestore() {
+        while (window._sessionRestoreQueue.length > 0) {
+            const p = window._sessionRestoreQueue.shift()
+            if (!p || !fileIO.exists(p)) continue
+            const url = AppPreferencesService.localPathToUrl(p)
+            if (!url || url.toString().length === 0) continue
+            window.flushPendingCanvasEdits(-1)
+            const existingId = window.findOpenDocByUrl(url)
+            if (existingId >= 0) {
+                DocumentManager.activeDocId = existingId
+                window._sessionRestoreOpenedAny = true
+                continue
+            }
+            const needNewTab = window._sessionRestoreOpenedAny || !window.isReusableBlankTab(DocumentManager.activeDocId)
+            window._sessionRestoreAddedTabId = needNewTab ? window.addDocumentFlushed() : -1
+            const ok = window.loadFromFile(url, true)
+            if (!ok) {
+                window._onSessionRestoreItemDone(false)
+                return
+            }
+            if (window.isProcessing) {
+                window._sessionRestoreWaitingBatch = true
+                return
+            }
+            window._onSessionRestoreItemDone(true)
+            return
+        }
+        window._finishSessionRestore()
+    }
+
+    function autoSaveSavedFilesInPlaceNow() {
+        if (!AppPreferencesService.autoSaveSavedFilesInPlace) {
+            window._pendingInPlaceAutoSave = false
+            window._inPlaceAutoSaveFailures = 0
+            return
+        }
+        if (window.isProcessing || window._annotationBatch !== null) {
+            window._pendingInPlaceAutoSave = true
+            inPlaceAutoSaveTimer.restart()
+            return
+        }
+        let deferred = false
+        let writeFailed = false
+        const ids = DocumentManager.docIds || []
+        for (let i = 0; i < ids.length; ++i) {
+            const docId = ids[i]
+            if (!window.dirtyDocs[docId]) continue
+            const savedUrl = docFilePaths[docId]
+            if (!savedUrl) continue
+            if (!savedUrl.toString().toLowerCase().endsWith(".qtsketch")) continue
+            const sketch = DocumentManager.documentFor(docId)
+            if (!sketch) continue
+            const c = window.canvasForDocId(docId)
+            // Never interrupt active inline text editing or canvas gestures.
+            const ma = c ? c.mouseArea : null
+            const gestureActive = !!(c && (c.isEditingText || c.textGestureActive || c._nudgePending ||
+                (ma && (ma.isDragging || ma.rotatingSelection || ma.resizingSelection ||
+                        ma.movingImage || ma.isAppControllerDragging || ma.movingSelection))))
+            if (gestureActive) {
+                deferred = true
+                continue
+            }
+            const canonKey = fileIO.canonicalKey(savedUrl)
+            const duplicateOpen = window.hasDuplicateOpenPath(docId, canonKey)
+            if (duplicateOpen) {
+                const warnKey = "dup:" + canonKey
+                if (window._autoSaveConflictWarned[docId] !== warnKey) {
+                    window._autoSaveConflictWarned[docId] = warnKey
+                    window.showNote(
+                        "Auto-save paused",
+                        "Multiple open tabs reference " + savedUrl + ". Save explicitly with File \u2192 Save As to avoid overwriting another tab.")
+                }
+                continue
+            }
+            const recoverySuffix = AppPreferencesService.crashRecoveryIntervalSec > 0
+                ? "crash recovery remains active."
+                : "both automatic save mechanisms are currently inactive (crash-recovery autosave is Off)."
+            const expectedFp = docDiskFingerprints[docId] || ""
+            if (expectedFp === "") {
+                const warnKey = "ext:unverified"
+                if (window._autoSaveConflictWarned[docId] !== warnKey) {
+                    window._autoSaveConflictWarned[docId] = warnKey
+                    window.showNote(
+                        "Auto-save paused",
+                        "Disk fingerprint for " + savedUrl + " could not be verified when opened. In-place auto-save paused; " + recoverySuffix)
+                }
+                continue
+            }
+            const saveRes = DocumentManager.saveDocumentProject(docId, savedUrl, expectedFp)
+            if (saveRes && saveRes.ok) {
+                window.docDiskFingerprints[docId] = saveRes.fingerprint || fileIO.fileFingerprint(savedUrl)
+                delete window._autoSaveConflictWarned[docId]
+                if (c) c.setClean()
+                clearAutosaveForDoc(docId)
+                window._inPlaceAutoSaveFailures = 0
+            } else if (saveRes && saveRes.conflict) {
+                const warnKey = "ext:" + (saveRes.fingerprint || "")
+                if (window._autoSaveConflictWarned[docId] !== warnKey) {
+                    window._autoSaveConflictWarned[docId] = warnKey
+                    window.showNote(
+                        "Auto-save paused",
+                        "The file " + savedUrl + " changed on disk since this tab opened. In-place auto-save paused to protect external changes; " + recoverySuffix)
+                }
+                continue
+            } else {
+                writeFailed = true
+            }
+        }
+        if (writeFailed) window._inPlaceAutoSaveFailures++
+        window._pendingInPlaceAutoSave = deferred || writeFailed
+        if (deferred || (writeFailed && window._inPlaceAutoSaveFailures <= 3)) {
+            inPlaceAutoSaveTimer.restart()
+        } else if (writeFailed) {
+            window.showNote(
+                "Auto-save failed",
+                "Repeated in-place auto-save failures occurred. Your recent edits are unsaved — please use File > Save As to save a copy.")
+        }
+    }
+
+    function openAppOptions(categoryIdx) {
+        appOptionsDialog.openCategory(categoryIdx !== undefined ? categoryIdx : 0)
     }
 
     // Mirrors externally-pushed PropertyPanel values onto the floating
@@ -1020,6 +1294,9 @@ ApplicationWindow {
     function setRibbonMode(mode) {
         uiSettings.ribbonMode = mode
         uiSettings.ribbonCollapsed = (mode === "simplified")
+        if (AppPreferencesService.defaultRibbonMode !== mode) {
+            AppPreferencesService.defaultRibbonMode = mode
+        }
     }
 
     function syncFloatingPanel(props) {
@@ -1047,18 +1324,36 @@ ApplicationWindow {
         property bool allowPubChemNameLookup: false
     }
     Component.onCompleted: {
+        if (AppPreferencesService.lastError && AppPreferencesService.lastError.length > 0) {
+            Qt.callLater(window._reportPrefsError) // surface a load-time preferences error (unreadable/corrupt file)
+        }
         if (uiSettings.recentFilesJoined !== "") {
             uiSettings.recentFiles = RecentFiles.fromJoined(uiSettings.recentFilesJoined)
             uiSettings.recentFilesJoined = ""
         }
-        if (uiSettings.ribbonMode === "") {
+        if (AppPreferencesService.defaultRibbonMode && AppPreferencesService.defaultRibbonMode !== "") {
+            uiSettings.ribbonMode = AppPreferencesService.defaultRibbonMode
+        } else if (uiSettings.ribbonMode === "") {
             uiSettings.ribbonMode = uiSettings.ribbonCollapsed ? "simplified" : "classic"
         }
-        Theme.compactDensity = uiSettings.compactDensityV2
+        Theme.isDark = AppPreferencesService.effectiveDarkMode
+        Theme.keepCanvasPaperWhiteInDarkMode = AppPreferencesService.keepCanvasPaperWhiteInDarkMode
+        Theme.compactDensity = AppPreferencesService.compactDensity
+        Theme.reducedMotion = AppPreferencesService.reducedMotion
+        window.rulersVisible = AppPreferencesService.defaultShowRulers
+        uiSettings.compactDensityV2 = AppPreferencesService.compactDensity
+        if (!AppPreferencesService.defaultShowInspector && uiSettings.panelState !== "collapsed") {
+            uiSettings.panelState = "collapsed"
+        }
+        if (AppPreferencesService.defaultStylePreset && SettingsService.hasPreset(AppPreferencesService.defaultStylePreset)
+                && SettingsService.defaultNewDocumentPreset !== AppPreferencesService.defaultStylePreset) {
+            SettingsService.defaultNewDocumentPreset = AppPreferencesService.defaultStylePreset
+        }
         if (!uiSettings.cpkColorsMigratedV2) {
             uiSettings.cpkColorsMigratedV2 = true
             if (!uiSettings.cpkColorsEnabled && SettingsService.defaultNewDocumentPreset === "ACD/ChemSketch") {
                 SettingsService.defaultNewDocumentPreset = "ACS Document 1996"
+                AppPreferencesService.newDocColorModeOverride = "monochrome"
                 const initId = DocumentManager.activeDocId
                 if (activeSketch && !docFilePaths[initId] && !dirtyDocs[initId] && !canvasHasAnyContent(activeSketch)) {
                     activeSketch.syncDrawingStyleDirect({ colorMode: "monochrome", monochrome: true })
@@ -1066,10 +1361,9 @@ ApplicationWindow {
             }
         }
         Theme.cpkColorsEnabled = activeSketch ? !activeSketch.docMonochrome : uiSettings.cpkColorsEnabled
-        AppController.fgFullStructure = uiSettings.fgFullStructure
+        AppController.fgFullStructure = AppPreferencesService.defaultFgExpanded
         
         loadUserTemplates()
-        
         const appData = StandardPaths.writableLocation(StandardPaths.AppDataLocation)
         fileIO.mkpath(appData + "/recovery")
         // Look for both new .qtsketch format and legacy .ket format
@@ -1078,6 +1372,11 @@ ApplicationWindow {
         var recovered = recoveredQtsketch.concat(recoveredKet)
         if (recovered && recovered.length > 0) {
             window._recoveredFiles = recovered
+        }
+        if (AppPreferencesService.startupBehavior === "restore" && AppPreferencesService.lastSessionFiles.length > 0) {
+            const toRestore = AppPreferencesService.lastSessionFiles.slice()
+            Qt.callLater(function() { window._startSessionRestore(toRestore) })
+        } else if (window._recoveredFiles.length > 0) {
             // Deferred, not opened inline: MessageDialog is a real top-level
             // platform window that centers itself on its parent's geometry. At
             // Component.onCompleted the window has not been shown or sized yet,
@@ -1136,7 +1435,89 @@ ApplicationWindow {
 
     Connections {
         target: AppController
-        function onFgFullStructureChanged() { uiSettings.fgFullStructure = AppController.fgFullStructure }
+        function onFgFullStructureChanged() {
+            uiSettings.fgFullStructure = AppController.fgFullStructure
+            AppPreferencesService.defaultFgExpanded = AppController.fgFullStructure
+        }
+    }
+
+    Connections {
+        target: SettingsService
+        function onDefaultPresetChanged() {
+            if (SettingsService.defaultNewDocumentPreset
+                    && AppPreferencesService.defaultStylePreset !== SettingsService.defaultNewDocumentPreset) {
+                AppPreferencesService.defaultStylePreset = SettingsService.defaultNewDocumentPreset
+            }
+        }
+    }
+
+    Connections {
+        target: AppPreferencesService
+        function onEffectiveDarkModeChanged() { Theme.isDark = AppPreferencesService.effectiveDarkMode }
+        function onLastErrorChanged() { window._reportPrefsError() }
+        function onKeepCanvasPaperWhiteInDarkModeChanged() { Theme.keepCanvasPaperWhiteInDarkMode = AppPreferencesService.keepCanvasPaperWhiteInDarkMode }
+        function onCompactDensityChanged() {
+            Theme.compactDensity = AppPreferencesService.compactDensity
+            uiSettings.compactDensityV2 = AppPreferencesService.compactDensity
+        }
+        function onReducedMotionChanged() { Theme.reducedMotion = AppPreferencesService.reducedMotion }
+        function onDefaultShowRulersChanged() { window.rulersVisible = AppPreferencesService.defaultShowRulers }
+        function onDefaultRibbonModeChanged() {
+            if (AppPreferencesService.defaultRibbonMode && AppPreferencesService.defaultRibbonMode !== "") {
+                uiSettings.ribbonMode = AppPreferencesService.defaultRibbonMode
+                uiSettings.ribbonCollapsed = (AppPreferencesService.defaultRibbonMode === "simplified")
+            }
+        }
+        function onDefaultShowInspectorChanged() {
+            if (!AppPreferencesService.defaultShowInspector) {
+                uiSettings.panelState = "collapsed"
+            } else if (uiSettings.panelState === "collapsed") {
+                uiSettings.panelState = "docked"
+            }
+        }
+        function onCustomTemplatesDirChanged() {
+            const reloadErr = DocumentManager.reloadTemplateLibrary()
+            window.loadUserTemplates()
+            for (let i = 0; i < canvasRepeater.count; ++i) {
+                const c = canvasRepeater.itemAt(i)
+                if (c && typeof c.currentTool === "string" && c.currentTool.startsWith("USER_")) {
+                    c.currentTool = "SELECT"
+                }
+            }
+            if (activeCanvas && typeof activeCanvas.currentTool === "string" && activeCanvas.currentTool.startsWith("USER_")) {
+                activeCanvas.currentTool = "SELECT"
+            }
+            if (reloadErr && reloadErr.length > 0) {
+                messageDialogsGroup.workerErrorDialog.errorText = reloadErr
+                messageDialogsGroup.workerErrorDialog.severe = false
+                messageDialogsGroup.workerErrorDialog.open()
+            }
+        }
+        function onDefaultStylePresetChanged() {
+            if (AppPreferencesService.defaultStylePreset && SettingsService.hasPreset(AppPreferencesService.defaultStylePreset)
+                    && SettingsService.defaultNewDocumentPreset !== AppPreferencesService.defaultStylePreset) {
+                SettingsService.defaultNewDocumentPreset = AppPreferencesService.defaultStylePreset
+            }
+        }
+        function onAutoSaveSavedFilesInPlaceChanged() {
+            if (AppPreferencesService.autoSaveSavedFilesInPlace) {
+                for (let i = 0; i < DocumentManager.docIds.length; ++i) {
+                    if (window.dirtyDocs[DocumentManager.docIds[i]]) {
+                        window._pendingInPlaceAutoSave = true
+                        inPlaceAutoSaveTimer.restart()
+                        break
+                    }
+                }
+            } else {
+                window._pendingInPlaceAutoSave = false
+                window._inPlaceAutoSaveFailures = 0
+            }
+        }
+        function onDefaultFgExpandedChanged() {
+            if (AppController.fgFullStructure !== AppPreferencesService.defaultFgExpanded) {
+                AppController.fgFullStructure = AppPreferencesService.defaultFgExpanded
+            }
+        }
     }
 
     visible: true
@@ -1175,6 +1556,7 @@ ApplicationWindow {
             window._quitDirtyCount = dirtyCount
             messageDialogsGroup.unsavedChangesDialog.open()
         } else {
+            window.recordSessionFilesForRestore()
             // Clean exit. Only remove the autosave files for documents that
             // are actually open (and confirmed clean, since anyDirty was
             // false) in THIS session -- a blanket wildcard sweep over every
@@ -1375,7 +1757,11 @@ ApplicationWindow {
             // An SDF, RDF, SMILES, CML or CDX file was read (see loadFromFile).
             function onBatchParsed(count, note) {
                 if (count > 0 && activeSketch) {
-                    if (!window.batchTargetIsActive()) { window.isProcessing = false; return }
+                    if (!window.batchTargetIsActive()) {
+                        window.isProcessing = false
+                        if (window._sessionRestoreWaitingBatch) window._onSessionRestoreItemDone(false)
+                        return
+                    }
                     activeSketch.takeBatch(indigoSvc)
                     window.showNote("Open file", note)
                 } else {
@@ -1384,6 +1770,7 @@ ApplicationWindow {
                         pendingSdfBatchUrl + "." + (note ? " " + note : "")
                     messageDialogsGroup.workerErrorDialog.severe = false
                     messageDialogsGroup.workerErrorDialog.open()
+                    if (window._sessionRestoreWaitingBatch) window._onSessionRestoreItemDone(false)
                 }
             }
             function onClean2dFinished(newMol) {
@@ -1716,11 +2103,21 @@ ApplicationWindow {
         }
 
         Timer {
+            id: inPlaceAutoSaveTimer
+            interval: 2500
+            repeat: false
+            onTriggered: window.autoSaveSavedFilesInPlaceNow()
+        }
+
+        Timer {
             id: autosaveTimer
-            interval: 60000
+            interval: AppPreferencesService.crashRecoveryIntervalSec > 0
+                ? (AppPreferencesService.crashRecoveryIntervalSec * 1000)
+                : 60000
             repeat: true
-            running: true
+            running: AppPreferencesService.crashRecoveryIntervalSec > 0
             onTriggered: {
+                window.autoSaveSavedFilesInPlaceNow()
                 for (let i = 0; i < DocumentManager.docIds.length; i++) {
                     let docId = DocumentManager.docIds[i]
                     if (window.dirtyDocs[docId]) {
@@ -1851,8 +2248,12 @@ ApplicationWindow {
                             "Open failed: no valid chemical records were found" + (pendingSdfBatchUrl ? (" in " + pendingSdfBatchUrl) : "") + ".";
                         messageDialogsGroup.workerErrorDialog.severe = false;
                         messageDialogsGroup.workerErrorDialog.open();
-                    } else if (parsed.count === 1 && !forceOpen) {
+                        if (window._sessionRestoreWaitingBatch) window._onSessionRestoreItemDone(false);
+                    } else if ((parsed.count === 1 || window._sessionRestoreWaitingBatch) && !forceOpen) {
                         window.loadBatchRecord(0);
+                        if (window._sessionRestoreWaitingBatch && !canvasHasAnyContent(activeSketch)) {
+                            window._onSessionRestoreItemDone(false);
+                        }
                     } else {
                         sdfRecordPicker.recordCount = parsed.count;
                         sdfRecordPicker.model = parsed.records;
@@ -1878,6 +2279,7 @@ ApplicationWindow {
                             setImportedDocTitle(DocumentManager.activeDocId, pendingSdfBatchUrl);
                         }
                     }
+                    if (window._sessionRestoreWaitingBatch) window._onSessionRestoreItemDone(true);
                 },
                 sdf_batch_molfiles: (data) => {
                     const parsed = JSON.parse(data);
@@ -1958,6 +2360,11 @@ ApplicationWindow {
                     window._activeEditRev = activeSketch ? activeSketch.editRevision() : -1
                     propScopeTimer.stop()
                     propUpdateTimer.restart()
+                    if (AppPreferencesService.autoSaveSavedFilesInPlace && dirty) {
+                        window._inPlaceAutoSaveFailures = 0
+                        window._pendingInPlaceAutoSave = true
+                        inPlaceAutoSaveTimer.restart()
+                    }
                     // A generated name is only valid for the exact structure it was
                     // generated from; any real structural edit (or undo/redo) invalidates it.
                     // Pure selection changes (click/rect/lasso select, select-all, etc.) are
@@ -1975,6 +2382,8 @@ ApplicationWindow {
             function onErrorOccurred(error) {
                 window.isProcessing = false
                 window._annotationBatch = null
+                window._retryPendingAutoSaveIfIdle()
+                if (window._sessionRestoreWaitingBatch) window._onSessionRestoreItemDone(false)
                 propPanel.iupacLoading = false
                 propPanel.copyBusy = false
                 syncFloatingPanel({ iupacLoading: false, copyBusy: false })
@@ -2226,9 +2635,10 @@ ApplicationWindow {
                 // Top Ruler
                 Item {
                     id: topRulerSlot
+                    visible: window.rulersVisible
                     Layout.fillWidth: true
-                    Layout.preferredHeight: 24
-                    Layout.leftMargin: 24 // Align with the left ruler width
+                    Layout.preferredHeight: window.rulersVisible ? 24 : 0
+                    Layout.leftMargin: window.rulersVisible ? 24 : 0 // Align with the left ruler width
                     onWidthChanged: Qt.callLater(topRuler.syncGeometry)
                     onHeightChanged: Qt.callLater(topRuler.syncGeometry)
                     onXChanged: Qt.callLater(topRuler.syncGeometry)
@@ -2283,6 +2693,7 @@ ApplicationWindow {
                         Connections {
                             target: Theme
                             function onCompactDensityChanged() { Qt.callLater(topRuler.syncGeometry) }
+                            function onIsDarkChanged() { topRuler.requestPaint() }
                         }
                         Connections {
                             target: uiSettings
@@ -2456,7 +2867,8 @@ ApplicationWindow {
                     // Left Ruler
                     Item {
                         id: leftRulerSlot
-                        Layout.preferredWidth: 24
+                        visible: window.rulersVisible
+                        Layout.preferredWidth: window.rulersVisible ? 24 : 0
                         Layout.fillHeight: true
                         onWidthChanged: Qt.callLater(leftRuler.syncGeometry)
                         onHeightChanged: Qt.callLater(leftRuler.syncGeometry)
@@ -2503,6 +2915,7 @@ ApplicationWindow {
                             Connections {
                                 target: Theme
                                 function onCompactDensityChanged() { Qt.callLater(leftRuler.syncGeometry) }
+                                function onIsDarkChanged() { leftRuler.requestPaint() }
                             }
                             Connections {
                                 target: uiSettings
@@ -2715,7 +3128,7 @@ ApplicationWindow {
 
                             Rectangle {
                                 anchors.fill: parent
-                                color: window.canvasMode === "infinite" ? Theme.surface : Theme.workspaceBackground
+                                color: window.canvasMode === "infinite" ? Theme.canvasPaperColor : Theme.workspaceBackground
                             }
 
                             Rectangle {
@@ -2736,8 +3149,8 @@ ApplicationWindow {
                                 height: window.canvasMode === "infinite"
                                     ? Math.max(1, Math.round(workspaceContent.height / Math.max(0.01, window.zoomLevel)))
                                     : Math.round(window.pageMm.h * window.pixelsPerCm / 10)
-                                color: Theme.surface
-                                border.color: "#D8D8D8"
+                                color: Theme.canvasPaperColor
+                                border.color: Theme.canvasPageBorderColor
                                 border.width: window.canvasMode === "infinite" ? 0 : 1
                                 scale: window.zoomLevel
                                 transformOrigin: Item.TopLeft
@@ -2761,6 +3174,16 @@ ApplicationWindow {
                                             var d = window.dirtyDocs
                                             d[modelData] = isDirty
                                             window.dirtyDocs = d
+                                            if (isDirty && AppPreferencesService.autoSaveSavedFilesInPlace) {
+                                                window._inPlaceAutoSaveFailures = 0
+                                                window._pendingInPlaceAutoSave = true
+                                                inPlaceAutoSaveTimer.restart()
+                                            }
+                                        }
+                                        onIsEditingTextChanged: {
+                                            if (!isEditingText && window._pendingInPlaceAutoSave) {
+                                                window._retryPendingAutoSaveIfIdle()
+                                            }
                                         }
                                         onCopyImageFailed: window.reportCopyImage()
                                         Component.onCompleted: {
@@ -2794,6 +3217,14 @@ ApplicationWindow {
 
                                         Connections {
                                             target: canvasInstance.sketch
+                                            function onStateUpdated(state, selection, dirty, undoState, redoState, result) {
+                                                if (dirty && AppPreferencesService.autoSaveSavedFilesInPlace &&
+                                                    result !== "selectionOnly" && result !== "stereoUpdated" && result !== "checkUpdated") {
+                                                    window._inPlaceAutoSaveFailures = 0
+                                                    window._pendingInPlaceAutoSave = true
+                                                    inPlaceAutoSaveTimer.restart()
+                                                }
+                                            }
                                             function onStructureReady(reqId, data) {
                                                 if (reqId === "autosave") {
                                                     // Writes the recovery copy for this tab, active or not.
@@ -2818,6 +3249,19 @@ ApplicationWindow {
 
                                 Connections {
                                     target: DocumentManager
+                                    function onDocIdsChanged() {
+                                        const live = ({})
+                                        const ids = DocumentManager.docIds || []
+                                        for (let i = 0; i < ids.length; ++i) live[ids[i]] = true
+                                        let removedPath = false
+                                        for (const k in docFilePaths) { if (!live[k]) { delete docFilePaths[k]; removedPath = true } }
+                                        for (const k in docDiskFingerprints) { if (!live[k]) delete docDiskFingerprints[k] }
+                                        for (const k in _autoSaveConflictWarned) { if (!live[k]) delete _autoSaveConflictWarned[k] }
+                                        const nextDirty = ({})
+                                        for (const k in dirtyDocs) { if (live[k] && dirtyDocs[k]) nextDirty[k] = true }
+                                        dirtyDocs = nextDirty
+                                        if (removedPath) window.recordSessionFilesForRestore()
+                                    }
                                     function onActiveDocIdChanged() {
                                         for (var i = 0; i < canvasRepeater.count; i++) {
                                             var item = canvasRepeater.itemAt(i)
@@ -3202,6 +3646,57 @@ ApplicationWindow {
 
                 Item { Layout.fillWidth: true }
 
+                // Strict Offline Mode lock badge
+                AbstractButton {
+                    id: offlineBadgeBtn
+                    visible: AppPreferencesService.strictOfflineMode
+                    Layout.preferredWidth: offlineBadgeRow.implicitWidth + 12
+                    Layout.preferredHeight: 20
+                    Layout.alignment: Qt.AlignVCenter
+                    padding: 0
+                    focusPolicy: Qt.TabFocus
+                    hoverEnabled: true
+                    Accessible.role: Accessible.Button
+                    Accessible.name: "Strict Offline Mode — open Privacy & Network options"
+                    Keys.onReturnPressed: (event) => { window.openAppOptions(3); event.accepted = true }
+                    Keys.onEnterPressed: (event) => { window.openAppOptions(3); event.accepted = true }
+                    onClicked: window.openAppOptions(3)
+
+                    background: Rectangle {
+                        radius: 10
+                        color: offlineBadgeBtn.hovered ? Theme.surfaceHover : Theme.accentLight
+                        border.color: Theme.accent
+                        border.width: offlineBadgeBtn.activeFocus ? 2 : 1
+                    }
+
+                    contentItem: RowLayout {
+                        id: offlineBadgeRow
+                        spacing: 4
+                        Item { Layout.preferredWidth: 4 }
+                        Text {
+                            text: Theme.icon(0xE72E, 0xF033E)
+                            color: Theme.accent
+                            font { family: Theme.fontIcons; pixelSize: 11 }
+                        }
+                        Text {
+                            text: "Strict Offline"
+                            color: Theme.accent
+                            font { pixelSize: Theme.fontSizeCaption; bold: true; family: Theme.fontFamily }
+                        }
+                        Item { Layout.preferredWidth: 4 }
+                    }
+
+                    MouseArea {
+                        anchors.fill: parent
+                        acceptedButtons: Qt.NoButton
+                        cursorShape: Qt.PointingHandCursor
+                    }
+
+                    ToolTip.text: "Strict Offline Mode is active — click or press Enter to open Privacy & Network options"
+                    ToolTip.visible: offlineBadgeBtn.hovered
+                    ToolTip.delay: 500
+                }
+
                 Text {
                     text: {
                         const lbl = PageSizes.label(window.pageMm.w, window.pageMm.h)
@@ -3223,8 +3718,10 @@ ApplicationWindow {
                     implicitHeight: Theme.controlHeight
                     Accessible.name: Theme.compactDensity ? "Switch to comfortable density" : "Switch to compact density"
                     onClicked: {
-                        Theme.compactDensity = !Theme.compactDensity
-                        uiSettings.compactDensityV2 = Theme.compactDensity
+                        const next = !Theme.compactDensity
+                        Theme.compactDensity = next
+                        AppPreferencesService.compactDensity = next
+                        uiSettings.compactDensityV2 = next
                     }
                     ToolTip.text: Theme.compactDensity ? "Switch to comfortable density" : "Switch to compact density"
                     ToolTip.visible: hovered
@@ -3612,8 +4109,12 @@ ApplicationWindow {
     // The open failed: remove the tab added for it and return to the tab the user was in.
     function dropFreshTab(addedId) {
         if (addedId < 0) return
+        window.flushPendingCanvasEdits(-1)
+        if (!window.isReusableBlankTab(addedId)) return
         DocumentManager.closeDocument(addedId)
         delete docFilePaths[addedId]
+        delete docDiskFingerprints[addedId]
+        delete _autoSaveConflictWarned[addedId]
         delete docTitles[addedId]
         if (_tabBeforeOpen >= 0 && DocumentManager.documentFor(_tabBeforeOpen))
             DocumentManager.activeDocId = _tabBeforeOpen
@@ -3720,7 +4221,49 @@ ApplicationWindow {
                 messageDialogsGroup.workerErrorDialog.open()
             }
             return ok
+        } else if (fileStrEarly.endsWith(".qtsketch") && activeSketch) {
+            if (!fileIO.isReadableWithinLimit(fileUrl)) {
+                if (!silentReadError) showOpenReadError(fileUrl)
+                return false
+            }
+            const existingId = window.findOpenDocByUrl(fileUrl)
+            if (existingId >= 0 && existingId !== DocumentManager.activeDocId) {
+                DocumentManager.activeDocId = existingId
+                return true
+            }
+            const preLoadFp = fileIO.fileFingerprint(fileUrl)
+            const addedId = window.freshTabIfUnsaved()
+            const diag = activeSketch ? activeSketch.loadProjectWithDiagnostics(fileUrl) : { ok: false, error: "No active document.", chemistryRecoverable: false }
+            const loaded = !!diag.ok
+            if (loaded) {
+                window.syncUiFromDocumentPageSettings(activeSketch.getPageSettings())
+                if (activeCanvas) activeCanvas.fitToMolecule()
+                window.centerViewOnPage()
+                setDocFile(DocumentManager.activeDocId, fileUrl, preLoadFp)
+            } else {
+                window.dropFreshTab(addedId)
+                if (!silentReadError) {
+                    if (diag.chemistryRecoverable) {
+                        bioRecoveryDialog.pendingUrl = fileUrl
+                        bioRecoveryDialog.errorText = diag.error || "Biopolymer metadata is incompatible or corrupted."
+                        bioRecoveryDialog.open()
+                    } else {
+                        messageDialogsGroup.workerErrorDialog.errorText =
+                            "Open failed: could not load the project file " + fileUrl +
+                            (diag.error ? (" (" + diag.error + ")") : "") +
+                            ". The previously open document is unchanged."
+                        messageDialogsGroup.workerErrorDialog.severe = false
+                        messageDialogsGroup.workerErrorDialog.open()
+                    }
+                }
+            }
+            return loaded
         }
+        if (!fileIO.isReadableWithinLimit(fileUrl)) {
+            if (!silentReadError) showOpenReadError(fileUrl)
+            return false
+        }
+        const preReadFp = fileIO.fileFingerprint(fileUrl)
         const data = fileIO.read(fileUrl)
         if (data === "") {
             if (!silentReadError) showOpenReadError(fileUrl)
@@ -3745,7 +4288,6 @@ ApplicationWindow {
             let fmt = "mol"
             if (fileStr.endsWith(".sdf")) fmt = "sdf"
             else if (fileStr.endsWith(".ket")) fmt = "ket"
-            else if (fileStr.endsWith(".qtsketch")) fmt = "qtsketch"
 
             if (fmt === "sdf" && activeSketch) {
                 pendingSdfBatchUrl = fileUrl
@@ -3753,38 +4295,6 @@ ApplicationWindow {
                 window.tagAsync("batch")
                 indigoSvc.parseSdfBatch(data)
                 return true
-            } else if (fmt === "qtsketch" && activeSketch) {
-                // loadProject takes a QUrl directly now -- toString() kept the
-                // "file://" scheme prefix, which QFile cannot open as a path.
-                // Only treat the document as opened -- i.e. only update the save
-                // destination -- if the load actually succeeded; on failure the
-                // previously open document (and its own file path) must stay put.
-                // A project load clears the undo history, so unsaved work in this tab
-                // could not be recovered: open the project in a new tab instead.
-                const addedId = window.freshTabIfUnsaved()
-                const diag = activeSketch ? activeSketch.loadProjectWithDiagnostics(fileUrl) : { ok: false, error: "No active document.", chemistryRecoverable: false }
-                const loaded = !!diag.ok
-                if (loaded) {
-                    window.syncUiFromDocumentPageSettings(activeSketch.getPageSettings())
-                    if (activeCanvas) activeCanvas.fitToMolecule()
-                    window.centerViewOnPage()
-                    setDocFile(DocumentManager.activeDocId, fileUrl)
-                } else {
-                    window.dropFreshTab(addedId)
-                    if (diag.chemistryRecoverable) {
-                        bioRecoveryDialog.pendingUrl = fileUrl
-                        bioRecoveryDialog.errorText = diag.error || "Biopolymer metadata is incompatible or corrupted."
-                        bioRecoveryDialog.open()
-                    } else {
-                        messageDialogsGroup.workerErrorDialog.errorText =
-                            "Open failed: could not load the project file " + fileUrl +
-                            (diag.error ? (" (" + diag.error + ")") : "") +
-                            ". The previously open document is unchanged."
-                        messageDialogsGroup.workerErrorDialog.severe = false
-                        messageDialogsGroup.workerErrorDialog.open()
-                    }
-                }
-                return loaded
             } else if (activeCanvas) {
                 const molTabId = window.freshTabIfUnsaved()
                 if (!activeCanvas || !activeCanvas.loadStructure(fmt, data)) {
@@ -3796,7 +4306,7 @@ ApplicationWindow {
                     return false
                 }
                 window.centerViewOnPage()
-                setDocFile(DocumentManager.activeDocId, fileUrl)
+                setDocFile(DocumentManager.activeDocId, fileUrl, preReadFp)
                 // Just read from disk: not unsaved work (undo still restores the old content).
                 activeCanvas.setClean()
                 return true
@@ -3821,6 +4331,11 @@ ApplicationWindow {
         onElementSelected: (label) => {
             if (activeCanvas) activeCanvas.currentTool = "ATOM_" + label
         }
+    }
+
+    Shortcut {
+        sequence: "Ctrl+,"
+        onActivated: window.openAppOptions(0)
     }
 
     Shortcut {
@@ -3996,8 +4511,15 @@ ApplicationWindow {
         win: window
     }
 
+    property alias appOptionsDialog: appOptionsDialog
+
     SettingsDialogs {
         id: settingsDialogsGroup
+        win: window
+    }
+
+    AppOptionsDialog {
+        id: appOptionsDialog
         win: window
     }
 
