@@ -219,12 +219,14 @@ ApplicationWindow {
     property var pageMargins: ({ left: 2.0, right: 2.0, top: 2.0, bottom: 2.0 })
     // Page of the active document, in millimetres (see syncUiFromDocumentPageSettings).
     property var pageMm: ({ w: 210, h: 297 })
+    property string canvasMode: "paged"
 
     // The currently-visible ChemCanvas instance and its bound document. Resolved once the
     // per-document Repeater below has instantiated at least one activeCanvas.
     property var activeCanvas: null
     readonly property var activeSketch: DocumentManager.documentFor(DocumentManager.activeDocId)
     property var dirtyDocs: ({})
+    property var _initializedDocs: ({})
     property int _pendingCloseDocId: -1
 
     function canvasHasAnyContent(sk) {
@@ -248,10 +250,14 @@ ApplicationWindow {
             activeCanvas.commitInlineTextEdit()
             AppController.setV8Process(activeCanvas.sketch)
             const docId = DocumentManager.activeDocId
-            if (!docFilePaths[docId] && !dirtyDocs[docId] && !canvasHasAnyContent(activeCanvas.sketch)) {
+            if (!window._initializedDocs[docId] && !docFilePaths[docId] && !dirtyDocs[docId] && !canvasHasAnyContent(activeCanvas.sketch)) {
+                window._initializedDocs[docId] = true
                 window.initPageSettings()
             } else {
                 window.syncUiFromDocumentPageSettings(activeCanvas.sketch.getPageSettings())
+            }
+            if (activeCanvas.sketch) {
+                Theme.cpkColorsEnabled = !activeCanvas.sketch.docMonochrome
             }
             // Properties/stereo/check badges only refresh for the active document —
             // kick the debounce so a newly focused tab isn't stale until its next edit.
@@ -477,23 +483,30 @@ ApplicationWindow {
         id: annotationMetrics
     }
 
-    function measureAnnotationText(text, bondLength) {
-        const docFamily = (activeSketch && activeSketch.docFontFamily && activeSketch.docFontFamily.length > 0)
-            ? activeSketch.docFontFamily
-            : Theme.fontFamily
-        const docSize = (activeSketch && activeSketch.docFontSize && activeSketch.docFontSize > 0)
-            ? activeSketch.docFontSize
-            : 10
-        const canonFontPx = TextFormatting.effectivePixelSize(docSize, Theme.baseFontSize, 1.0, Theme.fontSizeMin, Theme.fontSizeMax)
+    function measureAnnotationText(text, bondLength, explicitBold) {
+        const ds = (activeSketch && activeSketch.drawingStyleMap) ? activeSketch.drawingStyleMap : ({})
+        const docFamily = (ds.captionFontFamily && ds.captionFontFamily.length > 0)
+            ? ds.captionFontFamily
+            : ((activeSketch && activeSketch.docFontFamily && activeSketch.docFontFamily.length > 0)
+               ? activeSketch.docFontFamily
+               : Theme.fontFamily)
+        const docSize = (ds.captionFontSizePt && ds.captionFontSizePt > 0)
+            ? ds.captionFontSizePt
+            : ((activeSketch && activeSketch.docFontSize && activeSketch.docFontSize > 0)
+               ? activeSketch.docFontSize
+               : 10)
+        const modelToMm = (ds.modelToMmScale > 0) ? ds.modelToMmScale : (5.08 / 1.5)
+        const bl = (bondLength && bondLength > 0) ? bondLength : Theme.baseBondLength
+        const canonFontPx = Math.max(1, docSize * ((25.4 / 72.0) / modelToMm) * bl)
         annotationMetrics.font.family = docFamily
         annotationMetrics.font.pixelSize = Math.max(1, Math.round(canonFontPx))
+        annotationMetrics.font.bold = (explicitBold !== undefined) ? !!explicitBold : !!ds.captionFontBold
         const lines = String(text).split("\n")
         let maxAdv = 0
         for (let i = 0; i < lines.length; i++) {
             annotationMetrics.text = lines[i]
             if (annotationMetrics.advanceWidth > maxAdv) maxAdv = annotationMetrics.advanceWidth
         }
-        const bl = (bondLength && bondLength > 0) ? bondLength : Theme.baseBondLength
         return { width: maxAdv / bl, lineHeight: (1.25 * canonFontPx) / bl }
     }
 
@@ -514,7 +527,7 @@ ApplicationWindow {
             const id = ++window._calcSeq
             reqIds.push(id)
             pending[id] = i
-            items.push({ atomIds: structs[i].atomIds, text: "", error: "" })
+            items.push({ atomIds: structs[i].atomIds, bold: !!structs[i].bold, text: "", error: "" })
         }
 
         // Pre-populate batch and busy state BEFORE invoking Indigo so synchronous emits
@@ -580,7 +593,7 @@ ApplicationWindow {
             const it = batch.items[i]
             if (it.error) errors.push(it.error)
             if (it.text && it.text.trim() !== "") {
-                const m = window.measureAnnotationText(it.text, bl)
+                const m = window.measureAnnotationText(it.text, bl, it.bold)
                 placed.push({
                     atomIds: it.atomIds,
                     text: it.text,
@@ -1022,6 +1035,7 @@ ApplicationWindow {
         property bool ribbonCollapsed: false
         property string ribbonMode: ""          // "classic" | "simplified" | "minimized"
         property bool cpkColorsEnabled: true
+        property bool cpkColorsMigratedV2: false
         property string recentFiles: "[]"       // JSON array, see js/RecentFiles.js
         property string recentFilesJoined: ""   // read once by Component.onCompleted, then empty
         property bool fgFullStructure: true
@@ -1041,7 +1055,17 @@ ApplicationWindow {
             uiSettings.ribbonMode = uiSettings.ribbonCollapsed ? "simplified" : "classic"
         }
         Theme.compactDensity = uiSettings.compactDensityV2
-        Theme.cpkColorsEnabled = uiSettings.cpkColorsEnabled
+        if (!uiSettings.cpkColorsMigratedV2) {
+            uiSettings.cpkColorsMigratedV2 = true
+            if (!uiSettings.cpkColorsEnabled && SettingsService.defaultNewDocumentPreset === "ACD/ChemSketch") {
+                SettingsService.defaultNewDocumentPreset = "ACS Document 1996"
+                const initId = DocumentManager.activeDocId
+                if (activeSketch && !docFilePaths[initId] && !dirtyDocs[initId] && !canvasHasAnyContent(activeSketch)) {
+                    activeSketch.syncDrawingStyleDirect({ colorMode: "monochrome", monochrome: true })
+                }
+            }
+        }
+        Theme.cpkColorsEnabled = activeSketch ? !activeSketch.docMonochrome : uiSettings.cpkColorsEnabled
         AppController.fgFullStructure = uiSettings.fgFullStructure
         
         loadUserTemplates()
@@ -1926,6 +1950,7 @@ ApplicationWindow {
                         if (window._marginDragActive) window._marginDragBase = ps
                         window.syncUiFromDocumentPageSettings(ps)
                     }
+                    Theme.cpkColorsEnabled = !activeSketch.docMonochrome
                 }
                 if (result === "selectionOnly") {
                     propScopeTimer.restart()
@@ -2302,24 +2327,26 @@ ApplicationWindow {
                             }
                             ctx.stroke();
 
-                            // Shade left and right margins
-                            ctx.save();
-                            ctx.globalAlpha = 0.15;
-                            ctx.fillStyle = Theme.rulerColor;
+                            // Shade left and right margins (Paged mode only)
+                            if (window.canvasMode !== "infinite") {
+                                ctx.save();
+                                ctx.globalAlpha = 0.15;
+                                ctx.fillStyle = Theme.rulerColor;
 
-                            const pWidthMm = window.pageMm.w;
-                            const marginLeftPx = startX + (window.pageMargins.left * cmPixels);
-                            const marginRightPx = startX + ((pWidthMm/10 - window.pageMargins.right) * cmPixels);
-                            const pageWidthPx = startX + ((pWidthMm/10) * cmPixels);
+                                const pWidthMm = window.pageMm.w;
+                                const marginLeftPx = startX + (window.pageMargins.left * cmPixels);
+                                const marginRightPx = startX + ((pWidthMm/10 - window.pageMargins.right) * cmPixels);
+                                const pageWidthPx = startX + ((pWidthMm/10) * cmPixels);
 
-                            const leftRectW = Math.max(0, Math.min(marginLeftPx, width));
-                            ctx.fillRect(0, 0, leftRectW, height);
+                                const leftRectW = Math.max(0, Math.min(marginLeftPx, width));
+                                ctx.fillRect(0, 0, leftRectW, height);
 
-                            const rightRectX = Math.max(0, Math.min(marginRightPx, width));
-                            const rightRectW = Math.max(0, Math.min(pageWidthPx, width) - rightRectX);
-                            ctx.fillRect(rightRectX, 0, rightRectW, height);
+                                const rightRectX = Math.max(0, Math.min(marginRightPx, width));
+                                const rightRectW = Math.max(0, Math.min(pageWidthPx, width) - rightRectX);
+                                ctx.fillRect(rightRectX, 0, rightRectW, height);
 
-                            ctx.restore();
+                                ctx.restore();
+                            }
 
                             const borderY = (Math.round(height * d) - 0.5) / d;
                             ctx.beginPath();
@@ -2330,6 +2357,7 @@ ApplicationWindow {
 
                         MouseArea {
                             id: leftMarginDrag
+                            visible: window.canvasMode !== "infinite"
                             width: 6
                             height: parent.height
                             x: parent.startX + (window.pageMargins.left * parent.cmPixels) - 3
@@ -2373,6 +2401,7 @@ ApplicationWindow {
 
                         MouseArea {
                             id: rightMarginDrag
+                            visible: window.canvasMode !== "infinite"
                             width: 6
                             height: parent.height
                             x: {
@@ -2518,24 +2547,26 @@ ApplicationWindow {
                                 }
                                 ctx.stroke();
 
-                                // Shade top and bottom margins
-                                ctx.save();
-                                ctx.globalAlpha = 0.15;
-                                ctx.fillStyle = Theme.rulerColor;
+                                // Shade top and bottom margins (Paged mode only)
+                                if (window.canvasMode !== "infinite") {
+                                    ctx.save();
+                                    ctx.globalAlpha = 0.15;
+                                    ctx.fillStyle = Theme.rulerColor;
 
-                                const pHeightMm = window.pageMm.h;
-                                const marginTopPx = startY + (window.pageMargins.top * cmPixels);
-                                const marginBottomPx = startY + ((pHeightMm/10 - window.pageMargins.bottom) * cmPixels);
-                                const pageHeightPx = startY + ((pHeightMm/10) * cmPixels);
+                                    const pHeightMm = window.pageMm.h;
+                                    const marginTopPx = startY + (window.pageMargins.top * cmPixels);
+                                    const marginBottomPx = startY + ((pHeightMm/10 - window.pageMargins.bottom) * cmPixels);
+                                    const pageHeightPx = startY + ((pHeightMm/10) * cmPixels);
 
-                                const topRectH = Math.max(0, Math.min(marginTopPx, height));
-                                ctx.fillRect(0, 0, width, topRectH);
+                                    const topRectH = Math.max(0, Math.min(marginTopPx, height));
+                                    ctx.fillRect(0, 0, width, topRectH);
 
-                                const bottomRectY = Math.max(0, Math.min(marginBottomPx, height));
-                                const bottomRectH = Math.max(0, Math.min(pageHeightPx, height) - bottomRectY);
-                                ctx.fillRect(0, bottomRectY, width, bottomRectH);
+                                    const bottomRectY = Math.max(0, Math.min(marginBottomPx, height));
+                                    const bottomRectH = Math.max(0, Math.min(pageHeightPx, height) - bottomRectY);
+                                    ctx.fillRect(0, bottomRectY, width, bottomRectH);
 
-                                ctx.restore();
+                                    ctx.restore();
+                                }
 
                                 const borderX = (Math.round(width * d) - 0.5) / d;
                                 ctx.beginPath();
@@ -2546,6 +2577,7 @@ ApplicationWindow {
 
                             MouseArea {
                                 id: topMarginDrag
+                                visible: window.canvasMode !== "infinite"
                                 width: parent.width
                                 height: 6
                                 x: 0
@@ -2589,6 +2621,7 @@ ApplicationWindow {
 
                             MouseArea {
                                 id: bottomMarginDrag
+                                visible: window.canvasMode !== "infinite"
                                 width: parent.width
                                 height: 6
                                 x: 0
@@ -2673,15 +2706,20 @@ ApplicationWindow {
 
                         Item {
                             id: workspaceContent
-                            width: Math.max(workspaceViewport.width - scrollView.ScrollBar.vertical.width, (docRect.width * window.zoomLevel) + 100)
-                            height: Math.max(workspaceViewport.height - scrollView.ScrollBar.horizontal.height, (docRect.height * window.zoomLevel) + 100)
+                            width: window.canvasMode === "infinite"
+                                ? Math.max(0, workspaceViewport.width - scrollView.ScrollBar.vertical.width)
+                                : Math.max(workspaceViewport.width - scrollView.ScrollBar.vertical.width, (docRect.width * window.zoomLevel) + 100)
+                            height: window.canvasMode === "infinite"
+                                ? Math.max(0, workspaceViewport.height - scrollView.ScrollBar.horizontal.height)
+                                : Math.max(workspaceViewport.height - scrollView.ScrollBar.horizontal.height, (docRect.height * window.zoomLevel) + 100)
 
                             Rectangle {
                                 anchors.fill: parent
-                                color: Theme.workspaceBackground
+                                color: window.canvasMode === "infinite" ? Theme.surface : Theme.workspaceBackground
                             }
 
                             Rectangle {
+                                visible: window.canvasMode !== "infinite"
                                 x: docRect.x + 2
                                 y: docRect.y + 3
                                 width: docRect.width * window.zoomLevel
@@ -2692,16 +2730,20 @@ ApplicationWindow {
 
                             Rectangle {
                                 id: docRect
-                                width: Math.round(window.pageMm.w * window.pixelsPerCm / 10)
-                                height: Math.round(window.pageMm.h * window.pixelsPerCm / 10)
+                                width: window.canvasMode === "infinite"
+                                    ? Math.max(1, Math.round(workspaceContent.width / Math.max(0.01, window.zoomLevel)))
+                                    : Math.round(window.pageMm.w * window.pixelsPerCm / 10)
+                                height: window.canvasMode === "infinite"
+                                    ? Math.max(1, Math.round(workspaceContent.height / Math.max(0.01, window.zoomLevel)))
+                                    : Math.round(window.pageMm.h * window.pixelsPerCm / 10)
                                 color: Theme.surface
                                 border.color: "#D8D8D8"
-                                border.width: 1
+                                border.width: window.canvasMode === "infinite" ? 0 : 1
                                 scale: window.zoomLevel
                                 transformOrigin: Item.TopLeft
                                 
-                                x: Math.max(50, (parent.width - (width * window.zoomLevel)) / 2)
-                                y: 50
+                                x: window.canvasMode === "infinite" ? 0 : Math.max(50, (parent.width - (width * window.zoomLevel)) / 2)
+                                y: window.canvasMode === "infinite" ? 0 : 50
 
                                 Repeater {
                                     id: canvasRepeater
@@ -3404,6 +3446,8 @@ ApplicationWindow {
     // the renderer, unlike a bare molfile which can only represent chemistry.
     function syncUiFromDocumentPageSettings(ps) {
         if (!ps) return
+        const mode = (ps.canvasMode === "infinite") ? "infinite" : "paged"
+        if (window.canvasMode !== mode) window.canvasMode = mode
         const w = ps.widthMm || 210
         const h = ps.heightMm || 297
         if (pageMm.w !== w || pageMm.h !== h) pageMm = { w: w, h: h }
@@ -3415,20 +3459,45 @@ ApplicationWindow {
     }
 
     function pageSettingsFromUi() {
+        const cur = activeSketch ? activeSketch.getPageSettings() : ({})
         return {
+            canvasMode: cur.canvasMode || window.canvasMode || "paged",
             widthMm: pageMm.w,
             heightMm: pageMm.h,
             marginLeftMm: pageMargins.left * 10,
             marginRightMm: pageMargins.right * 10,
             marginTopMm: pageMargins.top * 10,
-            marginBottomMm: pageMargins.bottom * 10
+            marginBottomMm: pageMargins.bottom * 10,
+            gridVisible: !!cur.gridVisible,
+            snapToGrid: !!cur.snapToGrid,
+            gridSpacingMm: cur.gridSpacingMm > 0 ? cur.gridSpacingMm : 5.0
         }
     }
-    // An empty tab that was never saved takes the size last chosen, without an undo step.
+    // An empty tab that was never saved takes the stored page default (when preset uses A4).
     function initPageSettings() {
         if (!activeSketch) return
-        pageMm = PageSizes.sizeMm(uiSettings.pageSize)
-        activeSketch.syncPageSettingsDirect(pageSettingsFromUi())
+        const ps = activeSketch.getPageSettings()
+        syncUiFromDocumentPageSettings(ps)
+        const isDefaultA4 = (!ps || (ps.canvasMode !== "infinite" && Math.abs((ps.widthMm || 210) - 210) < 0.6 && Math.abs((ps.heightMm || 297) - 297) < 0.6))
+        if (isDefaultA4) {
+            pageMm = PageSizes.sizeMm(uiSettings.pageSize)
+            activeSketch.syncPageSettingsDirect(pageSettingsFromUi())
+            syncUiFromDocumentPageSettings(activeSketch.getPageSettings())
+        }
+        Theme.cpkColorsEnabled = !activeSketch.docMonochrome
+    }
+    function toggleDocumentCpkColors() {
+        if (!activeSketch) {
+            uiSettings.cpkColorsEnabled = !uiSettings.cpkColorsEnabled
+            Theme.cpkColorsEnabled = uiSettings.cpkColorsEnabled
+            return
+        }
+        const nextMono = !activeSketch.docMonochrome
+        activeSketch.setDrawingStyle({
+            colorMode: nextMono ? "monochrome" : "cpk",
+            monochrome: nextMono
+        })
+        Theme.cpkColorsEnabled = !nextMono
     }
     // A change by the user (ruler margins, page-size box): one undo step, and the tab is modified.
     property bool _marginDragActive: false
@@ -3475,7 +3544,7 @@ ApplicationWindow {
             return
         }
         ExportManager.exportProjectToFile(projectJson, window.pendingRenderUrl, format, {
-            showExplicitH: activeCanvas ? activeCanvas.showExplicitH : false
+            showExplicitH: activeSketch ? activeSketch.docShowExplicitH : false
         })
     }
 

@@ -120,62 +120,15 @@ namespace {
 // all (e.g. an existing test) still gets sane, documented defaults rather
 // than failing.
 DrawingStyle drawingStyleFromOptions(const QVariantMap& options) {
-    DrawingStyle style = DrawingStyle::defaults();
-    if (!options.contains("drawingStyle")) return style;
-    // QML marshals a plain JS object into a QVariantMap (not QJsonObject)
-    // when crossing into a QVariantMap-typed parameter -- .toMap() handles
-    // that case, and also a QJsonObject passed explicitly from C++ test
-    // code, unlike QVariant::toJsonObject() which only accepts the latter.
+    if (!options.contains("drawingStyle")) return DrawingStyle::defaults();
     QJsonObject obj = QJsonObject::fromVariantMap(options["drawingStyle"].toMap());
-    // Same rule as ProjectFile::fromJson: ignore non-positive or non-finite values.
-    if (obj.contains("bondLength")) {
-        const double v = obj["bondLength"].toDouble();
-        if (std::isfinite(v) && v > 0.0) style.bondLength = v;
-    }
-    if (obj.contains("lineWidth")) {
-        const double v = obj["lineWidth"].toDouble();
-        if (std::isfinite(v) && v > 0.0) style.lineWidth = v;
-    }
-    if (obj.contains("fontFamily") && !obj["fontFamily"].toString().trimmed().isEmpty()) {
-        style.fontFamily = obj["fontFamily"].toString();
-    }
-    if (obj.contains("fontSize")) {
-        const int v = obj["fontSize"].toInt();
-        if (v > 0) style.fontSize = v;
-    }
-    if (obj.contains("monochrome")) style.monochrome = obj["monochrome"].toBool();
-    // modelToMmScale is fixed per-document (not derived from bondLength here)
-    // -- same invariant DocumentState itself preserves.
-    if (obj.contains("modelToMmScale")) {
-        const double v = obj["modelToMmScale"].toDouble();
-        if (std::isfinite(v) && v > 0.0) style.modelToMmScale = v;
-    }
-    return style;
+    return DrawingStyle::fromJson(obj, DrawingStyle::defaults());
 }
 
 PageSettings pageSettingsFromOptions(const QVariantMap& options) {
-    PageSettings page = PageSettings::defaults();
-    if (!options.contains("pageSettings")) return page;
+    if (!options.contains("pageSettings")) return PageSettings::defaults();
     QJsonObject obj = QJsonObject::fromVariantMap(options["pageSettings"].toMap());
-    if (obj.contains("widthMm")) {
-        const double v = obj["widthMm"].toDouble();
-        if (std::isfinite(v) && v > 0.0) page.widthMm = v;
-    }
-    if (obj.contains("heightMm")) {
-        const double v = obj["heightMm"].toDouble();
-        if (std::isfinite(v) && v > 0.0) page.heightMm = v;
-    }
-    const auto readMargin = [&](const char* key, double& dst) {
-        if (obj.contains(QLatin1StringView(key))) {
-            const double v = obj[QLatin1StringView(key)].toDouble();
-            if (std::isfinite(v) && v >= 0.0) dst = v;
-        }
-    };
-    readMargin("marginLeftMm", page.marginLeftMm);
-    readMargin("marginRightMm", page.marginRightMm);
-    readMargin("marginTopMm", page.marginTopMm);
-    readMargin("marginBottomMm", page.marginBottomMm);
-    return page;
+    return PageSettings::fromJson(obj, PageSettings::defaults());
 }
 
 bool isReactionPayload(const QString& text) {
@@ -227,8 +180,9 @@ bool ExportManager::buildSceneFromMolfile(const QString& molfile, RenderScene& s
 
     DrawingStyle drawingStyle = drawingStyleFromOptions(options);
     PageSettings pageSettings = pageSettingsFromOptions(options);
-    const bool showExplicitH = options.value(QStringLiteral("showExplicitH"), false).toBool();
-    RenderPrimitives prims = RenderPrimitiveBuilder::build(mol, showExplicitH, drawingStyle.bondLength);
+    const bool showExplicitH = options.value(QStringLiteral("showExplicitH"), drawingStyle.showExplicitH).toBool();
+    drawingStyle.showExplicitH = showExplicitH;
+    RenderPrimitives prims = RenderPrimitiveBuilder::build(mol, showExplicitH, drawingStyle.bondLength, drawingStyle.carbonDisplay);
 
     return scene.build(prims, drawingStyle, pageSettings);
 }
@@ -251,8 +205,9 @@ bool ExportManager::buildSceneFromProjectJson(const QString& projectJson, Render
     if (!ProjectFile::fromJson(json, mol, drawingStyle, pageSettings)) return false;
     if (!mol.isValid()) return false;
 
-    const bool showExplicitH = options.value(QStringLiteral("showExplicitH"), false).toBool();
-    RenderPrimitives prims = RenderPrimitiveBuilder::build(mol, showExplicitH, drawingStyle.bondLength);
+    const bool showExplicitH = options.value(QStringLiteral("showExplicitH"), drawingStyle.showExplicitH).toBool();
+    drawingStyle.showExplicitH = showExplicitH;
+    RenderPrimitives prims = RenderPrimitiveBuilder::build(mol, showExplicitH, drawingStyle.bondLength, drawingStyle.carbonDisplay);
     return scene.build(prims, drawingStyle, pageSettings);
 }
 

@@ -7361,6 +7361,34 @@ static void test_pr31ChemistryAndAnnotationRegressions() {
         doc.molecule().textAnnotationContent(tid, x4, y4, txt, bold, italic);
         CHECK(placed3.size() == 1 && placed3[0] == tid && y4 < y0 - 4.0,
               "undo rescale also restores AnnotationLink anchor");
+
+        // Caption bold weight: new structure annotations inherit captionFontBold and
+        // effectiveAnnotationBold tracks existing linked annotation's bold state.
+        DocumentState boldDoc;
+        DrawingStyle boldStyle = boldDoc.drawingStyle();
+        boldStyle.captionFontBold = true;
+        boldDoc.setDrawingStyleDirect(boldStyle);
+        const AtomId ba = boldDoc.molecule().addAtom(QStringLiteral("C"), 0.0, 0.0);
+        const AtomId bb = boldDoc.molecule().addAtom(QStringLiteral("O"), 1.5, 0.0);
+        boldDoc.molecule().addBond(ba, bb, 1);
+        CHECK(boldDoc.effectiveAnnotationBold(DocumentState::AnnotationKind::Name, {ba, bb}),
+              "effectiveAnnotationBold defaults to captionFontBold before placement");
+
+        DocumentState::AnnotationItem bItem;
+        bItem.atomIds = {ba, bb};
+        bItem.text = QStringLiteral("methanol");
+        bItem.width = 2.0;
+        bItem.lineHeight = 0.5;
+        const QList<TextId> bPlaced = boldDoc.placeStructureAnnotations(DocumentState::AnnotationKind::Name, {bItem});
+        CHECK(bPlaced.size() == 1 && bPlaced[0] >= 0, "placed bold structure annotation");
+        TextAnnotation bAnn;
+        CHECK(boldDoc.molecule().textAnnotation(bPlaced[0], bAnn) && bAnn.bold,
+              "newly placed structure annotation inherits captionFontBold=true");
+
+        bAnn.bold = false;
+        boldDoc.molecule().setTextAnnotation(bPlaced[0], bAnn);
+        CHECK(!boldDoc.effectiveAnnotationBold(DocumentState::AnnotationKind::Name, {ba, bb}),
+              "effectiveAnnotationBold reflects existing annotation's updated bold flag");
     }
 
     // 2. Contracted S-group reactant whose hidden members lie right of arrow stays Reactant
@@ -7712,6 +7740,212 @@ static void test_newAtomDoesNotInheritFromDeletedAtom() {
     }
 }
 
+static void test_phase1aRescaleFlagAndChainAngle() {
+    std::printf("--- Test: applyDrawingStyleWithRescale rescaleExisting flag & chainAngleDeg ---\n");
+    auto posOf = [](const DocumentState& doc, AtomId id) {
+        double x = 0.0, y = 0.0;
+        doc.molecule().atomPos(id, x, y);
+        return QPointF(x, y);
+    };
+    {
+        DocumentState doc;
+        const AtomId a = doc.addAtom(QStringLiteral("C"), 0.0, 0.0);
+        const AtomId b = doc.addAtom(QStringLiteral("C"), 1.5, 0.0);
+        doc.addBond(a, b, 1);
+        const QPointF p0Before = posOf(doc, a);
+        const QPointF p1Before = posOf(doc, b);
+        const double distBefore = std::hypot(p1Before.x() - p0Before.x(), p1Before.y() - p0Before.y());
+
+        DrawingStyle bigger = doc.drawingStyle();
+        bigger.bondLength = 3.0;
+        doc.applyDrawingStyleWithRescale(bigger, false);
+        const QPointF p0NoMove = posOf(doc, a);
+        const QPointF p1NoMove = posOf(doc, b);
+        CHECK(std::abs(p0NoMove.x() - p0Before.x()) < 1e-6 &&
+              std::abs(p1NoMove.x() - p1Before.x()) < 1e-6 &&
+              std::abs(doc.drawingStyle().bondLength - 3.0) < 1e-6,
+              "rescaleExisting=false updates bondLength without moving existing atoms");
+        doc.undo();
+        CHECK(std::abs(doc.drawingStyle().bondLength - 1.5) < 1e-6, "undo restores bondLength 1.5");
+
+        doc.applyDrawingStyleWithRescale(bigger, true);
+        const QPointF p0Moved = posOf(doc, a);
+        const QPointF p1Moved = posOf(doc, b);
+        const double distAfter = std::hypot(p1Moved.x() - p0Moved.x(), p1Moved.y() - p0Moved.y());
+        CHECK(std::abs(distAfter - distBefore * 2.0) < 1e-4,
+              "rescaleExisting=true doubles existing bond distance");
+        doc.undo();
+        const QPointF p0Undone = posOf(doc, a);
+        const QPointF p1Undone = posOf(doc, b);
+        const double distUndone = std::hypot(p1Undone.x() - p0Undone.x(), p1Undone.y() - p0Undone.y());
+        CHECK(std::abs(distUndone - distBefore) < 1e-4 && std::abs(doc.drawingStyle().bondLength - 1.5) < 1e-6,
+              "undo restores both atom coordinates and bondLength");
+    }
+
+    {
+        auto chainAngle = [&](double cfgDeg) {
+            DocumentState doc;
+            DrawingStyle s = doc.drawingStyle();
+            s.chainAngleDeg = cfgDeg;
+            doc.setDrawingStyleDirect(s);
+            doc.addChain(0.0, 0.0, 3.0, 0.0);
+            const auto ids = doc.molecule().atomIdsInIndigoOrder();
+            if (ids.size() < 3) return -1.0;
+            const QPointF a = posOf(doc, ids[0]);
+            const QPointF b = posOf(doc, ids[1]);
+            const QPointF c = posOf(doc, ids[2]);
+            const double ux = a.x() - b.x(), uy = a.y() - b.y();
+            const double vx = c.x() - b.x(), vy = c.y() - b.y();
+            const double cosT = (ux * vx + uy * vy) / (std::hypot(ux, uy) * std::hypot(vx, vy));
+            return std::acos(std::clamp(cosT, -1.0, 1.0)) * 180.0 / 3.14159265358979323846;
+        };
+        const double a120 = chainAngle(120.0);
+        const double a90 = chainAngle(90.0);
+        CHECK(std::abs(a120 - 120.0) < 1.0, "addChain uses chainAngleDeg=120");
+        CHECK(std::abs(a90 - 90.0) < 1.0, "addChain uses chainAngleDeg=90");
+    }
+
+    // #24: unrelated style undo/redo preserves later setShowExplicitH toggle
+    {
+        DocumentState doc;
+        DrawingStyle ds = doc.drawingStyle();
+        ds.lineWidth = 1.25;
+        doc.setDrawingStyle(ds);
+        doc.setShowExplicitH(true);
+        doc.undo();
+        CHECK(doc.showExplicitH() && doc.drawingStyle().showExplicitH,
+              "undo of unrelated setDrawingStyle preserves later setShowExplicitH(true)");
+        doc.redo();
+        CHECK(doc.showExplicitH() && doc.drawingStyle().showExplicitH,
+              "redo of unrelated setDrawingStyle preserves current setShowExplicitH(true)");
+
+        DrawingStyle bigger = doc.drawingStyle();
+        bigger.bondLength = 2.5;
+        doc.applyDrawingStyleWithRescale(bigger, true);
+        doc.setShowExplicitH(false);
+        doc.undo();
+        CHECK(!doc.showExplicitH() && !doc.drawingStyle().showExplicitH,
+              "undo of unrelated rescale style change preserves later setShowExplicitH(false)");
+    }
+
+    // #30: addRxnArrow default mode follows DrawingStyle::arrowHeadStyle; explicit mode wins
+    {
+        DocumentState doc;
+        DrawingStyle s = doc.drawingStyle();
+        s.arrowHeadStyle = DrawingStyle::ArrowHeadStyle::Filled;
+        doc.setDrawingStyleDirect(s);
+        const RxnArrowId af = doc.addRxnArrow(0.0, 0.0);
+        CHECK(doc.molecule().rxnArrowMode(af) == QLatin1String("filled-triangle"),
+              "default arrow mode follows ArrowHeadStyle::Filled");
+        s.arrowHeadStyle = DrawingStyle::ArrowHeadStyle::Open;
+        doc.setDrawingStyleDirect(s);
+        const RxnArrowId ao = doc.addRxnArrow(0.0, 2.0);
+        CHECK(doc.molecule().rxnArrowMode(ao) == QLatin1String("hollow-triangle"),
+              "default arrow mode follows ArrowHeadStyle::Open");
+        s.arrowHeadStyle = DrawingStyle::ArrowHeadStyle::Angled;
+        doc.setDrawingStyleDirect(s);
+        const RxnArrowId aa = doc.addRxnArrow(0.0, 4.0);
+        CHECK(doc.molecule().rxnArrowMode(aa) == QLatin1String("open-angle"),
+              "default arrow mode follows ArrowHeadStyle::Angled");
+        const RxnArrowId explicitMode = doc.addRxnArrow(0.0, 6.0, QStringLiteral("retrosynthetic"));
+        CHECK(doc.molecule().rxnArrowMode(explicitMode) == QLatin1String("retrosynthetic"),
+              "explicit arrow mode overrides configured default");
+    }
+}
+
+
+// PR #32 review: Settings Apply is one undo step; rescale input is bounded; a drawing with
+// only extension geometry rescales about its own centre, not the origin.
+static void test_pr32DocumentSettingsApplyRegressions() {
+    std::printf("--- Test: PR #32 applyDocumentSettings / rescale regressions ---\n");
+    auto posOf = [](const DocumentState& doc, AtomId id) {
+        double x = 0.0, y = 0.0;
+        doc.molecule().atomPos(id, x, y);
+        return QPointF(x, y);
+    };
+    {   // style rescale + page change = ONE undo step that restores both
+        DocumentState doc;
+        const AtomId a = doc.addAtom(QStringLiteral("C"), 0.0, 0.0);
+        const AtomId b = doc.addAtom(QStringLiteral("C"), 1.5, 0.0);
+        doc.addBond(a, b, 1);
+        const DrawingStyle oldStyle = doc.drawingStyle();
+        const PageSettings oldPage = doc.pageSettings();
+        const QPointF bBefore = posOf(doc, b);
+
+        DrawingStyle bigger = oldStyle;
+        bigger.bondLength = 3.0;
+        PageSettings newPage(297.0, 420.0, 15.0, 15.0, 20.0, 20.0);
+        doc.applyDocumentSettings(bigger, newPage, true);
+        CHECK(std::abs(doc.drawingStyle().bondLength - 3.0) < 1e-9 && doc.pageSettings() == newPage,
+              "applyDocumentSettings applies style and page");
+        const double distAfter = std::hypot(posOf(doc, b).x() - posOf(doc, a).x(), posOf(doc, b).y() - posOf(doc, a).y());
+        CHECK(std::abs(distAfter - 3.0) < 1e-6, "applyDocumentSettings rescales the drawing");
+
+        doc.undo();
+        CHECK(doc.drawingStyle() == oldStyle && doc.pageSettings() == oldPage,
+              "ONE undo restores both drawing style and page settings");
+        CHECK(std::abs(posOf(doc, b).x() - bBefore.x()) < 1e-9 && std::abs(posOf(doc, b).y() - bBefore.y()) < 1e-9,
+              "the same undo restores atom coordinates");
+        CHECK(doc.molecule().atomCount() == 2 && doc.molecule().bondCount() == 1,
+              "that undo did not also revert the earlier bond edit");
+        doc.redo();
+        CHECK(std::abs(doc.drawingStyle().bondLength - 3.0) < 1e-9 && doc.pageSettings() == newPage,
+              "redo re-applies style and page together");
+    }
+    {   // page-only and no-op cases
+        DocumentState doc;
+        doc.addAtom(QStringLiteral("C"), 0.0, 0.0);
+        const PageSettings oldPage = doc.pageSettings();
+        PageSettings newPage(100.0, 100.0, 5.0, 5.0, 5.0, 5.0);
+        doc.applyDocumentSettings(doc.drawingStyle(), newPage, true);
+        CHECK(doc.pageSettings() == newPage, "page-only applyDocumentSettings applies the page");
+        doc.undo();
+        CHECK(doc.pageSettings() == oldPage && doc.molecule().atomCount() == 1,
+              "page-only apply undoes in one step");
+        doc.redo();
+        doc.markClean();
+        doc.applyDocumentSettings(doc.drawingStyle(), doc.pageSettings(), true);
+        CHECK(!doc.isDirty(), "unchanged applyDocumentSettings records nothing");
+    }
+    {   // extreme bond length from a style file is clamped before driving the rescale
+        DocumentState doc;
+        const AtomId a = doc.addAtom(QStringLiteral("C"), 0.0, 0.0);
+        const AtomId b = doc.addAtom(QStringLiteral("C"), 1.5, 0.0);
+        DrawingStyle huge = doc.drawingStyle();
+        huge.bondLength = 1e9;
+        doc.applyDrawingStyleWithRescale(huge, true);
+        const double dist = std::hypot(posOf(doc, b).x() - posOf(doc, a).x(), posOf(doc, b).y() - posOf(doc, a).y());
+        CHECK(std::abs(doc.drawingStyle().bondLength - DrawingStyle::kMaxBondLength) < 1e-9 &&
+              std::abs(dist - DrawingStyle::kMaxBondLength) < 1e-6,
+              "bondLength 1e9 is clamped to kMaxBondLength (coordinates scaled by the clamped ratio)");
+        DrawingStyle tiny = doc.drawingStyle();
+        tiny.bondLength = 1e-9;
+        doc.applyDrawingStyleWithRescale(tiny, true);
+        CHECK(std::abs(doc.drawingStyle().bondLength - DrawingStyle::kMinBondLength) < 1e-9,
+              "bondLength 1e-9 is clamped to kMinBondLength");
+    }
+    {   // extension-only drawing scales about its own centre
+        DocumentState doc;
+        const RxnArrowId arr = doc.addRxnArrow(10.0, 6.0);
+        double x1 = 0, y1 = 0, x2 = 0, y2 = 0;
+        doc.molecule().rxnArrowEndpoints(arr, x1, y1, x2, y2);
+        const double midX = (x1 + x2) / 2.0, midY = (y1 + y2) / 2.0;
+        DrawingStyle bigger = doc.drawingStyle();
+        bigger.bondLength = doc.drawingStyle().bondLength * 2.0;
+        doc.applyDrawingStyleWithRescale(bigger, true);
+        double nx1 = 0, ny1 = 0, nx2 = 0, ny2 = 0;
+        doc.molecule().rxnArrowEndpoints(arr, nx1, ny1, nx2, ny2);
+        CHECK(std::abs((nx1 + nx2) / 2.0 - midX) < 1e-9 && std::abs((ny1 + ny2) / 2.0 - midY) < 1e-9,
+              "arrow-only drawing keeps its centre when rescaled (no drift toward origin)");
+        CHECK(std::abs(std::hypot(nx2 - nx1, ny2 - ny1) - 2.0 * std::hypot(x2 - x1, y2 - y1)) < 1e-9,
+              "arrow-only drawing is still scaled by the bond-length ratio");
+        doc.undo();
+        doc.molecule().rxnArrowEndpoints(arr, nx1, ny1, nx2, ny2);
+        CHECK(std::abs(nx1 - x1) < 1e-9 && std::abs(ny1 - y1) < 1e-9 && std::abs(nx2 - x2) < 1e-9 && std::abs(ny2 - y2) < 1e-9,
+              "undo restores the arrow exactly");
+    }
+}
+
 int main() {
     test_pr31ChemistryAndAnnotationRegressions();
     test_newAtomDoesNotInheritFromDeletedAtom();
@@ -7870,6 +8104,8 @@ int main() {
     test_phase3ReactionBalance();
     test_richTextEditingUndoAndAnnotationLinks();
     test_biopolymerM1InvalidationAndHighWaterIds();
+    test_phase1aRescaleFlagAndChainAngle();
+    test_pr32DocumentSettingsApplyRegressions();
     std::printf("Summary: %d passed, %d failed.\n", g_pass, g_fail);
     return g_fail == 0 ? 0 : 1;
 }

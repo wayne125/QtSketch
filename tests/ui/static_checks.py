@@ -312,6 +312,54 @@ def biopolymer_m4_workspace_and_m6_quarantine():
             "StoichiometryPanel.qml Product equivField must remain enabled")
 
 
+@rule
+def phase1a_wysiwyg_document_settings_wired():
+    require(not os.path.exists(os.path.join(ROOT, "StyleSheets.qml")),
+            "StyleSheets.qml must be retired")
+    for rel in ("Theme.qml", "ChemCanvas.qml", "MoleculeLayer.qml", "LabelLayer.qml", "RibbonBar.qml"):
+        require("StyleSheets" not in read(rel), f"stale StyleSheets reference in {rel}")
+    sd = read("dialogs/SettingsDialogs.qml")
+    for token in ("cbUnit", "rescaleExisting", "exportStyleToFile", "importStyleFromFile", "PreviewCanvas {"):
+        require(token in sd, f"missing {token} in dialogs/SettingsDialogs.qml")
+    rb = read("RibbonBar.qml")
+    for token in ("SettingsService.presetNames", "matchingPresetName", "applyDrawingStyleWithRescale"):
+        require(token in rb, f"missing {token} in RibbonBar.qml")
+    mw = read("MainWindow.qml")
+    for token in ("canvasMode", "infinite", "toggleDocumentCpkColors"):
+        require(token in mw, f"missing {token} in MainWindow.qml")
+
+
+@rule
+def pr32_settings_review_fixes():
+    sd = read("dialogs/SettingsDialogs.qml")
+    applied = sd.split("onApplied:", 1)[1].split("onRejected:", 1)[0]
+    require("doc.applyDocumentSettings(" in applied,
+            "Settings Apply must use the single-undo-step applyDocumentSettings")
+    require("doc.setPageSettings(" not in applied and "doc.applyDrawingStyleWithRescale(" not in applied,
+            "Settings Apply must not issue separate style and page commands")
+    require("Q_PROPERTY(double docFontSize " in read("src/v8_process.h"), "docFontSize property must preserve fractional pt")
+    require("double V8Process::docFontSize() const" in read("src/v8_process.cpp"), "docFontSize getter must return double")
+    require("rescaleExisting: settingsDialog.rescaleExisting" in sd,
+            "PreviewCanvas must follow the dialog's rescaleExisting flag")
+    require("_unitMax(20.0)" not in sd and "_unitMax(6.0)" in sd,
+            "line-width validator must match DrawingStyle's 6 pt clamp")
+    require("_unitMax(40.0)" not in sd and "_unitMax(12.0)" in sd,
+            "bold-width validator must match DrawingStyle's 12 pt clamp")
+    pc = read("components/PreviewCanvas.qml")
+    require("const ptPx = ptToModel * basePx" in pc,
+            "preview pt sizes must not scale with the bond-length ratio")
+    require("(hasReal && !rescaleExisting) ? 1.0" in pc,
+            "preview must not rescale real geometry when rescaleExisting is off")
+    for rel in ("LabelLayer.qml", "MoleculeLayer.qml"):
+        src = read(rel)
+        require("atomPt * ptPx" in src, f"{rel} atom font must use ptToCanvasPx (canvas/export parity)")
+        require("Theme.clampFontSize(Theme.baseFontSize, root.scale) * (atomPt" not in src,
+                f"stale zoom-clamped atom font formula in {rel}")
+    cc = read("ChemCanvas.qml")
+    require(re.search(r"snapDx \* snapDx \+ snapDy \* snapDy < [^\n]*\n\s*wasClick = true", cc),
+            "ChemCanvas bond drag must treat a grid-snapped zero-length drag as a click")
+
+
 def main():
     failed = 0
     for fn in RULES:

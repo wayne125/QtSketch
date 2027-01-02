@@ -53,16 +53,41 @@ Item {
                 if (sbb.stereo === 1 || sbb.stereo === 6) chiralBesideBondAtoms[sbb.begin] = true
             }
 
-            // Helper: check if an atom has a visible label (needs bond retraction)
+            const ds = canvas.docStyle || ({})
+            const ptPx = canvas.ptToCanvasPx
+            const colorMode = ds.colorMode || (canvas.sketch.docMonochrome ? "monochrome" : "cpk")
+            const fgColor = (colorMode === "custom" && ds.customForegroundHex) ? ds.customForegroundHex : Theme.textPrimary
+            const carbonDisplay = ds.carbonDisplay || "skeletal"
+            const docShowH = !!(ds.showExplicitH !== undefined ? ds.showExplicitH : canvas.showExplicitH)
+            const atomFamily = (ds.atomFontFamily && ds.atomFontFamily.length > 0) ? ds.atomFontFamily : Theme.fontFamily
+            const atomFamilyCss = '"' + String(atomFamily).replace(/["\\]/g, "") + '", sans-serif'
+            const atomPt = (ds.atomFontSizePt > 0) ? ds.atomFontSizePt : 10.0
+            const atomBold = !!ds.atomFontBold
+            const atomFontWeight = atomBold ? "bold " : ""
+            const showStereo = (ds.showStereoLabels !== false)
+            const showCheckBadges = (ds.showCheckWarningBadges !== false)
+            const bondLineW = Theme.clampStrokeWidth((ds.lineWidthPt > 0 ? ds.lineWidthPt : 0.6) * ptPx, 1.0)
+            const boldHalfW = (ds.boldWidthPt > 0 ? ds.boldWidthPt : 2.0) * ptPx
+            const bondSpacingPct = (ds.bondSpacingPct > 0 ? ds.bondSpacingPct : 18.0)
+            const hashSpacingPx = Math.max(2.0, (ds.hashSpacingPt > 0 ? ds.hashSpacingPt : 2.5) * ptPx)
+            const marginPadPx = Math.max(0.0, (ds.marginWidthPt !== undefined ? ds.marginWidthPt : 1.6) * ptPx)
+            const arrowHeadLenPx = Math.max(4.0, (ds.arrowHeadLengthPt > 0 ? ds.arrowHeadLengthPt : 4.5) * ptPx)
+            const arrowHeadHalfWPx = Math.max(2.0, (ds.arrowHeadWidthPt > 0 ? ds.arrowHeadWidthPt : 2.2) * ptPx)
+            const defaultArrowStyle = ds.arrowHeadStyle || "filled"
+            const plusFontPx = Math.max(10, Math.round((ds.rxnPlusSizePt > 0 ? ds.rxnPlusSizePt : 4.5) * 2.0 * ptPx * 1.4))
+
             function atomHasLabel(a) {
                 if (!a) return false
                 if (a.isSgroup) return true
                 if (a.element !== "C") return true
                 if (a.charge !== 0) return true
-                const enhGroup = (a.stereoType === 2 || a.stereoType === 3) ? (a.stereoLabel || "") : ""
-                const cipDisplay = (a.cipLabel && enhGroup) ? (a.cipLabel + " " + enhGroup) : (a.cipLabel || enhGroup)
-                if (cipDisplay !== "") return true
-                if (canvas.showExplicitH) return true
+                if (showStereo) {
+                    const enhGroup = (a.stereoType === 2 || a.stereoType === 3) ? (a.stereoLabel || "") : ""
+                    const cipDisplay = (a.cipLabel && enhGroup) ? (a.cipLabel + " " + enhGroup) : (a.cipLabel || enhGroup)
+                    if (cipDisplay !== "") return true
+                }
+                if (docShowH) return true
+                if (carbonDisplay === "all" || (carbonDisplay === "terminal" && a.degree === 1)) return true
                 if (a.isotope && a.isotope > 0) return true
                 if (a.radical && a.radical > 0) return true
                 if (a.explicitValence !== undefined && a.explicitValence >= 0) return true
@@ -70,40 +95,38 @@ Item {
                 return false
             }
 
-            // Helper: measure label width for retraction distance
             function getLabelRetraction(a, fontSize) {
                 if (!atomHasLabel(a)) return 0
-                ctx.font = "bold " + fontSize + "px " + Theme.fontFamilyCss
+                ctx.font = atomFontWeight + fontSize + "px " + atomFamilyCss
                 if (a.isSgroup) {
-                    return (root.measureCached(ctx, a.label) / 2) + 6 * root.scale
+                    return (root.measureCached(ctx, a.label) / 2) + 5 * root.scale + marginPadPx
                 }
-                // Chiral centers on a plain carbon don't draw the "C" element symbol
-                // (LabelLayer.qml's isChiralCarbon) -- match that here so retraction
-                // isn't sized for text that never gets painted.
-                const enhGroup = (a.stereoType === 2 || a.stereoType === 3) ? (a.stereoLabel || "") : ""
-                const cipDisplay = (a.cipLabel && enhGroup) ? (a.cipLabel + " " + enhGroup) : (a.cipLabel || enhGroup)
+                const enhGroup = showStereo && (a.stereoType === 2 || a.stereoType === 3) ? (a.stereoLabel || "") : ""
+                const cipDisplay = showStereo ? ((a.cipLabel && enhGroup) ? (a.cipLabel + " " + enhGroup) : (a.cipLabel || enhGroup)) : ""
+                const carbonForced = (carbonDisplay === "all" || (carbonDisplay === "terminal" && a.degree === 1))
                 const isChiralCarbon = a.element === "C" && (a.charge || 0) === 0 &&
                         !(a.isotope > 0) && !(a.radical > 0) &&
                         !(a.explicitValence !== undefined && a.explicitValence >= 0) &&
-                        !(a.attachmentPoints > 0) && cipDisplay
-                if (isChiralCarbon && (a.implicitHCount || 0) === 0 && !canvas.showExplicitH &&
+                        !(a.attachmentPoints > 0) && cipDisplay && !carbonForced
+                if (isChiralCarbon && (a.implicitHCount || 0) === 0 && !docShowH &&
                         chiralBesideBondAtoms[a.id]) {
                     return 0
                 }
-                let retract = 2 * root.scale
+                let retract = marginPadPx
                 if (!isChiralCarbon) {
                     let textStr = a.label
                     if (a.isotope && a.isotope > 0) textStr = a.isotope.toString() + textStr
                     retract += root.measureCached(ctx, textStr) / 2
                 }
-                // Account for CIP / enhanced stereo label (subscript-sized)
-                const subSize = Math.max(7, 10 * root.scale)
-                ctx.font = "bold " + subSize + "px " + Theme.fontFamilyCss
+                const subSize = Math.max(1, fontSize * 0.72)
+                ctx.font = atomFontWeight + subSize + "px " + atomFamilyCss
                 if (cipDisplay) retract += root.measureCached(ctx, isChiralCarbon ? cipDisplay : " " + cipDisplay) / 2
                 return retract
             }
 
-            const fontSize = Theme.clampFontSize(Theme.baseFontSize, root.scale)
+            // Must match LabelLayer's atom font (physical pt via ptToCanvasPx) so bond
+            // retraction tracks the drawn label size.
+            const fontSize = Math.max(1, Math.min(400, atomPt * ptPx))
 
             // 1. Draw Bonds
             ctx.lineCap = "round"
@@ -118,7 +141,8 @@ Item {
                 let p2 = canvas.chemToCanvas(a2.x, a2.y)
                 
                 const isSelected = canvas.sketch.selection.bond_ids && canvas.sketch.selection.bond_ids.indexOf(b.id) >= 0
-                ctx.strokeStyle = isSelected ? Theme.accent : (b.invalidStereo || b.checkWarning ? Theme.error : Theme.textPrimary)
+                const warnBond = showCheckBadges && (b.invalidStereo || b.checkWarning)
+                ctx.strokeStyle = isSelected ? Theme.accent : (warnBond ? Theme.error : fgColor)
 
                 // --- Bond Retraction ---
                 // Shorten bond endpoints if atom has a visible label
@@ -159,7 +183,7 @@ Item {
                         const dx = p2.x - p1.x
                         const dy = p2.y - p1.y
                         const len = Math.sqrt(dx * dx + dy * dy)
-                        const w = Theme.wedgeTaperRatio * len
+                        const w = Math.min(boldHalfW, 0.4 * len)
                         const nx = len > 0 ? (dy / len) * w : 0
                         const ny = len > 0 ? (-dx / len) * w : 0
                         ctx.fillStyle = ctx.strokeStyle
@@ -174,9 +198,9 @@ Item {
                         const dx = p2.x - p1.x
                         const dy = p2.y - p1.y
                         const len = Math.sqrt(dx * dx + dy * dy)
-                        const maxW = Theme.wedgeTaperRatio * len
-                        const numHashes = Math.max(Theme.hashMinSize, Math.floor(len / Theme.clampDim(Theme.hashSpacingFactor, root.scale)))
-                        ctx.lineWidth = Theme.clampStrokeWidth(1.0, root.scale)
+                        const maxW = Math.min(boldHalfW, 0.4 * len)
+                        const numHashes = Math.max(2, Math.min(200, Math.round(len / hashSpacingPx)))
+                        ctx.lineWidth = bondLineW
                         ctx.beginPath()
                         for (let j = 1; j <= numHashes; j++) {
                             let t = j / numHashes
@@ -191,14 +215,14 @@ Item {
                         ctx.stroke()
                     } else if (b.stereo === 4 || b.stereo === 3) {
                         // Wavy / UP_DOWN — smooth quadratic curves
-                        ctx.lineWidth = Theme.clampStrokeWidth(Theme.bondWidth, root.scale)
+                        ctx.lineWidth = bondLineW
                         ctx.beginPath()
                         ctx.moveTo(p1.x, p1.y)
                         const dx = p2.x - p1.x
                         const dy = p2.y - p1.y
                         const len = Math.sqrt(dx * dx + dy * dy)
                         const numWaves = Math.max(2, Math.floor(len / Theme.clampDim(Theme.wavyWaveSpacing, root.scale)))
-                        const amp = Theme.clampDim(Theme.wavyAmplitude, root.scale)
+                        const amp = Math.max(0.5, 1.44 * ptPx)
                         const nx = len > 0 ? (dy / len) * amp : 0
                         const ny = len > 0 ? (-dx / len) * amp : 0
                         const seg = 1 / numWaves
@@ -217,7 +241,7 @@ Item {
                         ctx.stroke()
                     } else {
                         // Regular single bond
-                        ctx.lineWidth = Theme.clampStrokeWidth(Theme.bondWidth, root.scale)
+                        ctx.lineWidth = bondLineW
                         ctx.beginPath()
                         ctx.moveTo(p1.x, p1.y)
                         ctx.lineTo(p2.x, p2.y)
@@ -229,7 +253,7 @@ Item {
                     const dxb = p2.x - p1.x
                     const dyb = p2.y - p1.y
                     const lenb = Math.sqrt(dxb * dxb + dyb * dyb)
-                    const spacing = Theme.clampDim(Theme.doubleBondSpacing, root.scale)
+                    const spacing = Math.max(0.5, (bondSpacingPct / 100.0) * canvas.docBondLength * canvas.chemScale)
 
                     if (b.ringCenterX !== undefined && b.ringCenterY !== undefined) {
                         // Bond is in a ring: offset toward the ring center
@@ -254,22 +278,20 @@ Item {
                     }
 
                     if (b.type === 2) {
-                        ctx.lineWidth = Theme.clampStrokeWidth(Theme.bondWidth, root.scale)
+                        ctx.lineWidth = bondLineW
                         // Main bond line
                         ctx.beginPath()
                         ctx.moveTo(p1.x, p1.y)
                         ctx.lineTo(p2.x, p2.y)
                         ctx.stroke()
 
-                        // Offset second line (shortened by 15% on each end for both ring and exocyclic).
-                        // Keeps the bond colour chosen above so an error/warning bond is red on every line.
                         ctx.beginPath()
                         const shrink = 0.15
                         ctx.moveTo(p1.x + nx + dxb * shrink, p1.y + ny + dyb * shrink)
                         ctx.lineTo(p2.x + nx - dxb * shrink, p2.y + ny - dyb * shrink)
                         ctx.stroke()
                     } else if (b.type === 3) {
-                        ctx.lineWidth = Theme.clampStrokeWidth(Theme.bondWidth, root.scale)
+                        ctx.lineWidth = bondLineW
                         ctx.beginPath()
                         ctx.moveTo(p1.x + nx, p1.y + ny)
                         ctx.lineTo(p2.x + nx, p2.y + ny)
@@ -282,11 +304,7 @@ Item {
                         ctx.lineTo(p2.x, p2.y)
                         ctx.stroke()
                     } else if (b.type === 4) {
-                        // Aromatic bond order has no Kekule single/double structure to
-                        // depict — a plain line here; the ring-level pass below draws
-                        // one inscribed circle per aromatic ring instead of dashing
-                        // every bond individually.
-                        ctx.lineWidth = Theme.clampStrokeWidth(Theme.bondWidth, root.scale)
+                        ctx.lineWidth = bondLineW
                         ctx.beginPath()
                         ctx.moveTo(p1.x, p1.y)
                         ctx.lineTo(p2.x, p2.y)
@@ -326,11 +344,10 @@ Item {
                 }
             }
 
-            // 1b. Aromatic ring circles — one per ring with true aromatic bond order
-            // (hasBondType4), inscribed at the worker-computed ring center/radius.
+            // 1b. Aromatic ring circles
             if (canvas.sketch.primitives.rings) {
-                ctx.strokeStyle = Theme.textPrimary
-                ctx.lineWidth = Theme.clampStrokeWidth(Theme.bondWidth * 0.7, root.scale)
+                ctx.strokeStyle = fgColor
+                ctx.lineWidth = Theme.clampStrokeWidth((ds.lineWidthPt > 0 ? ds.lineWidthPt : 0.6) * ptPx * 0.7, 1.0)
                 for (let ri = 0; ri < canvas.sketch.primitives.rings.length; ri++) {
                     const ring = canvas.sketch.primitives.rings[ri]
                     if (!ring.hasBondType4) continue
@@ -345,20 +362,28 @@ Item {
             // 2. Draw Reaction Arrows (mode-dispatched)
             if (canvas.sketch.primitives.rxnArrows) {
                 // Helper: filled triangular arrowhead at (tipX,tipY) pointing along `angle`
-                function drawFilledHead(tipX, tipY, angle, headLen, headHalfAngle) {
+                // with independent axial length `len` and perpendicular half-width `halfW`
+                // (matches RenderScene.cpp's arrowheadPolygon).
+                function drawFilledHead(tipX, tipY, angle, len, halfW) {
+                    const ux = Math.cos(angle), uy = Math.sin(angle)
+                    const bx = tipX - ux * len, by = tipY - uy * len
+                    const px = -uy * halfW, py = ux * halfW
                     ctx.beginPath()
                     ctx.moveTo(tipX, tipY)
-                    ctx.lineTo(tipX - headLen * Math.cos(angle - headHalfAngle), tipY - headLen * Math.sin(angle - headHalfAngle))
-                    ctx.lineTo(tipX - headLen * Math.cos(angle + headHalfAngle), tipY - headLen * Math.sin(angle + headHalfAngle))
+                    ctx.lineTo(bx + px, by + py)
+                    ctx.lineTo(bx - px, by - py)
                     ctx.closePath()
                     ctx.fill()
                 }
                 // Helper: open V arrowhead at (tipX,tipY) pointing along `angle`
-                function drawOpenHead(tipX, tipY, angle, headLen, headHalfAngle) {
+                function drawOpenHead(tipX, tipY, angle, len, halfW) {
+                    const ux = Math.cos(angle), uy = Math.sin(angle)
+                    const bx = tipX - ux * len, by = tipY - uy * len
+                    const px = -uy * halfW, py = ux * halfW
                     ctx.beginPath()
-                    ctx.moveTo(tipX - headLen * Math.cos(angle - headHalfAngle), tipY - headLen * Math.sin(angle - headHalfAngle))
+                    ctx.moveTo(bx + px, by + py)
                     ctx.lineTo(tipX, tipY)
-                    ctx.lineTo(tipX - headLen * Math.cos(angle + headHalfAngle), tipY - headLen * Math.sin(angle + headHalfAngle))
+                    ctx.lineTo(bx - px, by - py)
                     ctx.stroke()
                 }
                 // Helper: draw centered horizontal text at (x,y) with given font size
@@ -376,14 +401,13 @@ Item {
                     const a1 = canvas.chemToCanvas(ar.p1.x, ar.p1.y)
                     const a2 = canvas.chemToCanvas(ar.p2.x, ar.p2.y)
                     const angle = Math.atan2(a2.y - a1.y, a2.x - a1.x)
-                    const headLen = Theme.clampDim(Theme.arrowHeadLength, root.scale)
-                    const headW = Theme.clampDim(Theme.arrowHeadWidth, root.scale)
-                    const shaftW = Theme.clampStrokeWidth(Theme.bondWidth, root.scale)
-                    const headHalfAngle = 0.3
-                    const mode = ar.mode || "filled-triangle"
+                    const headLen = arrowHeadLenPx
+                    const headW = arrowHeadHalfWPx
+                    const shaftW = bondLineW
+                    const mode = ar.mode || (defaultArrowStyle === "filled" ? "filled-triangle" : (defaultArrowStyle === "open" ? "hollow-triangle" : "open-angle"))
 
-                    ctx.strokeStyle = Theme.textPrimary
-                    ctx.fillStyle = Theme.textPrimary
+                    ctx.strokeStyle = fgColor
+                    ctx.fillStyle = fgColor
                     ctx.lineWidth = shaftW
                     ctx.lineCap = "round"
 
@@ -397,30 +421,30 @@ Item {
                         // Tangent angle at end ≈ direction from control to end
                         const endAngle = Math.atan2(a2.y - ctrl.y, a2.x - ctrl.x)
                         ctx.lineWidth = shaftW
-                        drawOpenHead(a2.x, a2.y, endAngle, headLen, headHalfAngle)
+                        drawOpenHead(a2.x, a2.y, endAngle, headLen, headW)
                     } else if (mode === "equilibrium-FF") {
                         // Two filled half-heads at both ends, shortened shaft
                         ctx.beginPath()
                         ctx.moveTo(a1.x + headLen * 0.6 * Math.cos(angle), a1.y + headLen * 0.6 * Math.sin(angle))
                         ctx.lineTo(a2.x - headLen * 0.6 * Math.cos(angle), a2.y - headLen * 0.6 * Math.sin(angle))
                         ctx.stroke()
-                        drawFilledHead(a1.x, a1.y, angle + Math.PI, headLen * 0.8, headHalfAngle)
-                        drawFilledHead(a2.x, a2.y, angle, headLen * 0.8, headHalfAngle)
+                        drawFilledHead(a1.x, a1.y, angle + Math.PI, headLen * 0.8, headW * 0.8)
+                        drawFilledHead(a2.x, a2.y, angle, headLen * 0.8, headW * 0.8)
                     } else if (mode === "equilibrium-FH") {
                         // Filled head at end, open half-head at start
                         ctx.beginPath()
                         ctx.moveTo(a1.x + headLen * 0.6 * Math.cos(angle), a1.y + headLen * 0.6 * Math.sin(angle))
                         ctx.lineTo(a2.x - headLen * 0.6 * Math.cos(angle), a2.y - headLen * 0.6 * Math.sin(angle))
                         ctx.stroke()
-                        drawOpenHead(a1.x, a1.y, angle + Math.PI, headLen * 0.8, headHalfAngle)
-                        drawFilledHead(a2.x, a2.y, angle, headLen, headHalfAngle)
+                        drawOpenHead(a1.x, a1.y, angle + Math.PI, headLen * 0.8, headW * 0.8)
+                        drawFilledHead(a2.x, a2.y, angle, headLen, headW)
                     } else if (mode === "retrosynthetic") {
                         // Filled triangle at end + crossbar near tail
                         ctx.beginPath()
                         ctx.moveTo(a1.x, a1.y)
                         ctx.lineTo(a2.x - headLen * Math.cos(angle), a2.y - headLen * Math.sin(angle))
                         ctx.stroke()
-                        drawFilledHead(a2.x, a2.y, angle, headLen, headHalfAngle)
+                        drawFilledHead(a2.x, a2.y, angle, headLen, headW)
                         // Crossbar perpendicular to shaft, ~25% from tail
                         const barT = 0.25
                         const bx = a1.x + (a2.x - a1.x) * barT
@@ -436,14 +460,29 @@ Item {
                         ctx.moveTo(a1.x, a1.y)
                         ctx.lineTo(a2.x - headLen * 0.6 * Math.cos(angle), a2.y - headLen * 0.6 * Math.sin(angle))
                         ctx.stroke()
-                        drawOpenHead(a2.x, a2.y, angle, headLen, headHalfAngle)
+                        drawOpenHead(a2.x, a2.y, angle, headLen, headW)
+                    } else if (mode === "hollow-triangle") {
+                        // Hollow closed triangle arrowhead at end; shaft stops at triangle base
+                        const ux = Math.cos(angle), uy = Math.sin(angle)
+                        const bx = a2.x - ux * headLen, by = a2.y - uy * headLen
+                        const px = -uy * headW, py = ux * headW
+                        ctx.beginPath()
+                        ctx.moveTo(a1.x, a1.y)
+                        ctx.lineTo(bx, by)
+                        ctx.stroke()
+                        ctx.beginPath()
+                        ctx.moveTo(a2.x, a2.y)
+                        ctx.lineTo(bx + px, by + py)
+                        ctx.lineTo(bx - px, by - py)
+                        ctx.closePath()
+                        ctx.stroke()
                     } else {
                         // "filled-triangle" (default) — filled triangular arrowhead
                         ctx.beginPath()
                         ctx.moveTo(a1.x, a1.y)
                         ctx.lineTo(a2.x - headLen * Math.cos(angle), a2.y - headLen * Math.sin(angle))
                         ctx.stroke()
-                        drawFilledHead(a2.x, a2.y, angle, headLen, headHalfAngle)
+                        drawFilledHead(a2.x, a2.y, angle, headLen, headW)
                     }
 
                     // Conditions text above/below the shaft midpoint
@@ -470,8 +509,8 @@ Item {
                     const rp = canvas.sketch.primitives.rxnPluses[i]
                     const p = canvas.chemToCanvas(rp.x, rp.y)
                     const isSelected = canvas.sketch.selection.rxnPlus_ids && canvas.sketch.selection.rxnPlus_ids.indexOf(rp.id) >= 0
-                    const color = isSelected ? Theme.accent : Theme.textPrimary
-                    const fontSize = Math.max(14, 20 * root.scale)
+                    const color = isSelected ? Theme.accent : fgColor
+                    const fontSize = plusFontPx
                     ctx.font = "bold " + fontSize + "px " + Theme.fontDisplayCss
                     ctx.textAlign = "center"
                     ctx.textBaseline = "middle"
@@ -487,10 +526,10 @@ Item {
                     const spineTop = canvas.chemToCanvas(mta.spineTopX, mta.spineTopY)
                     const spineBot = canvas.chemToCanvas(mta.spineTopX, mta.spineTopY + mta.height)
                     const isSelected = canvas.sketch.selection.multitailArrow_ids && canvas.sketch.selection.multitailArrow_ids.indexOf(mta.id) >= 0
-                    const color = isSelected ? Theme.accent : Theme.textPrimary
+                    const color = isSelected ? Theme.accent : fgColor
                     ctx.strokeStyle = color
                     ctx.fillStyle = color
-                    ctx.lineWidth = Theme.clampStrokeWidth(Theme.bondWidth, root.scale)
+                    ctx.lineWidth = bondLineW
                     ctx.lineCap = "round"
 
                     // Draw spine (vertical line)
@@ -516,20 +555,22 @@ Item {
                     if (mta.headOffsetX !== 0 || mta.headOffsetY !== 0) {
                         const headTip = canvas.chemToCanvas(mta.spineTopX + mta.headOffsetX, mta.spineTopY + mta.headOffsetY)
                         const angle = Math.atan2(headTip.y - spineTop.y, headTip.x - spineTop.x)
-                        const headLen = Theme.clampDim(Theme.arrowHeadLength, root.scale)
-                        const headHalfAngle = 0.3
+                        const headLen = arrowHeadLenPx
+                        const ux = Math.cos(angle), uy = Math.sin(angle)
+                        const bx = headTip.x - ux * headLen, by = headTip.y - uy * headLen
+                        const px = -uy * arrowHeadHalfWPx, py = ux * arrowHeadHalfWPx
 
                         // Shaft from spine top to just before head tip
                         ctx.beginPath()
                         ctx.moveTo(spineTop.x, spineTop.y)
-                        ctx.lineTo(headTip.x - headLen * Math.cos(angle), headTip.y - headLen * Math.sin(angle))
+                        ctx.lineTo(bx, by)
                         ctx.stroke()
 
                         // Filled triangle arrowhead
                         ctx.beginPath()
                         ctx.moveTo(headTip.x, headTip.y)
-                        ctx.lineTo(headTip.x - headLen * Math.cos(angle - headHalfAngle), headTip.y - headLen * Math.sin(angle - headHalfAngle))
-                        ctx.lineTo(headTip.x - headLen * Math.cos(angle + headHalfAngle), headTip.y - headLen * Math.sin(angle + headHalfAngle))
+                        ctx.lineTo(bx + px, by + py)
+                        ctx.lineTo(bx - px, by - py)
                         ctx.closePath()
                         ctx.fill()
                     }

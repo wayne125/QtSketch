@@ -414,7 +414,7 @@ public:
     // the same way the real JS does (2.5 bond-lengths to the right). deleteRxnArrow's undo
     // recreates a fresh-id arrow with the same mode/conditions/curvature, matching this class's
     // established deleteAtom precedent (fresh id, not the original).
-    RxnArrowId addRxnArrow(double cx, double cy, const QString& mode = QStringLiteral("filled-triangle"));
+    RxnArrowId addRxnArrow(double cx, double cy, const QString& mode = QString());
     RxnArrowId addCurvedArrow(double x1, double y1, double ctrlX, double ctrlY, double x2, double y2);
     void setRxnArrowMode(RxnArrowId id, const QString& newMode);
     void setRxnArrowConditions(RxnArrowId id, const QString& above, const QString& below);
@@ -480,6 +480,9 @@ public:
     // Places or updates one text per item, all inside ONE EditCommand (affectsChemistry = false).
     // Returns the text ids in item order (-1 for skipped items).
     QList<TextId> placeStructureAnnotations(AnnotationKind kind, const QList<AnnotationItem>& items);
+    // Returns the effective bold weight for a structure annotation: the linked annotation's current
+    // bold flag if a live link overlaps atomIds, otherwise the document's captionFontBold default.
+    bool effectiveAnnotationBold(AnnotationKind kind, const QList<AtomId>& atomIds) const;
     // Rewrites lastAtomIds of links overlapping each entry's oldAtomIds to newAtomIds (highest non-zero Jaccard).
     void remapAnnotationLinks(const QList<AnnotationLinkRemap>& remaps);
 
@@ -538,12 +541,17 @@ public:
     // When bondLength changes, all atom coordinates are scaled by (newBondLength/oldBondLength)
     // around the drawing's centroid. This is a single undoable operation.
     // If bondLength hasn't changed, just applies the style without rescaling.
-    void applyDrawingStyleWithRescale(const DrawingStyle& style);
+    void applyDrawingStyleWithRescale(const DrawingStyle& style, bool rescaleExisting = true);
     
     // Document-level page settings
     const PageSettings& pageSettings() const { return m_pageSettings; }
     void setPageSettings(const PageSettings& settings);
     void setPageSettingsDirect(const PageSettings& settings);
+
+    // Document Settings "Apply": style (optionally rescaling the drawing when the bond
+    // length changes) plus page settings as ONE undoable command -- one Undo restores both.
+    void applyDocumentSettings(const DrawingStyle& style, const PageSettings& page,
+                               bool rescaleExisting = true);
     
     // Access the fixed physical scale for model-to-mm conversion
     double modelToMmScale() const { return m_drawingStyle.modelToMmScale; }
@@ -714,6 +722,13 @@ public:
     QString analyzeReactionJson() const;
 
 private:
+    // Fills an unset modelToMmScale from the document and clamps a CHANGED bond length to
+    // DrawingStyle's editable range.
+    DrawingStyle normalizedIncomingStyle(const DrawingStyle& style) const;
+    // Builds (does not run) the style-change command shared by setDrawingStyle,
+    // applyDrawingStyleWithRescale and applyDocumentSettings. Returns false for a no-op.
+    bool makeDrawingStyleCommand(const DrawingStyle& newStyle, bool rescaleExisting, EditCommand& cmd);
+
     // Shared placement-computation core for insertFunctionalGroup (commits) and
     // getFunctionalGroupPreview (read-only preview) -- everything insertFunctionalGroup used to
     // compute inline before constructing its EditCommand, now returned as plain data so both

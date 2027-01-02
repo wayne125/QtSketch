@@ -12,6 +12,12 @@
 #include <QDebug>
 #include <memory>
 
+static bool hasValidSceneBounds(const QRectF& b) {
+    return std::isfinite(b.left()) && std::isfinite(b.top())
+        && std::isfinite(b.width()) && std::isfinite(b.height())
+        && b.width() > 0.0 && b.height() > 0.0;
+}
+
 static bool saveBufferAtomically(const QByteArray& data, const QString& filePath, const QString& fmt, QString& err) {
     QSaveFile out(filePath);
     if (!out.open(QIODevice::WriteOnly) || out.write(data) != data.size()
@@ -41,13 +47,20 @@ bool PdfExporter::exportToBuffer(const RenderScene& scene, QByteArray& outBytes)
     clearError();
     outBytes.clear();
     
-    // Get scene bounds in millimeters
+    // Get scene bounds in millimeters (+ tight-crop margin in Infinite mode)
     QRectF sceneBoundsMm = scene.mmBounds();
-    if (!std::isfinite(sceneBoundsMm.left()) || !std::isfinite(sceneBoundsMm.top())
-        || !std::isfinite(sceneBoundsMm.width()) || !std::isfinite(sceneBoundsMm.height())
-        || sceneBoundsMm.width() <= 0.0 || sceneBoundsMm.height() <= 0.0) {
+    if (!hasValidSceneBounds(sceneBoundsMm)) {
         setError(QStringLiteral("Cannot export empty or invalid scene bounds to PDF"));
         return false;
+    }
+    double padMm = 0.0;
+    if (m_cropMarginPtOverride >= 0.0) {
+        padMm = m_cropMarginPtOverride * (25.4 / 72.0);
+    } else if (scene.pageSettings().canvasMode == PageSettings::CanvasMode::Infinite) {
+        padMm = 6.0 * (25.4 / 72.0);
+    }
+    if (padMm > 0.0) {
+        sceneBoundsMm = sceneBoundsMm.marginsAdded(QMarginsF(padMm, padMm, padMm, padMm));
     }
     constexpr double kMaxSceneMm = 500000.0;
     if (sceneBoundsMm.width() > kMaxSceneMm || sceneBoundsMm.height() > kMaxSceneMm) {
@@ -66,13 +79,19 @@ bool PdfExporter::exportToBuffer(const RenderScene& scene, QByteArray& outBytes)
                     std::max(0.0, ps.marginTopMm),
                     std::max(0.0, ps.marginRightMm),
                     std::max(0.0, ps.marginBottomMm));
-    const double totalMarginW = effMargins.left() + effMargins.right();
-    const double totalMarginH = effMargins.top() + effMargins.bottom();
 
     QSizeF pageSizeMm = m_pageSizeMm;
-    if (!m_hasPageSizeOverride && ps.widthMm > 0.0 && ps.heightMm > 0.0) {
+    const bool infiniteAutoCrop = (ps.canvasMode == PageSettings::CanvasMode::Infinite && !m_hasPageSizeOverride);
+    if (infiniteAutoCrop) {
+        pageSizeMm = QSizeF(
+            sceneBoundsMm.width() + effMargins.left() + effMargins.right(),
+            sceneBoundsMm.height() + effMargins.top() + effMargins.bottom()
+        );
+    } else if (!m_hasPageSizeOverride && ps.widthMm > 0.0 && ps.heightMm > 0.0) {
         pageSizeMm = QSizeF(ps.widthMm, ps.heightMm);
     }
+    const double totalMarginW = effMargins.left() + effMargins.right();
+    const double totalMarginH = effMargins.top() + effMargins.bottom();
     if (m_hasOrientationOverride && m_landscape != (pageSizeMm.width() > pageSizeMm.height())) {
         pageSizeMm.transpose();
     }
@@ -207,6 +226,14 @@ void PdfExporter::setExportOptions(const QVariantMap& options) {
         m_landscape = options["landscape"].toBool();
         m_hasOrientationOverride = true;
     }
+    if (options.contains("cropMarginPt")) {
+        const double v = options["cropMarginPt"].toDouble();
+        if (std::isfinite(v) && v >= 0.0) m_cropMarginPtOverride = v;
+    }
+}
+
+void PdfExporter::setCropMarginPt(double pt) {
+    m_cropMarginPtOverride = (std::isfinite(pt) && pt >= 0.0) ? pt : -1.0;
 }
 
 void PdfExporter::setPageSize(const QSizeF& sizeMm) {
@@ -242,8 +269,21 @@ bool SvgExporter::exportToBuffer(const RenderScene& scene, QByteArray& outBytes)
     clearError();
     outBytes.clear();
     
-    // Get scene bounds in millimeters
+    // Get scene bounds in millimeters (+ tight-crop margin in Infinite mode)
     QRectF sceneBoundsMm = scene.mmBounds();
+    if (!hasValidSceneBounds(sceneBoundsMm)) {
+        setError(QStringLiteral("Cannot export empty or invalid scene bounds to SVG"));
+        return false;
+    }
+    double padMm = 0.0;
+    if (m_cropMarginPtOverride >= 0.0) {
+        padMm = m_cropMarginPtOverride * (25.4 / 72.0);
+    } else if (scene.pageSettings().canvasMode == PageSettings::CanvasMode::Infinite) {
+        padMm = 6.0 * (25.4 / 72.0);
+    }
+    if (padMm > 0.0) {
+        sceneBoundsMm = sceneBoundsMm.marginsAdded(QMarginsF(padMm, padMm, padMm, padMm));
+    }
     
     // Create SVG generator
     QBuffer outFile(&outBytes);
@@ -354,6 +394,14 @@ void SvgExporter::setExportOptions(const QVariantMap& options) {
     if (options.contains("textSelectable")) {
         m_textSelectable = options["textSelectable"].toBool();
     }
+    if (options.contains("cropMarginPt")) {
+        const double v = options["cropMarginPt"].toDouble();
+        if (std::isfinite(v) && v >= 0.0) m_cropMarginPtOverride = v;
+    }
+}
+
+void SvgExporter::setCropMarginPt(double pt) {
+    m_cropMarginPtOverride = (std::isfinite(pt) && pt >= 0.0) ? pt : -1.0;
 }
 
 void SvgExporter::setAddMetadata(bool add) {
@@ -385,14 +433,29 @@ QImage PngExporter::exportToImage(const RenderScene& scene) {
         return QImage();
     }
 
-    QRectF sceneBoundsPx = scene.pxBounds(m_dpi);
+    QRectF sceneBoundsMm = scene.mmBounds();
+    if (!hasValidSceneBounds(sceneBoundsMm)) {
+        setError(QStringLiteral("Cannot export empty or invalid scene bounds to PNG"));
+        return QImage();
+    }
+    double padMm = 0.0;
+    if (m_cropMarginPtOverride >= 0.0) {
+        padMm = m_cropMarginPtOverride * (25.4 / 72.0);
+    } else if (scene.pageSettings().canvasMode == PageSettings::CanvasMode::Infinite) {
+        padMm = 6.0 * (25.4 / 72.0);
+    }
+    if (padMm > 0.0) {
+        sceneBoundsMm = sceneBoundsMm.marginsAdded(QMarginsF(padMm, padMm, padMm, padMm));
+    }
+    const double mmToPx = m_dpi / 25.4;
+    QRectF sceneBoundsPx(sceneBoundsMm.left() * mmToPx, sceneBoundsMm.top() * mmToPx,
+                         sceneBoundsMm.width() * mmToPx, sceneBoundsMm.height() * mmToPx);
     const double rawW = std::ceil(sceneBoundsPx.width());
     const double rawH = std::ceil(sceneBoundsPx.height());
     if (!std::isfinite(rawW) || !std::isfinite(rawH) || rawW <= 0.0 || rawH <= 0.0) {
         setError(QStringLiteral("Cannot export empty or invalid scene bounds to PNG"));
         return QImage();
     }
-    const QRectF sceneBoundsMm = scene.mmBounds();
     constexpr double kMaxSceneMm = 352777.0; // matches 1,000,000 pt SVG ceiling
     if (sceneBoundsMm.width() > kMaxSceneMm || sceneBoundsMm.height() > kMaxSceneMm) {
         setError(QStringLiteral("PNG export dimensions exceed the supported scene limit"));
@@ -437,8 +500,9 @@ QImage PngExporter::exportToImage(const RenderScene& scene) {
     painter.setRenderHint(QPainter::TextAntialiasing);
     painter.setRenderHint(QPainter::Antialiasing);
     const double pxPerModelUnit = scene.modelToMmScale() * (paintDpi / 25.4);
+    const double scaleMm = scene.modelToMmScale() > 0.0 ? scene.modelToMmScale() : (5.08 / 1.5);
     painter.scale(pxPerModelUnit, pxPerModelUnit);
-    painter.translate(-scene.modelBounds().left(), -scene.modelBounds().top());
+    painter.translate(-sceneBoundsMm.left() / scaleMm, -sceneBoundsMm.top() / scaleMm);
     scene.paint(&painter);
     painter.restore();
     painter.end();
@@ -479,6 +543,14 @@ void PngExporter::setExportOptions(const QVariantMap& options) {
     if (options.contains("backgroundColor")) {
         m_backgroundColor = QColor(options["backgroundColor"].toString());
     }
+    if (options.contains("cropMarginPt")) {
+        const double v = options["cropMarginPt"].toDouble();
+        if (std::isfinite(v) && v >= 0.0) m_cropMarginPtOverride = v;
+    }
+}
+
+void PngExporter::setCropMarginPt(double pt) {
+    m_cropMarginPtOverride = (std::isfinite(pt) && pt >= 0.0) ? pt : -1.0;
 }
 
 void PngExporter::setResolution(int dpi) {

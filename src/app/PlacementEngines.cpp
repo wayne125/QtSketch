@@ -93,7 +93,8 @@ PlacementResult FragmentPlacementEngine::compute(const QPointF& startPos, const 
     return res;
 }
 
-PlacementResult ChainPlacementEngine::compute(const QPointF& startChem, const QPointF& currentChem, double bondLength) {
+PlacementResult ChainPlacementEngine::compute(const QPointF& startChem, const QPointF& currentChem,
+                                              double bondLength, double chainAngleDeg) {
     PlacementResult res;
     if (!std::isfinite(bondLength) || bondLength <= 0.0 ||
         !std::isfinite(startChem.x()) || !std::isfinite(startChem.y()) ||
@@ -108,8 +109,9 @@ PlacementResult ChainPlacementEngine::compute(const QPointF& startChem, const QP
     if (!std::isfinite(dist)) { res.valid = false; return res; }
     const double clampedRatio = std::clamp(std::round(dist / bondLength), 1.0, 200.0);
     const int nBonds = static_cast<int>(clampedRatio);
+    const double effAngle = std::clamp(std::isfinite(chainAngleDeg) ? chainAngleDeg : 120.0, 60.0, 150.0);
     double theta = std::atan2(dy, dx);
-    double half = PI / 6.0;
+    double half = ((180.0 - effAngle) * 0.5) * (PI / 180.0);
 
     double px = startChem.x(), py = startChem.y();
     bool havePrev = false;

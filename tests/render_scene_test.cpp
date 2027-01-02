@@ -20,6 +20,7 @@
 #include <QFileInfo>
 #include <QSvgRenderer>
 #include <QBuffer>
+#include <QRegularExpression>
 
 static int g_pass = 0, g_fail = 0;
 #define CHECK(cond, name) do { \
@@ -783,7 +784,7 @@ int main(int argc, char** argv) {
             CHECK(vertical.modelBounds().right() > 1.0 && vertical.modelBounds().left() > -0.45,
                   "the bounds follow the text to its side of the arrow");
         }
-        // Double bond: second line 0.18 from the first and 15% shorter at each end, as on the canvas.
+        // Double bond: second line 18% of bond length (0.27) from the first and 15% shorter at each end.
         auto twoCarbons = [&](int order, int aam, const QString& label) {
             RenderPrimitives p;
             AtomPrim a0; a0.id = 1; a0.x = 0.0; a0.y = 0.0; a0.element = label; a0.label = label; a0.aam = aam;
@@ -797,9 +798,9 @@ int main(int argc, char** argv) {
             RenderScene s2;
             s2.build(twoCarbons(2, 0, QStringLiteral("C")), style, page);
             const QImage img = painter300.exportToImage(s2);
-            CHECK(inkAt(s2, img, 0.75, 0.18) && inkAt(s2, img, 0.28, 0.18) && inkAt(s2, img, 1.22, 0.18),
-                  "the second line of a double bond lies 0.18 from the first");
-            CHECK(!inkAt(s2, img, 0.14, 0.18) && !inkAt(s2, img, 1.36, 0.18),
+            CHECK(inkAt(s2, img, 0.75, 0.27) && inkAt(s2, img, 0.28, 0.27) && inkAt(s2, img, 1.22, 0.27),
+                  "the second line of a double bond lies 0.27 (18% of 1.5) from the first");
+            CHECK(!inkAt(s2, img, 0.14, 0.27) && !inkAt(s2, img, 1.36, 0.27),
                   "the second line of a double bond is shortened at both ends");
         }
         // Map numbers are exported; R/S labels and attachment-point marks are not.
@@ -1062,6 +1063,215 @@ int main(int argc, char** argv) {
                         stAngle * 180.0 / pi, minToBond * 180.0 / pi, toMap * 180.0 / pi);
             CHECK(minToBond > 30.0 * pi / 180.0 && toMap > 30.0 * pi / 180.0,
                   "stereo group marker of a mapped centre avoids bonds and the map number");
+        }
+
+        // Phase 1a WYSIWYG style tokens: bondSpacingPct, boldWidthPt, hashSpacingPt, CarbonDisplay, ColorMode, Infinite crop
+        {
+            DrawingStyle wideStyle = style;
+            wideStyle.bondSpacingPct = 25.0; // 0.25 * 1.5 = 0.375
+            RenderScene sWide;
+            sWide.build(twoCarbons(2, 0, QStringLiteral("C")), wideStyle, page);
+            const QImage wideImg = painter300.exportToImage(sWide);
+            CHECK(inkAt(sWide, wideImg, 0.75, 0.375) && !inkAt(sWide, wideImg, 0.75, 0.27),
+                  "bondSpacingPct=25 shifts second double-bond line to 0.375 model units");
+
+            RenderPrimitives wedgePrims;
+            AtomPrim wa0; wa0.id = 1; wa0.x = 0.0; wa0.y = 0.0; wa0.element = "C"; wa0.label = "C";
+            AtomPrim wa1; wa1.id = 2; wa1.x = 1.5; wa1.y = 0.0; wa1.element = "C"; wa1.label = "C";
+            BondPrim wb; wb.id = 1; wb.begin = 1; wb.end = 2; wb.type = 1; wb.stereo = 1;
+            wedgePrims.atoms = {wa0, wa1};
+            wedgePrims.bonds.append(wb);
+            DrawingStyle thinW = style; thinW.boldWidthPt = 1.2;
+            DrawingStyle thickW = style; thickW.boldWidthPt = 4.0;
+            RenderScene sThinW, sThickW;
+            sThinW.build(wedgePrims, thinW, page);
+            sThickW.build(wedgePrims, thickW, page);
+            auto darkCount = [](const QImage& im) {
+                int c = 0;
+                for (int y = 0; y < im.height(); ++y)
+                    for (int x = 0; x < im.width(); ++x)
+                        if (qGray(im.pixel(x, y)) < 128) ++c;
+                return c;
+            };
+            CHECK(darkCount(painter300.exportToImage(sThickW)) > darkCount(painter300.exportToImage(sThinW)),
+                  "boldWidthPt=4.0 paints thicker wedge than boldWidthPt=1.2");
+
+            wedgePrims.bonds[0].stereo = 6; // hash
+            DrawingStyle denseH = style; denseH.hashSpacingPt = 1.5;
+            DrawingStyle sparseH = style; sparseH.hashSpacingPt = 4.5;
+            RenderScene sDenseH, sSparseH;
+            sDenseH.build(wedgePrims, denseH, page);
+            sSparseH.build(wedgePrims, sparseH, page);
+            CHECK(painter300.exportToImage(sDenseH) != painter300.exportToImage(sSparseH),
+                  "hashSpacingPt alters rendered hash bond output");
+
+            // CarbonDisplay: Skeletal vs TerminalMethyl vs AllCarbons
+            RenderPrimitives chain;
+            for (int i = 0; i < 3; ++i) {
+                AtomPrim ca; ca.id = i + 1; ca.x = i * 1.5; ca.y = (i % 2 == 0 ? 0.0 : 0.8);
+                ca.element = "C"; ca.label = "C"; ca.implicitHCount = (i == 1 ? 2 : 3); ca.degree = (i == 1 ? 2 : 1);
+                chain.atoms.append(ca);
+            }
+            chain.bonds.append(BondPrim{1, 1, 2, 1, 0});
+            chain.bonds.append(BondPrim{2, 2, 3, 1, 0});
+            DrawingStyle stSkel = style; stSkel.carbonDisplay = DrawingStyle::CarbonDisplay::Skeletal;
+            DrawingStyle stTerm = style; stTerm.carbonDisplay = DrawingStyle::CarbonDisplay::TerminalMethyl;
+            DrawingStyle stAll = style; stAll.carbonDisplay = DrawingStyle::CarbonDisplay::AllCarbons;
+            RenderScene sSkel, sTerm, sAll;
+            sSkel.build(chain, stSkel, page);
+            sTerm.build(chain, stTerm, page);
+            sAll.build(chain, stAll, page);
+            CHECK(sTerm.modelBounds().width() > sSkel.modelBounds().width() + 0.1,
+                  "TerminalMethyl expands bounds beyond Skeletal");
+            CHECK(painter300.exportToImage(sAll) != painter300.exportToImage(sTerm),
+                  "AllCarbons renders internal CH2 label unlike TerminalMethyl");
+
+            // ColorMode: CPK vs Monochrome vs CustomForeground
+            RenderPrimitives oxy;
+            AtomPrim oa0; oa0.id = 1; oa0.x = 0.0; oa0.y = 0.0; oa0.element = "C"; oa0.label = "C";
+            AtomPrim oa1; oa1.id = 2; oa1.x = 1.5; oa1.y = 0.0; oa1.element = "O"; oa1.label = "O"; oa1.implicitHCount = 1; oa1.color = QStringLiteral("#FF0D0D");
+            oxy.atoms = {oa0, oa1};
+            oxy.bonds.append(BondPrim{1, 1, 2, 1, 0});
+            DrawingStyle stCpk = style; stCpk.setColorMode(DrawingStyle::ColorMode::CPK);
+            DrawingStyle stMono = style; stMono.setColorMode(DrawingStyle::ColorMode::Monochrome);
+            DrawingStyle stCustom = style; stCustom.setColorMode(DrawingStyle::ColorMode::CustomForeground);
+            stCustom.customForegroundHex = QStringLiteral("#0055AA");
+            RenderScene sCpk, sMono, sCustom;
+            sCpk.build(oxy, stCpk, page);
+            sMono.build(oxy, stMono, page);
+            sCustom.build(oxy, stCustom, page);
+            const QImage cpkImg = painter300.exportToImage(sCpk);
+            const QImage monoImg = painter300.exportToImage(sMono);
+            const QImage customImg = painter300.exportToImage(sCustom);
+            auto countRed = [](const QImage& im) {
+                int r = 0;
+                for (int y = 0; y < im.height(); ++y)
+                    for (int x = 0; x < im.width(); ++x) {
+                        const QColor c = im.pixelColor(x, y);
+                        if (c.red() > 140 && c.green() < 90 && c.blue() < 90) ++r;
+                    }
+                return r;
+            };
+            int bluePx = 0;
+            for (int y = 0; y < customImg.height(); ++y)
+                for (int x = 0; x < customImg.width(); ++x) {
+                    const QColor c = customImg.pixelColor(x, y);
+                    if (c.blue() > 120 && c.red() < 60) ++bluePx;
+                }
+            CHECK(countRed(cpkImg) > 0, "CPK mode renders oxygen in red");
+            CHECK(countRed(monoImg) == 0, "Monochrome mode renders oxygen without red pixels");
+            CHECK(bluePx > 0 && countRed(customImg) == 0, "CustomForeground mode renders in custom blue #0055AA without red pixels");
+
+            // Infinite canvas tight-crops PDF MediaBox instead of full A4
+            PageSettings infPage = page;
+            infPage.canvasMode = PageSettings::CanvasMode::Infinite;
+            RenderScene sPaged, sInf;
+            sPaged.build(oxy, style, page);
+            sInf.build(oxy, style, infPage);
+            const QString pagedPdf = dir.filePath("paged.pdf");
+            const QString infPdf = dir.filePath("infinite.pdf");
+            PdfExporter pdfExp;
+            pdfExp.setCropMarginPt(6.0);
+            CHECK(pdfExp.exportToFile(sPaged, pagedPdf) && pdfExp.exportToFile(sInf, infPdf),
+                  "Paged and Infinite PDF exports succeed");
+            auto pdfBoxArea = [](const QString& path) -> double {
+                QFile f(path);
+                if (!f.open(QIODevice::ReadOnly)) return -1.0;
+                const QString text = QString::fromLatin1(f.readAll());
+                const QRegularExpression re(QStringLiteral("/MediaBox\\s*\\[\\s*([\\d.\\-]+)\\s+([\\d.\\-]+)\\s+([\\d.\\-]+)\\s+([\\d.\\-]+)\\s*\\]"));
+                const auto m = re.match(text);
+                if (!m.hasMatch()) return -1.0;
+                return (m.captured(3).toDouble() - m.captured(1).toDouble()) *
+                       (m.captured(4).toDouble() - m.captured(2).toDouble());
+            };
+            const double pagedArea = pdfBoxArea(pagedPdf);
+            const double infArea = pdfBoxArea(infPdf);
+            CHECK(pagedArea > 0.0 && infArea > 0.0 && infArea < pagedArea * 0.2,
+                  "Infinite canvas PDF tightly crops MediaBox compared to A4 Paged PDF");
+
+            // #26: Infinite PDF applies 6.0 pt crop margin once (+12.0 pt total per axis), not twice
+            auto pdfBoxSize = [](const QString& path) -> QSizeF {
+                QFile f(path);
+                if (!f.open(QIODevice::ReadOnly)) return QSizeF(-1, -1);
+                const QString text = QString::fromLatin1(f.readAll());
+                const QRegularExpression re(QStringLiteral("/MediaBox\\s*\\[\\s*([\\d.\\-]+)\\s+([\\d.\\-]+)\\s+([\\d.\\-]+)\\s+([\\d.\\-]+)\\s*\\]"));
+                const auto m = re.match(text);
+                if (!m.hasMatch()) return QSizeF(-1, -1);
+                return QSizeF(m.captured(3).toDouble() - m.captured(1).toDouble(),
+                              m.captured(4).toDouble() - m.captured(2).toDouble());
+            };
+            const QSizeF infPt = pdfBoxSize(infPdf);
+            const double expectW = sInf.mmBounds().width() * (72.0 / 25.4) + 12.0;
+            const double expectH = sInf.mmBounds().height() * (72.0 / 25.4) + 12.0;
+            CHECK(std::abs(infPt.width() - expectW) <= 1.0 && std::abs(infPt.height() - expectH) <= 1.0,
+                  "Infinite PDF applies 6 pt crop margin once per side");
+
+            // #29: atomFontBold uses bold font metrics for contracted S-group pill bounds
+            RenderPrimitives sgPrims;
+            SgroupPrim sg; sg.id = 1; sg.label = QStringLiteral("COOCH2CH3"); sg.x = 0.0; sg.y = 0.0; sg.attachAtomId = -1;
+            sgPrims.sgroups.append(sg);
+            DrawingStyle regSt = style; regSt.atomFontBold = false; regSt.setAtomFontSizePt(24.0);
+            DrawingStyle boldSt = style; boldSt.atomFontBold = true; boldSt.setAtomFontSizePt(24.0);
+            RenderScene sReg, sBold;
+            sReg.build(sgPrims, regSt, page);
+            sBold.build(sgPrims, boldSt, page);
+            QImage ptDev(1, 1, QImage::Format_ARGB32);
+            ptDev.setDotsPerMeterX(qRound(72.0 / 0.0254));
+            ptDev.setDotsPerMeterY(qRound(72.0 / 0.0254));
+            QFont fReg(regSt.fontFamily); fReg.setPointSizeF(24.0); fReg.setBold(false);
+            QFont fBold(boldSt.fontFamily); fBold.setPointSizeF(24.0); fBold.setBold(true);
+            const double ptToModel = (25.4 / 72.0) / style.modelToMmScale;
+            const double strokePad = (style.lineWidth * 0.7071 + 0.25) * ptToModel;
+            const double expectRegW = QFontMetricsF(fReg, &ptDev).size(Qt::TextSingleLine, sg.label).width() * ptToModel + 1.6 + 2.0 * strokePad;
+            const double expectBoldW = QFontMetricsF(fBold, &ptDev).size(Qt::TextSingleLine, sg.label).width() * ptToModel + 1.6 + 2.0 * strokePad;
+            CHECK(std::abs(sReg.modelBounds().width() - expectRegW) < 1e-4 &&
+                  std::abs(sBold.modelBounds().width() - expectBoldW) < 1e-4 &&
+                  (expectBoldW <= expectRegW || sBold.modelBounds().width() > sReg.modelBounds().width()),
+                  "atomFontBold measures S-group pill modelBounds with bold font metrics");
+            if (expectBoldW <= expectRegW) {
+                std::printf("  (note: font '%s' regular=%.4f bold=%.4f)\n", qPrintable(fReg.family()), expectRegW, expectBoldW);
+            }
+
+            // #30: hollow-triangle arrow renders cleanly and differs from filled-triangle
+            RenderPrimitives arFilled, arHollow;
+            RxnArrowPrim af; af.id = 1; af.p1x = 0.0; af.p1y = 0.0; af.p2x = 4.0; af.p2y = 0.0; af.mode = QStringLiteral("filled-triangle");
+            RxnArrowPrim ah = af; ah.mode = QStringLiteral("hollow-triangle");
+            arFilled.rxnArrows.append(af);
+            arHollow.rxnArrows.append(ah);
+            RenderScene sArF, sArH;
+            sArF.build(arFilled, style, page);
+            sArH.build(arHollow, style, page);
+            const QImage imgArF = painter300.exportToImage(sArF);
+            const QImage imgArH = painter300.exportToImage(sArH);
+            CHECK(!imgArH.isNull() && imgArH != imgArF,
+                  "hollow-triangle arrow renders distinctly from filled-triangle");
+
+            // Empty scene with Infinite crop margin must be rejected before padding creates fake bounds.
+            RenderPrimitives emptyPrims;
+            RenderScene emptyScene;
+            PageSettings emptyInfPage = page;
+            emptyInfPage.canvasMode = PageSettings::CanvasMode::Infinite;
+            emptyScene.build(emptyPrims, style, emptyInfPage);
+            PdfExporter emptyPdf;
+            SvgExporter emptySvg;
+            PngExporter emptyPng;
+            QByteArray tmpBuf;
+            CHECK(!emptyPdf.exportToBuffer(emptyScene, tmpBuf) &&
+                  !emptySvg.exportToBuffer(emptyScene, tmpBuf) &&
+                  emptyPng.exportToImage(emptyScene).isNull(),
+                  "empty Infinite scene rejected by PDF/SVG/PNG exporters before crop margin padding");
+
+            // Bracket modelBounds include half-stroke padding on left/right/top/bottom.
+            RenderPrimitives brPrims;
+            BracketPrim bp; bp.minX = 0.0; bp.minY = 0.0; bp.maxX = 2.0; bp.maxY = 2.0;
+            brPrims.brackets.append(bp);
+            RenderScene brScene;
+            brScene.build(brPrims, style, page);
+            const double brPad = style.bracketPaddingPt * ptToModel;
+            const double brHalfStroke = style.lineWidth * ptToModel / 2.0;
+            CHECK(brScene.modelBounds().left() <= -brPad - brHalfStroke + 1e-6 &&
+                  brScene.modelBounds().right() >= 2.0 + brPad + brHalfStroke - 1e-6,
+                  "bracket modelBounds include bracket padding and half stroke width");
         }
     }
 

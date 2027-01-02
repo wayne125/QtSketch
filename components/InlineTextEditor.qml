@@ -37,13 +37,9 @@ Item {
     signal commitRequested()
     signal cancelRequested()
 
-    readonly property real pixelFontSize: TextFormatting.effectivePixelSize(
-        fontSizePt,
-        Theme.baseFontSize,
-        canvas ? canvas.scale : 1.0,
-        Theme.fontSizeMin,
-        Theme.fontSizeMax
-    )
+    readonly property real pixelFontSize: canvas
+        ? Math.max(1, fontSizePt * canvas.ptToCanvasPx)
+        : TextFormatting.effectivePixelSize(fontSizePt, Theme.baseFontSize, 1.0, Theme.fontSizeMin, Theme.fontSizeMax)
 
     readonly property point anchorCanvas: canvas ? canvas.chemToCanvas(chemX, chemY) : Qt.point(0, 0)
 
@@ -277,7 +273,7 @@ Item {
         selectionColor: Theme.accentLight
         selectedTextColor: Theme.textPrimary
         font.family: root.fontFamily
-        font.pixelSize: Math.max(5, Math.round(root.pixelFontSize))
+        font.pixelSize: Math.max(1, Math.round(root.pixelFontSize))
         font.bold: root.isBold
         font.italic: root.isItalic
         font.underline: root.isUnderline

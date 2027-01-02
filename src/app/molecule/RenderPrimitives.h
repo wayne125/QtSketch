@@ -17,6 +17,7 @@
 // shape these mirror exactly.
 
 #include "EditableMolecule.h"
+#include "DrawingStyle.h"
 #include <QString>
 #include <QList>
 #include <QByteArray>
@@ -30,6 +31,7 @@ struct AtomPrim {
     int charge = 0, isotope = 0, radical = 0, explicitValence = -1, aam = 0;
     int attachmentPoints = 0;   // bit N-1 set if this atom is attachment-point order N (V2000 M APO); NOT r-group-specific -- shared by R-group and SUP-template attachment atoms alike, wraps EditableMolecule::atomAttachmentOrder
     int stereoType = 0, stereoGroup = 0, atomicNum = 0, implicitHCount = 0;
+    int degree = 0;
     double atomicMass = 0;
     QString stereoLabel, cipLabel;
     bool isRGroup = false, hOnLeft = false, isAtomList = false, atomListNot = false;
@@ -128,7 +130,8 @@ struct RenderPrimitives {
 
 class RenderPrimitiveBuilder {
 public:
-    static RenderPrimitives build(const EditableMolecule& mol, bool showExplicitH, double bondLength = 1.5);
+    static RenderPrimitives build(const EditableMolecule& mol, bool showExplicitH, double bondLength = 1.5,
+                                  DrawingStyle::CarbonDisplay carbonDisplay = DrawingStyle::CarbonDisplay::Skeletal);
 };
 
 #endif // RENDERPRIMITIVES_H

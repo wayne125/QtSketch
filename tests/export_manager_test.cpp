@@ -199,6 +199,30 @@ int main(int argc, char** argv) {
             QFile::remove(defaultPath);
         }
 
+        std::printf("--- Test 5d: showExplicitH option propagates to drawingStyle ---\n");
+        {
+            const QString hOffPath = tempDir.filePath("test_explicit_h_off.png");
+            const QString hOnPath = tempDir.filePath("test_explicit_h_on.png");
+            QVariantMap optsOff;
+            optsOff["showExplicitH"] = false;
+            QVariantMap optsOn;
+            optsOn["showExplicitH"] = true;
+            QSignalSpy spyOff(&manager, &ExportManager::exportFinished);
+            manager.exportToFile(benzeneMolfile, QUrl::fromLocalFile(hOffPath), "png", optsOff);
+            CHECK(waitForExport(manager, spyOff, 10000) && spyOff.takeFirst()[0].toBool(),
+                  "export with showExplicitH=false succeeded");
+            QSignalSpy spyOn(&manager, &ExportManager::exportFinished);
+            manager.exportToFile(benzeneMolfile, QUrl::fromLocalFile(hOnPath), "png", optsOn);
+            CHECK(waitForExport(manager, spyOn, 10000) && spyOn.takeFirst()[0].toBool(),
+                  "export with showExplicitH=true succeeded");
+            const QImage imgOff(hOffPath);
+            const QImage imgOn(hOnPath);
+            CHECK(!imgOff.isNull() && !imgOn.isNull() && imgOn != imgOff,
+                  "showExplicitH=true changes rendered benzene PNG versus false");
+            QFile::remove(hOffPath);
+            QFile::remove(hOnPath);
+        }
+
         // Test 6: unsupported format
         std::printf("--- Test 6: exportToFile with unsupported format ---\n");
         QString bogusPath = tempDir.filePath("test_export.bogus");

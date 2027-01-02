@@ -29,12 +29,19 @@ static void test_pageSizes() {
     QJSEngine js;
     CHECK(load(js, QStringLiteral("PageSizes.js")), "PageSizes.js loads");
     CHECK(run(js, "nameFor(210, 297)") == QLatin1String("A4"), "210 x 297 is A4");
-    CHECK(run(js, "nameFor(215.9, 279.4)") == QLatin1String("Letter"), "215.9 x 279.4 is Letter");
+    CHECK(run(js, "nameFor(215.9, 279.4)") == QLatin1String("US Letter"), "215.9 x 279.4 is US Letter");
+    CHECK(run(js, "sizeMm('Letter').w === 215.9 && sizeMm('Letter').h === 279.4") == QLatin1String("true"),
+          "legacy Letter alias resolves to US Letter");
     CHECK(run(js, "nameFor(297, 210)").isEmpty(), "a landscape page is not reported as the portrait one");
     CHECK(run(js, "nameFor(180, 120)").isEmpty(), "a custom page has no name");
+    CHECK(run(js, "basePresetFor(215.9, 279.4)") == QLatin1String("US Letter"), "basePresetFor matches portrait US Letter");
+    CHECK(run(js, "basePresetFor(279.4, 215.9)") == QLatin1String("US Letter"), "basePresetFor matches rotated US Letter");
+    CHECK(run(js, "basePresetFor(190.5, 338.67)") == QLatin1String("16:9 Slide"), "basePresetFor matches rotated 16:9 Slide");
+    CHECK(run(js, "basePresetFor(180, 120)").isEmpty(), "basePresetFor returns empty for custom dimensions");
     CHECK(run(js, "label(297, 210)") == QLatin1String("A4 landscape"), "label of a landscape page");
+    CHECK(run(js, "label(190.5, 338.67)") == QLatin1String("16:9 Slide portrait"), "label of rotated landscape preset uses portrait");
     CHECK(run(js, "label(180, 120.5)") == QString::fromUtf8("180 × 120.5 mm"), "label of a custom page");
-    CHECK(run(js, "names().length === 4 && names().every(n => nameFor(sizeMm(n).w, sizeMm(n).h) === n)") == QLatin1String("true"),
+    CHECK(run(js, "names().length === 8 && names().every(n => nameFor(sizeMm(n).w, sizeMm(n).h) === n)") == QLatin1String("true"),
           "every name gives a size that has that name");
 }
 
@@ -265,6 +272,8 @@ static void test_textFormatting() {
           "toggleFormulaSubscripts toggles formula subscripts back to ASCII");
     CHECK(run(js, "insertAtSelection('H2O', 3, 3, ' →').text") == QString::fromUtf8("H2O →"),
           "insertAtSelection inserts snippet cleanly");
+    CHECK(run(js, "effectiveFontSizePt(null, 10.5) === 10.5 && formatFontSizePt(10) === '10' && formatFontSizePt(10.5) === '10.5' && formatFontSizePt(11.4) === '11.4'") == QLatin1String("true"),
+          "effectiveFontSizePt and formatFontSizePt preserve fractional point sizes");
     CHECK(run(js, "Math.abs(effectivePixelSize(20, 7.6, 1.0, 8.0, 24.0) - 16.0) < 1e-6") == QLatin1String("true"),
           "effectivePixelSize scales linearly from 10pt baseline");
     CHECK(run(js, "cssFontString(true, true, 12, 'Times New Roman')") == QLatin1String("italic bold 12px \"Times New Roman\", sans-serif"),

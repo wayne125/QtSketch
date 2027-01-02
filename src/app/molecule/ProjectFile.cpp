@@ -527,24 +527,11 @@ QJsonObject ProjectFile::toJson(const EditableMolecule& molecule,
     json[kChemistry] = chemistry;
     
     // Drawing style
-    QJsonObject style;
-    style[kBondLength] = drawingStyle.bondLength;
-    style[kLineWidth] = drawingStyle.lineWidth;
-    style[kFontFamily] = drawingStyle.fontFamily;
-    style[kFontSize] = drawingStyle.fontSize;
-    style[kMonochrome] = drawingStyle.monochrome;
-    json[kDrawingStyle] = style;
-    
+    json[kDrawingStyle] = drawingStyle.toJson();
+
     // Page settings
-    QJsonObject page;
-    page[kWidthMm] = pageSettings.widthMm;
-    page[kHeightMm] = pageSettings.heightMm;
-    page[kMarginLeftMm] = pageSettings.marginLeftMm;
-    page[kMarginRightMm] = pageSettings.marginRightMm;
-    page[kMarginTopMm] = pageSettings.marginTopMm;
-    page[kMarginBottomMm] = pageSettings.marginBottomMm;
-    json[kPageSettings] = page;
-    
+    json[kPageSettings] = pageSettings.toJson();
+
     // Fixed physical scale
     json[kModelToMmScale] = drawingStyle.modelToMmScale;
     
@@ -959,67 +946,27 @@ bool ProjectFile::fromJson(const QJsonObject& json,
     }
 
     // Load drawing style (reset to defaults first so reused documents don't leak stale settings)
-    drawingStyle = DrawingStyle::defaults();
-    if (json.contains(kDrawingStyle)) {
-        QJsonObject style = json[kDrawingStyle].toObject();
-        // used as divisors later; ignore non-positive or non-numeric values
-        if (style.contains(kBondLength)) {
-            const double v = style[kBondLength].toDouble();
-            if (std::isfinite(v) && v > 0.0) drawingStyle.bondLength = v;
-        }
-        if (style.contains(kLineWidth)) {
-            const double lw = style[kLineWidth].toDouble();
-            if (std::isfinite(lw) && lw > 0.0) drawingStyle.lineWidth = lw;
-        }
-        if (style.contains(kFontFamily)) {
-            drawingStyle.fontFamily = style[kFontFamily].toString();
-        }
-        if (style.contains(kFontSize)) {
-            const int fs = style[kFontSize].toInt();
-            if (fs > 0) drawingStyle.fontSize = fs;
-        }
-        if (style.contains(kMonochrome)) {
-            drawingStyle.monochrome = style[kMonochrome].toBool();
-        }
-    }
+    const bool hasStyleObj = json.contains(kDrawingStyle);
+    const QJsonObject styleObj = hasStyleObj ? json[kDrawingStyle].toObject() : QJsonObject();
+    drawingStyle = hasStyleObj ? DrawingStyle::fromJson(styleObj, DrawingStyle::defaults())
+                               : DrawingStyle::defaults();
 
     // Compute modelToMmScale even when kDrawingStyle is omitted
     const double fileScale = json.contains(kModelToMmScale) ? json[kModelToMmScale].toDouble() : 0.0;
+    const double nestedScale = (hasStyleObj && styleObj.contains(QStringLiteral("modelToMmScale")))
+        ? styleObj[QStringLiteral("modelToMmScale")].toDouble() : 0.0;
     if (std::isfinite(fileScale) && fileScale > 0.0) {
         drawingStyle.modelToMmScale = fileScale;
-    } else if (json.contains(kDrawingStyle)) {
+    } else if (std::isfinite(nestedScale) && nestedScale > 0.0) {
+        drawingStyle.modelToMmScale = nestedScale;
+    } else if (drawingStyle.bondLength > 0.0 && std::isfinite(drawingStyle.bondLength)) {
         drawingStyle.modelToMmScale = 5.08 / drawingStyle.bondLength;
     }
-    
+
     // Load page settings
-    pageSettings = PageSettings::defaults();
-    if (json.contains(kPageSettings)) {
-        QJsonObject page = json[kPageSettings].toObject();
-        if (page.contains(kWidthMm)) {
-            const double v = page[kWidthMm].toDouble();
-            if (std::isfinite(v) && v > 0.0) pageSettings.widthMm = v;
-        }
-        if (page.contains(kHeightMm)) {
-            const double v = page[kHeightMm].toDouble();
-            if (std::isfinite(v) && v > 0.0) pageSettings.heightMm = v;
-        }
-        if (page.contains(kMarginLeftMm)) {
-            const double v = page[kMarginLeftMm].toDouble();
-            if (std::isfinite(v) && v >= 0.0) pageSettings.marginLeftMm = v;
-        }
-        if (page.contains(kMarginRightMm)) {
-            const double v = page[kMarginRightMm].toDouble();
-            if (std::isfinite(v) && v >= 0.0) pageSettings.marginRightMm = v;
-        }
-        if (page.contains(kMarginTopMm)) {
-            const double v = page[kMarginTopMm].toDouble();
-            if (std::isfinite(v) && v >= 0.0) pageSettings.marginTopMm = v;
-        }
-        if (page.contains(kMarginBottomMm)) {
-            const double v = page[kMarginBottomMm].toDouble();
-            if (std::isfinite(v) && v >= 0.0) pageSettings.marginBottomMm = v;
-        }
-    }
+    pageSettings = json.contains(kPageSettings)
+        ? PageSettings::fromJson(json[kPageSettings].toObject(), PageSettings::defaults())
+        : PageSettings::defaults();
     
     // Load E/Z intent: use 0-based `ezIntentByOrd`
     if (json.contains(kEzIntentByOrd)) {

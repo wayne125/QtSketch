@@ -269,6 +269,10 @@ public:
     // Compute the centroid of all atoms (for use as scaling center)
     // Returns (0,0) if no atoms exist
     QPointF computeCentroid() const;
+    // Centre used for a whole-drawing rescale: the atom centroid when there are atoms,
+    // otherwise the bounding-box centre of the extension geometry (texts, arrows, pluses,
+    // multitail arrows, images, brackets), otherwise (0,0).
+    QPointF computeScaleCenter() const;
     
     int bondOrder(BondId id) const;
     bool bondEndpoints(BondId id, AtomId& a, AtomId& b) const;

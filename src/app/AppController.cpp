@@ -166,10 +166,10 @@ bool AppController::handleDragEnd() {
     return false;
 }
 
-void AppController::updateChainPreview(double startChemX, double startChemY, double currentChemX, double currentChemY, double bondLength) {
+void AppController::updateChainPreview(double startChemX, double startChemY, double currentChemX, double currentChemY, double bondLength, double chainAngleDeg) {
     if (!m_v8) return;
     PlacementResult result = ChainPlacementEngine::compute(
-        QPointF(startChemX, startChemY), QPointF(currentChemX, currentChemY), bondLength);
+        QPointF(startChemX, startChemY), QPointF(currentChemX, currentChemY), bondLength, chainAngleDeg);
 
     QVariantMap overlay = m_v8->overlayState();
     QVariantList pAtoms;

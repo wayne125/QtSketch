@@ -15,10 +15,13 @@
 
 namespace {
     QFont resolveTextPrimFont(const TextPrim& text, const DrawingStyle& style) {
-        const QString family = !text.fontFamily.isEmpty() ? text.fontFamily : style.fontFamily;
+        const QString fallbackFamily = !style.captionFontFamily.trimmed().isEmpty()
+            ? style.captionFontFamily : style.fontFamily;
+        const QString family = !text.fontFamily.isEmpty() ? text.fontFamily : fallbackFamily;
+        const double fallbackPt = style.captionFontSizePt > 0.0
+            ? style.captionFontSizePt : style.effectiveAtomFontSizePt();
         const double pt = (std::isfinite(text.fontSize) && text.fontSize > 0.0)
-            ? text.fontSize
-            : static_cast<double>(style.fontSize > 0 ? style.fontSize : 10);
+            ? text.fontSize : fallbackPt;
         QFont font(family);
         font.setPointSizeF(pt);
         font.setBold(text.bold);
@@ -30,36 +33,21 @@ namespace {
     // Constants for rendering
     const double kMmPerInch = 25.4;
     const double kPtsPerInch = 72.0;
-    const double kDefaultDPI = 72.0;
-    
-    // Bond length constants (from chem-core.js)
-    const double kStandardBondLength = 1.5;  // model units
-    // Second line of a double bond, as on the canvas: StyleSheets.qml doubleBondSpacing over
-    // baseBondLength (0.18 in every sheet but RSC), and 15% shorter at each end (MoleculeLayer.qml).
-    const double kBondSpacing = 0.18;
     const double kDoubleBondShrink = 0.15;
-    const double kBondLineWidth = 0.6;  // points
-    
+
     // Atom rendering
     const double kSgroupPillRadius = 0.8;
     const double kRGroupCircleRadius = 0.7;
-    
-    // Arrow rendering
-    const double kArrowheadSize = 0.5;
-    const double kEquilibriumHeadSize = 0.4;  // 0.8 of a normal head, as on the canvas
-    const double kArrowLineWidth = 0.6;
-    const double kPlusSignSize = 0.6;
 
     // Head of an arrow that ends at `tip`: one wing, the tip, the other wing. The wings are pulled
     // back along the shaft, so nothing extends past the end point (matches MoleculeLayer.qml).
-    // Filled heads draw it as a polygon, open heads as a line.
-    QPolygonF arrowheadPolygon(const QPointF& tip, const QPointF& from, double size) {
+    QPolygonF arrowheadPolygon(const QPointF& tip, const QPointF& from, double headLen, double headHalfW) {
         QPointF dir = tip - from;
         const double length = std::hypot(dir.x(), dir.y());
         if (length < 0.001) return {};
         dir /= length;
-        const QPointF back = tip - dir * size;
-        const QPointF wing = QPointF(-dir.y(), dir.x()) * (size * 0.6);
+        const QPointF back = tip - dir * headLen;
+        const QPointF wing = QPointF(-dir.y(), dir.x()) * headHalfW;
         return QPolygonF() << back + wing << tip << back - wing;
     }
 
@@ -77,6 +65,10 @@ namespace {
         return mode == QStringLiteral("equilibrium-FF") || mode == QStringLiteral("equilibrium-FH");
     }
 
+    double bracketLipArm(const QRectF& rect, double lipRatio) {
+        return std::clamp(rect.height() * lipRatio, 0.08, std::max(0.12, rect.width() * 0.45));
+    }
+
     // Short crossbar of a retrosynthetic arrow, 25% along the shaft, perpendicular to it.
     QLineF retroCrossbar(const QPointF& p1, const QPointF& p2, double halfLen) {
         const QPointF d = p2 - p1;
@@ -88,53 +80,46 @@ namespace {
     }
 
     // Open V head stroked from wing to apex to wing.
-    void drawOpenArrowhead(QPainter* painter, const QPointF& tip, const QPointF& from, double size) {
-        const QPolygonF head = arrowheadPolygon(tip, from, size);
+    void drawOpenArrowhead(QPainter* painter, const QPointF& tip, const QPointF& from,
+                           double headLen, double headHalfW) {
+        const QPolygonF head = arrowheadPolygon(tip, from, headLen, headHalfW);
         if (head.size() != 3) return;
         painter->save();
         painter->setBrush(Qt::NoBrush);
         painter->drawPolyline(head);
         painter->restore();
     }
-    
-    // Bracket rendering
-    const double kBracketPadding = 0.3;
-    const double kBracketLineWidth = 0.6;
 
-    // Wedge/hash stereo bond rendering. wedgeTaperRatio mirrors the live
-    // canvas's own constant (MoleculeLayer.qml / StyleSheets.qml -- 0.139 is
-    // the value shared by every built-in style sheet except RSC's 0.128) and
-    // is a ratio of the bond's own length, so it is scale-invariant and
-    // carries over to model-unit space unchanged. The live canvas instead
-    // picks its hash count from a style-sheet pixel-spacing constant
-    // calibrated for screen space at a given zoom; that constant has no
-    // well-defined equivalent in model-unit export space, so a fixed count
-    // is used here instead -- still a genuine tapered fan, just not
-    // length-adaptive the way the live canvas's is.
-    const double kWedgeTaperRatio = 0.139;
-    const int kHashCount = 6;
     // Theme.wavyWaveSpacing and the usual StyleSheets wavyAmplitude, in points.
     const double kWavySpacingPt = 5.0;
     const double kWavyAmplitudePt = 1.44;
 
-    // Mirrors LabelLayer.qml / MoleculeLayer.qml skeletal-formula convention:
-    // plain uncharged/unlabelled skeletal carbons ("C") omit their element text
-    // so C-C bonds meet cleanly at vertices instead of being hidden under "C",
-    // and left-facing heteroatom groups (e.g. -OH, -NH2) place hydrogens on the left.
-    QString effectiveAtomLabel(const AtomPrim& atom) {
+    QString effectiveAtomLabel(const AtomPrim& atom, const DrawingStyle& style) {
         if (atom.isSgroup) return {};
-        if (atom.element == QStringLiteral("C")
-            && atom.label == QStringLiteral("C")
+        const bool isPlainCarbon =
+            atom.element == QStringLiteral("C")
             && atom.charge == 0
             && atom.isotope <= 0
             && atom.radical <= 0
             && atom.explicitValence < 0
-            && atom.attachmentPoints <= 0) {
-            return {};
+            && atom.attachmentPoints <= 0;
+        if (isPlainCarbon && atom.label == QStringLiteral("C")) {
+            const bool showByMode =
+                style.carbonDisplay == DrawingStyle::CarbonDisplay::AllCarbons ||
+                (style.carbonDisplay == DrawingStyle::CarbonDisplay::TerminalMethyl && atom.degree == 1) ||
+                style.showExplicitH;
+            if (!showByMode) return {};
+            QString out = QStringLiteral("C");
+            if (atom.implicitHCount > 0) {
+                const QString hPart = (atom.implicitHCount == 1)
+                    ? QStringLiteral("H")
+                    : (QStringLiteral("H") + QString::number(atom.implicitHCount));
+                out = atom.hOnLeft ? (hPart + out) : (out + hPart);
+            }
+            return out;
         }
         if (atom.hOnLeft && atom.implicitHCount > 0
             && !atom.isAtomList && !atom.isRGroup
-            && atom.element != QStringLiteral("C")
             && atom.element != QStringLiteral("H")) {
             const QString hPart = (atom.implicitHCount == 1)
                 ? QStringLiteral("H")
@@ -227,12 +212,16 @@ bool RenderScene::build(const RenderPrimitives& prims,
     
     // Set up fonts
     m_requestedFontFamily = drawingStyle.fontFamily;
-    
-    // Try to create the font
-    m_regularFont = QFont(m_requestedFontFamily, drawingStyle.fontSize);
-    m_boldFont = QFont(m_requestedFontFamily, drawingStyle.fontSize, QFont::Bold);
+    const double atomPt = drawingStyle.effectiveAtomFontSizePt();
+
+    m_regularFont = QFont(m_requestedFontFamily);
+    m_regularFont.setPointSizeF(atomPt);
+    m_regularFont.setBold(false);
+    m_boldFont = QFont(m_requestedFontFamily);
+    m_boldFont.setPointSizeF(atomPt);
+    m_boldFont.setBold(true);
     m_mapFont = m_regularFont;
-    m_mapFont.setPointSizeF(drawingStyle.fontSize * 0.7);
+    m_mapFont.setPointSizeF(atomPt * 0.7);
     
     // Check if font family was substituted
     QFontInfo regularInfo(m_regularFont);
@@ -285,18 +274,19 @@ bool RenderScene::build(const RenderPrimitives& prims,
     };
     for (const AtomPrim& atom : m_prims.atoms) {
         if (atom.isSgroup) continue;
-        const QString visLabel = effectiveAtomLabel(atom);
-        const double halfLabelPt = visLabel.isEmpty() ? 0.0 : measureText(visLabel).width() / 2;
+        const QString visLabel = effectiveAtomLabel(atom, m_drawingStyle);
+        const QSizeF labelSz = visLabel.isEmpty() ? QSizeF() : measureText(visLabel, m_drawingStyle.atomFontBold);
+        const double halfLabelPt = labelSz.width() / 2;
         if (!visLabel.isEmpty())
-            includeBox(atom.x, atom.y, measureText(visLabel));
+            includeBox(atom.x, atom.y, labelSz);
         // Charge and isotope, placed above atom.y (-Y in Y-down canvas/model coordinates, matching paintAtoms).
-        const double superY = atom.y - m_regularFontMetrics.ascent() / 2 * ptToModelUnits;
+        const double superY = atom.y - atomFontMetrics().ascent() / 2 * ptToModelUnits;
         if (atom.charge != 0) {
-            const QSizeF sz = measureText(QString(std::abs(atom.charge), atom.charge > 0 ? '+' : '-'));
+            const QSizeF sz = measureText(QString(std::abs(atom.charge), atom.charge > 0 ? '+' : '-'), m_drawingStyle.atomFontBold);
             includeBox(atom.x + (halfLabelPt + sz.width() / 2) * ptToModelUnits, superY, sz);
         }
         if (atom.isotope > 0) {
-            const QSizeF sz = measureText(QString::number(atom.isotope));
+            const QSizeF sz = measureText(QString::number(atom.isotope), m_drawingStyle.atomFontBold);
             includeBox(atom.x - (halfLabelPt + sz.width() / 2) * ptToModelUnits, superY, sz);
         }
         if (atom.aam > 0) {
@@ -304,7 +294,7 @@ bool RenderScene::build(const RenderPrimitives& prims,
             includeBox(atom.x + at.x(), atom.y + at.y(),
                        m_mapFontMetrics.size(Qt::TextSingleLine, QString::number(atom.aam)));
         }
-        if ((atom.stereoType == 2 || atom.stereoType == 3) && !atom.stereoLabel.isEmpty()) {
+        if (m_drawingStyle.showStereoLabels && (atom.stereoType == 2 || atom.stereoType == 3) && !atom.stereoLabel.isEmpty()) {
             const QPointF at = stereoLabelOffsetPt(atom) * ptToModelUnits;
             includeBox(atom.x + at.x(), atom.y + at.y(),
                        m_mapFontMetrics.size(Qt::TextSingleLine, atom.stereoLabel));
@@ -315,7 +305,7 @@ bool RenderScene::build(const RenderPrimitives& prims,
         }
         if (atom.radical > 0 && ptToModelUnits > 0.0) {
             const double dotR = std::max(0.035, 1.5 * ptToModelUnits);
-            const double dotY = atom.y - (m_regularFontMetrics.height() * 0.5 + 2.0) * ptToModelUnits - dotR;
+            const double dotY = atom.y - (atomFontMetrics().height() * 0.5 + 2.0) * ptToModelUnits - dotR;
             double halfSpan = dotR;
             if (atom.radical == 101 || atom.radical == 2) {
                 halfSpan = dotR * 2.1;
@@ -326,7 +316,7 @@ bool RenderScene::build(const RenderPrimitives& prims,
         }
     }
     for (const SgroupPrim& sg : m_prims.sgroups) {
-        const QSizeF labelModel = measureText(sg.label) * ptToModelUnits;
+        const QSizeF labelModel = measureText(sg.label, m_drawingStyle.atomFontBold) * ptToModelUnits;
         const double halfW = labelModel.width() * 0.5 + kSgroupPillRadius;
         const double halfH = std::max(labelModel.height() * 0.5, kSgroupPillRadius);
         includeRect(sg.x - halfW, sg.y - halfH, sg.x + halfW, sg.y + halfH);
@@ -368,38 +358,45 @@ bool RenderScene::build(const RenderPrimitives& prims,
         includeRect(img.x, img.y, img.x + img.w, img.y + img.h);
     }
     for (const BracketPrim& br : m_prims.brackets) {
-        includeRect(br.minX - kBracketPadding, br.minY - kBracketPadding,
-                    br.maxX + kBracketPadding, br.maxY + kBracketPadding);
+        const double pad = m_drawingStyle.bracketPaddingPt * ptToModelUnits;
+        const double halfStroke = m_drawingStyle.lineWidth * ptToModelUnits / 2.0;
+        QRectF rect(br.minX, br.minY, br.maxX - br.minX, br.maxY - br.minY);
+        rect = rect.marginsAdded(QMarginsF(pad, pad, pad, pad));
+        const double arm = bracketLipArm(rect, m_drawingStyle.bracketLipRatio);
+        includeRect(rect.left() - halfStroke, rect.top() - halfStroke,
+                    rect.right() + halfStroke, rect.bottom() + halfStroke);
+        includeRect(rect.left() + arm + halfStroke, rect.top() - halfStroke,
+                    rect.right() - arm - halfStroke, rect.bottom() + halfStroke);
     }
+    const double arrowHeadLen = m_drawingStyle.arrowHeadLengthPt * ptToModelUnits;
+    const double arrowHeadHalfW = m_drawingStyle.arrowHeadWidthPt * ptToModelUnits;
+    const double arrowHalfStroke = m_drawingStyle.lineWidth * ptToModelUnits / 2.0;
     for (const RxnArrowPrim& arrow : m_prims.rxnArrows) {
         includePoint(arrow.p1x, arrow.p1y);
         includePoint(arrow.p2x, arrow.p2y);
-        // Arrowhead tip and wing vertices, plus outline stroke.
         const QPointF d(arrow.p2x - arrow.p1x, arrow.p2y - arrow.p1y);
         const double len = std::hypot(d.x(), d.y());
-        const double halfStroke = kArrowLineWidth * ptToModelUnits / 2.0;
         const bool curved = arrow.mode == QStringLiteral("curved-mechanism") && arrow.hasCurvature;
         const bool equilibrium = isEquilibriumMode(arrow.mode);
         const QPointF p1(arrow.p1x, arrow.p1y);
         const QPointF p2(arrow.p2x, arrow.p2y);
         const QPointF ctrl(arrow.curvatureX, arrow.curvatureY);
         auto includeHead = [&](const QPointF& tipPt, const QPointF& fromPt) {
-            for (const QPointF& vertex : arrowheadPolygon(tipPt, fromPt, kArrowheadSize)) {
-                includeRect(vertex.x() - halfStroke, vertex.y() - halfStroke,
-                            vertex.x() + halfStroke, vertex.y() + halfStroke);
+            for (const QPointF& vertex : arrowheadPolygon(tipPt, fromPt, arrowHeadLen, arrowHeadHalfW)) {
+                includeRect(vertex.x() - arrowHalfStroke, vertex.y() - arrowHalfStroke,
+                            vertex.x() + arrowHalfStroke, vertex.y() + arrowHalfStroke);
             }
         };
         if (curved) {
-            includeRect(ctrl.x() - halfStroke, ctrl.y() - halfStroke,
-                        ctrl.x() + halfStroke, ctrl.y() + halfStroke);
+            includeRect(ctrl.x() - arrowHalfStroke, ctrl.y() - arrowHalfStroke,
+                        ctrl.x() + arrowHalfStroke, ctrl.y() + arrowHalfStroke);
             includeHead(p2, ctrl);
         }
         if (len > 1e-9) {
             if (!curved) includeHead(p2, p1);
             if (equilibrium) includeHead(p1, p2);
             if (arrow.mode == QStringLiteral("retrosynthetic")) {
-                // A very short arrow has no crossbar; its null line would add (0,0).
-                const QLineF bar = retroCrossbar(p1, p2, kArrowheadSize * 0.625);
+                const QLineF bar = retroCrossbar(p1, p2, arrowHeadHalfW * 1.1);
                 if (!bar.isNull()) {
                     includePoint(bar.x1(), bar.y1());
                     includePoint(bar.x2(), bar.y2());
@@ -417,7 +414,7 @@ bool RenderScene::build(const RenderPrimitives& prims,
         includeText(arrow.conditionsBelow, false);
     }
     for (const RxnPlusPrim& plus : m_prims.rxnPluses) {
-        const double r = kPlusSignSize * 0.5 + kArrowLineWidth * ptToModelUnits * 0.5;
+        const double r = m_drawingStyle.rxnPlusSizePt * ptToModelUnits + arrowHalfStroke;
         includeRect(plus.x - r, plus.y - r, plus.x + r, plus.y + r);
     }
     for (const MultitailArrowPrim& ma : m_prims.multitailArrows) {
@@ -428,12 +425,10 @@ bool RenderScene::build(const RenderPrimitives& prims,
             const double tipY = ma.headY + ma.headOffsetY;
             includePoint(tipX, tipY);
             const QPolygonF head = arrowheadPolygon(QPointF(tipX, tipY), QPointF(ma.headX, ma.headY),
-                                                    kArrowheadSize);
-            // The default bevel join stays within half a pen width of the vertices.
-            const double halfStroke = kArrowLineWidth * ptToModelUnits / 2;
+                                                    arrowHeadLen, arrowHeadHalfW);
             for (const QPointF& vertex : head) {
-                includeRect(vertex.x() - halfStroke, vertex.y() - halfStroke,
-                            vertex.x() + halfStroke, vertex.y() + halfStroke);
+                includeRect(vertex.x() - arrowHalfStroke, vertex.y() - arrowHalfStroke,
+                            vertex.x() + arrowHalfStroke, vertex.y() + arrowHalfStroke);
             }
         }
         for (const QPointF& tail : ma.tails) {
@@ -464,7 +459,7 @@ bool RenderScene::build(const RenderPrimitives& prims,
             const QPointF d = p1 - p0;
             const double len = std::hypot(d.x(), d.y());
             if (len > 1e-9) {
-                const double w = kWedgeTaperRatio * len;
+                const double w = std::min(m_drawingStyle.boldWidthPt * ptToModelUnits, 0.4 * len);
                 const QPointF n(d.y() / len * w, -d.x() / len * w);
                 includePoint(p1.x() + n.x(), p1.y() + n.y());
                 includePoint(p1.x() - n.x(), p1.y() - n.y());
@@ -640,25 +635,41 @@ void RenderScene::paint(QPainter* painter) const {
     painter->restore();
 }
 
+QColor RenderScene::primaryStrokeColor() const {
+    if (m_drawingStyle.effectiveColorMode() == DrawingStyle::ColorMode::CustomForeground) {
+        const QColor custom(m_drawingStyle.customForegroundHex);
+        if (custom.isValid()) return custom;
+    }
+    return Qt::black;
+}
+
+QFont RenderScene::atomFont() const {
+    return m_drawingStyle.atomFontBold ? m_boldFont : m_regularFont;
+}
+
+const QFontMetricsF& RenderScene::atomFontMetrics() const {
+    return m_drawingStyle.atomFontBold ? m_boldFontMetrics : m_regularFontMetrics;
+}
+
 void RenderScene::paintAtoms(QPainter* painter, double ptToModel) const {
     if (m_prims.atoms.isEmpty()) return;
 
     const double lineWidth = m_drawingStyle.lineWidth * ptToModel;
-    const bool monochrome = m_drawingStyle.monochrome;
-    
-    for (const AtomPrim& atom : m_prims.atoms) {
-        if (atom.isSgroup) {
-            // S-group contracted atoms are handled in paintSGroups
-            continue;
-        }
-        
-        const QPointF pos(atom.x, atom.y);
-        const QString visLabel = effectiveAtomLabel(atom);
+    const DrawingStyle::ColorMode colorMode = m_drawingStyle.effectiveColorMode();
+    const QColor fgColor = primaryStrokeColor();
+    const QFont aFont = atomFont();
+    const QFontMetricsF& aMetrics = atomFontMetrics();
 
-        // Draw R-group circle behind R-group atom label so the label text remains legible
+    for (const AtomPrim& atom : m_prims.atoms) {
+        if (atom.isSgroup) continue;
+
+        const QPointF pos(atom.x, atom.y);
+        const QString visLabel = effectiveAtomLabel(atom, m_drawingStyle);
+
         if (atom.isRGroup) {
             painter->save();
-            const QColor badgeColor = monochrome ? Qt::black : QColor(QStringLiteral("#7B68EE"));
+            const QColor badgeColor = (colorMode == DrawingStyle::ColorMode::CPK)
+                ? QColor(QStringLiteral("#7B68EE")) : fgColor;
             painter->setBrush(Qt::white);
             painter->setPen(QPen(badgeColor, lineWidth));
             const double radius = kRGroupCircleRadius * 0.5;
@@ -666,42 +677,34 @@ void RenderScene::paintAtoms(QPainter* painter, double ptToModel) const {
             painter->restore();
         }
 
-        // Draw atom label
+        const QColor atomColor = (colorMode == DrawingStyle::ColorMode::CPK)
+            ? (atom.isRGroup ? QColor(QStringLiteral("#7B68EE"))
+                             : (!atom.color.isEmpty() ? QColor(atom.color) : fgColor))
+            : fgColor;
+
         if (!visLabel.isEmpty()) {
             painter->save();
-            QColor color = monochrome
-                ? Qt::black
-                : (atom.isRGroup ? QColor(QStringLiteral("#7B68EE"))
-                                 : (!atom.color.isEmpty() ? QColor(atom.color) : Qt::black));
-            painter->setPen(QPen(color, lineWidth));
-            drawLabel(painter, m_regularFont, pos, visLabel, Qt::AlignHCenter | Qt::AlignVCenter);
+            painter->setPen(QPen(atomColor, lineWidth));
+            drawLabel(painter, aFont, pos, visLabel, Qt::AlignHCenter | Qt::AlignVCenter);
             painter->restore();
         }
 
-        // Charge and isotope sit at the label's upper corners.
-        const double halfLabelPt = visLabel.isEmpty() ? 0.0 : measureText(visLabel).width() / 2;
-        const double superPt = -m_regularFontMetrics.ascent() / 2;
-        
-        // Draw charge, isotope, radical markers
+        const double halfLabelPt = visLabel.isEmpty() ? 0.0 : measureText(visLabel, m_drawingStyle.atomFontBold).width() / 2;
+        const double superPt = -aMetrics.ascent() / 2;
+
         if (atom.charge != 0) {
-            // Draw charge marker
             painter->save();
-            QString chargeStr;
-            if (atom.charge > 0) {
-                chargeStr = QString(atom.charge, '+');
-            } else {
-                chargeStr = QString(-atom.charge, '-');
-            }
-            drawLabel(painter, m_regularFont, pos, chargeStr, Qt::AlignLeft | Qt::AlignVCenter,
+            painter->setPen(atomColor);
+            const QString chargeStr = QString(std::abs(atom.charge), atom.charge > 0 ? '+' : '-');
+            drawLabel(painter, aFont, pos, chargeStr, Qt::AlignLeft | Qt::AlignVCenter,
                       QPointF(halfLabelPt, superPt));
             painter->restore();
         }
-        
+
         if (atom.isotope > 0) {
-            // Draw isotope number
             painter->save();
-            QString isoStr = QString::number(atom.isotope);
-            drawLabel(painter, m_regularFont, pos, isoStr, Qt::AlignRight | Qt::AlignVCenter,
+            painter->setPen(atomColor);
+            drawLabel(painter, aFont, pos, QString::number(atom.isotope), Qt::AlignRight | Qt::AlignVCenter,
                       QPointF(-halfLabelPt, superPt));
             painter->restore();
         }
@@ -709,21 +712,19 @@ void RenderScene::paintAtoms(QPainter* painter, double ptToModel) const {
         if (atom.aam > 0) {
             // Atom-map number, small and beside the atom.
             painter->save();
-            painter->setPen(monochrome ? QColor(Qt::black) : QColor(QStringLiteral("#B7540A"))); // Theme.badgeAam
+            painter->setPen((colorMode == DrawingStyle::ColorMode::CPK) ? QColor(QStringLiteral("#B7540A")) : fgColor);
             drawLabel(painter, m_mapFont, pos, QString::number(atom.aam),
                       Qt::AlignHCenter | Qt::AlignVCenter, mapNumberOffsetPt(atom));
             painter->restore();
         }
-        paintStereoGroupLabel(painter, atom, monochrome);
+        paintStereoGroupLabel(painter, atom, colorMode);
 
         if (atom.radical > 0) {
             painter->save();
-            const QColor rColor = monochrome ? Qt::black
-                                             : (!atom.color.isEmpty() ? QColor(atom.color) : Qt::black);
             painter->setPen(Qt::NoPen);
-            painter->setBrush(rColor);
+            painter->setBrush(atomColor);
             const double dotR = std::max(0.035, 1.5 * ptToModel);
-            const double dotY = pos.y() - (m_regularFontMetrics.height() * 0.5 + 2.0) * ptToModel - dotR;
+            const double dotY = pos.y() - (aMetrics.height() * 0.5 + 2.0) * ptToModel - dotR;
             if (atom.radical == 102 || atom.radical == 1) {
                 painter->drawEllipse(QPointF(pos.x(), dotY), dotR, dotR);
             } else if (atom.radical == 101 || atom.radical == 2) {
@@ -742,7 +743,7 @@ void RenderScene::paintAtoms(QPainter* painter, double ptToModel) const {
 
 QPointF RenderScene::stereoLabelOffsetPt(const AtomPrim& atom) const {
     const QSizeF sz = m_mapFontMetrics.size(Qt::TextSingleLine, atom.stereoLabel);
-    const double basePt = std::max(sz.width(), sz.height()) * 0.55 + m_regularFontMetrics.height() * 0.45 + 2.0;
+    const double basePt = std::max(sz.width(), sz.height()) * 0.55 + atomFontMetrics().height() * 0.45 + 2.0;
     QPointF base = mapNumberOffsetPt(atom);
     const double len = std::hypot(base.x(), base.y());
     if (atom.aam > 0 && len > 1e-6) {
@@ -759,10 +760,10 @@ QPointF RenderScene::stereoLabelOffsetPt(const AtomPrim& atom) const {
     return QPointF(0.0, basePt);
 }
 
-void RenderScene::paintStereoGroupLabel(QPainter* painter, const AtomPrim& atom, bool monochrome) const {
-    if ((atom.stereoType != 2 && atom.stereoType != 3) || atom.stereoLabel.isEmpty()) return;
+void RenderScene::paintStereoGroupLabel(QPainter* painter, const AtomPrim& atom, DrawingStyle::ColorMode colorMode) const {
+    if (!m_drawingStyle.showStereoLabels || (atom.stereoType != 2 && atom.stereoType != 3) || atom.stereoLabel.isEmpty()) return;
     painter->save();
-    painter->setPen(monochrome ? QColor(Qt::black) : QColor(QStringLiteral("#005FB8")));
+    painter->setPen((colorMode == DrawingStyle::ColorMode::CPK) ? QColor(QStringLiteral("#005FB8")) : primaryStrokeColor());
     drawLabel(painter, m_mapFont, QPointF(atom.x, atom.y), atom.stereoLabel,
               Qt::AlignHCenter | Qt::AlignVCenter, stereoLabelOffsetPt(atom));
     painter->restore();
@@ -793,18 +794,19 @@ QPointF RenderScene::mapNumberOffsetPt(const AtomPrim& atom) const {
     const double gapPt = 2.0;
 
     // Half size of what is drawn at the atom itself, on the side the number goes to.
-    const QString label = effectiveAtomLabel(atom);
-    double halfW = label.isEmpty() ? 0.0 : measureText(label).width() / 2;
-    double halfH = label.isEmpty() ? 0.0 : m_regularFontMetrics.ascent() / 2;
+    const QString label = effectiveAtomLabel(atom, m_drawingStyle);
+    const QFontMetricsF& aMetrics = atomFontMetrics();
+    double halfW = label.isEmpty() ? 0.0 : measureText(label, m_drawingStyle.atomFontBold).width() / 2;
+    double halfH = label.isEmpty() ? 0.0 : aMetrics.ascent() / 2;
     if (atom.charge != 0 && dir.x() > 0.0 && dir.y() < 0.3) {
-        halfW += measureText(QString(std::abs(atom.charge), atom.charge > 0 ? '+' : '-')).width();
-        halfH = m_regularFontMetrics.ascent();
+        halfW += measureText(QString(std::abs(atom.charge), atom.charge > 0 ? '+' : '-'), m_drawingStyle.atomFontBold).width();
+        halfH = aMetrics.ascent();
     }
     if (atom.isotope > 0 && dir.x() < 0.0 && dir.y() < 0.3) {
-        halfW += measureText(QString::number(atom.isotope)).width();
-        halfH = m_regularFontMetrics.ascent();
+        halfW += measureText(QString::number(atom.isotope), m_drawingStyle.atomFontBold).width();
+        halfH = aMetrics.ascent();
     }
-    if (atom.radical > 0 && dir.y() < 0.0) halfH = m_regularFontMetrics.height() / 2 + 6.0; // dots above the label
+    if (atom.radical > 0 && dir.y() < 0.0) halfH = aMetrics.height() / 2 + 6.0;
     if (atom.isRGroup && m_modelToMmScale > 0.0) {
         const double radiusPt = kRGroupCircleRadius * 0.5 * m_modelToMmScale * kPtsPerInch / kMmPerInch;
         halfW = std::max(halfW, radiusPt);
@@ -823,11 +825,12 @@ void RenderScene::paintBonds(QPainter* painter, double ptToModel) const {
     if (m_prims.bonds.isEmpty()) return;
 
     const double lineWidth = m_drawingStyle.lineWidth * ptToModel;
-    const bool monochrome = m_drawingStyle.monochrome;
     const double bondLength = m_drawingStyle.bondLength;
-    
+    const QColor color = primaryStrokeColor();
+    const double padPt = std::max(0.0, m_drawingStyle.marginWidthPt);
+    const QFontMetricsF& aMetrics = atomFontMetrics();
+
     for (const BondPrim& bond : m_prims.bonds) {
-        // Get atom positions
         QPointF startPos, endPos;
         QString startLabel, endLabel;
         bool startFound = false, endFound = false;
@@ -835,17 +838,16 @@ void RenderScene::paintBonds(QPainter* painter, double ptToModel) const {
         for (const AtomPrim& atom : m_prims.atoms) {
             if (atom.id == bond.begin && atom.isSgroup == bond.beginIsSgroup) {
                 startPos = QPointF(atom.x, atom.y);
-                startLabel = effectiveAtomLabel(atom);
+                startLabel = effectiveAtomLabel(atom, m_drawingStyle);
                 startFound = true;
             }
             if (atom.id == bond.end && atom.isSgroup == bond.endIsSgroup) {
                 endPos = QPointF(atom.x, atom.y);
-                endLabel = effectiveAtomLabel(atom);
+                endLabel = effectiveAtomLabel(atom, m_drawingStyle);
                 endFound = true;
             }
         }
 
-        // Also check synthetic sgroup atoms
         if (!startFound || !endFound) {
             for (const SgroupPrim& sg : m_prims.sgroups) {
                 if (!startFound && bond.beginIsSgroup && sg.id == bond.begin) {
@@ -858,17 +860,14 @@ void RenderScene::paintBonds(QPainter* painter, double ptToModel) const {
                 }
             }
         }
-        
+
         if (!startFound || !endFound) continue;
 
-        // Stop the bond at the edge of a label box so it does not cross the text.
-        // Returns the fraction of the bond hidden under the label.
         const QPointF d = endPos - startPos;
         auto hidden = [&](const QString& label) {
             if (label.isEmpty()) return 0.0;
-            const double padPt = 1.0;
-            const double hw = (measureText(label).width() / 2 + padPt) * ptToModel;
-            const double hh = (m_regularFontMetrics.ascent() / 2 + padPt) * ptToModel;
+            const double hw = (measureText(label, m_drawingStyle.atomFontBold).width() / 2 + padPt) * ptToModel;
+            const double hh = (aMetrics.ascent() / 2 + padPt) * ptToModel;
             const double tx = std::abs(d.x()) > 1e-9 ? hw / std::abs(d.x()) : 1e9;
             const double ty = std::abs(d.y()) > 1e-9 ? hh / std::abs(d.y()) : 1e9;
             return std::min(tx, ty);
@@ -881,56 +880,48 @@ void RenderScene::paintBonds(QPainter* painter, double ptToModel) const {
 
         painter->save();
 
-        // Determine bond color
-        QColor color = monochrome ? Qt::black : Qt::black;
-
         if (bond.stereo == 1) {
-            // Wedge bond (up): a filled triangle, narrow at the begin atom and
-            // widening toward the end atom -- matches the live canvas's own
-            // wedge geometry (MoleculeLayer.qml), not a thick solid line.
-            QPointF d = endPos - startPos;
-            double len = std::sqrt(d.x() * d.x() + d.y() * d.y());
-            double w = kWedgeTaperRatio * len;
-            QPointF n = (len > 1e-9) ? QPointF(d.y() / len * w, -d.x() / len * w) : QPointF();
+            const QPointF bd = endPos - startPos;
+            const double len = std::hypot(bd.x(), bd.y());
+            const double w = std::min(m_drawingStyle.boldWidthPt * ptToModel, 0.4 * len);
+            const QPointF n = (len > 1e-9) ? QPointF(bd.y() / len * w, -bd.x() / len * w) : QPointF();
             QPolygonF wedge;
             wedge << startPos << (endPos + n) << (endPos - n);
             painter->setPen(Qt::NoPen);
             painter->setBrush(color);
             painter->drawPolygon(wedge);
         } else if (bond.stereo == 6) {
-            // Hash bond (down): a fan of perpendicular marks widening toward
-            // the end atom -- matches the live canvas's own hash geometry,
-            // not a thick dashed line.
-            QPointF d = endPos - startPos;
-            double len = std::sqrt(d.x() * d.x() + d.y() * d.y());
-            double maxW = kWedgeTaperRatio * len;
+            const QPointF bd = endPos - startPos;
+            const double len = std::hypot(bd.x(), bd.y());
+            const double maxW = std::min(m_drawingStyle.boldWidthPt * ptToModel, 0.4 * len);
+            const double spacingModel = std::max(0.5, m_drawingStyle.hashSpacingPt) * ptToModel;
+            const int numHashes = spacingModel > 1e-9
+                ? std::clamp(static_cast<int>(std::lround(len / spacingModel)), 2, 200)
+                : 6;
             painter->setPen(QPen(color, lineWidth));
-            for (int j = 1; j <= kHashCount; ++j) {
-                double t = double(j) / kHashCount;
-                QPointF c = startPos + d * t;
-                double hw = t * maxW;
-                QPointF hn = (len > 1e-9) ? QPointF(d.y() / len * hw, -d.x() / len * hw) : QPointF();
+            for (int j = 1; j <= numHashes; ++j) {
+                const double t = double(j) / numHashes;
+                const QPointF c = startPos + bd * t;
+                const double hw = t * maxW;
+                const QPointF hn = (len > 1e-9) ? QPointF(bd.y() / len * hw, -bd.x() / len * hw) : QPointF();
                 painter->drawLine(c + hn, c - hn);
             }
         } else if (bond.stereo == 3 || bond.stereo == 4) {
-            // Wavy bond (unspecified configuration): the same alternating curves as the live
-            // canvas (MoleculeLayer.qml).
-            const QPointF d = endPos - startPos;
-            const double len = std::hypot(d.x(), d.y());
+            const QPointF bd = endPos - startPos;
+            const double len = std::hypot(bd.x(), bd.y());
             const int waves = ptToModel > 0.0
                 ? std::clamp(static_cast<int>(len / (kWavySpacingPt * ptToModel)), 2, 200) : 2;
             const double amp = kWavyAmplitudePt * ptToModel;
-            const QPointF n = (len > 1e-9) ? QPointF(d.y() / len * amp, -d.x() / len * amp) : QPointF();
+            const QPointF n = (len > 1e-9) ? QPointF(bd.y() / len * amp, -bd.x() / len * amp) : QPointF();
             QPainterPath path(startPos);
             for (int j = 0; j < waves; ++j) {
-                path.quadTo(startPos + d * ((j + 0.5) / waves) + (j % 2 == 0 ? n : -n),
-                            startPos + d * (double(j + 1) / waves));
+                path.quadTo(startPos + bd * ((j + 0.5) / waves) + (j % 2 == 0 ? n : -n),
+                            startPos + bd * (double(j + 1) / waves));
             }
             painter->setPen(QPen(color, lineWidth));
             painter->setBrush(Qt::NoBrush);
             painter->drawPath(path);
         } else {
-            // Plain, double, or triple bond: unchanged QPen-based line(s).
             QPen pen(color, lineWidth);
             painter->setPen(pen);
             painter->drawLine(startPos, endPos);
@@ -948,8 +939,8 @@ void RenderScene::paintBonds(QPainter* painter, double ptToModel) const {
                 painter->drawLine(startPos + offset + cut, endPos + offset - cut);
             }
             if (bond.type == 3) {
-                QPointF offset1 = computeDoubleBondOffset(startPos, endPos, bondLength);
-                QPointF offset2 = -offset1;
+                const QPointF offset1 = computeDoubleBondOffset(startPos, endPos, bondLength);
+                const QPointF offset2 = -offset1;
                 painter->drawLine(startPos + offset1, endPos + offset1);
                 painter->drawLine(startPos + offset2, endPos + offset2);
             }
@@ -961,30 +952,24 @@ void RenderScene::paintBonds(QPainter* painter, double ptToModel) const {
 
 QPointF RenderScene::computeDoubleBondOffset(const QPointF& start, const QPointF& end, double bondLength) const {
     QPointF dir = end - start;
-    double length = std::sqrt(dir.x() * dir.x() + dir.y() * dir.y());
+    const double length = std::hypot(dir.x(), dir.y());
     if (length < 0.001) return QPointF();
-    
-    // Normalize
     dir /= length;
-    
-    // Perpendicular direction (rotated 90 degrees)
-    QPointF perp(-dir.y(), dir.x());
-    
-    // Scale by spacing
-    return perp * kBondSpacing;
+    const QPointF perp(-dir.y(), dir.x());
+    const double spacingPct = std::clamp(m_drawingStyle.bondSpacingPct, 5.0, 40.0);
+    const double refLen = (std::isfinite(bondLength) && bondLength > 0.0) ? bondLength : 1.5;
+    return perp * ((spacingPct / 100.0) * refLen);
 }
 
 void RenderScene::paintRings(QPainter* painter, double ptToModel) const {
     if (m_prims.rings.isEmpty()) return;
 
     const double lineWidth = m_drawingStyle.lineWidth * ptToModel;
-    const bool monochrome = m_drawingStyle.monochrome;
-    
+    const QColor color = primaryStrokeColor();
+
     for (const RingPrim& ring : m_prims.rings) {
         if (ring.hasBondType4) {
-            // Draw inscribed aromatic ring circle (matching MoleculeLayer.qml's 0.65 * radius)
             painter->save();
-            QColor color = monochrome ? Qt::black : Qt::black;
             painter->setPen(QPen(color, lineWidth));
             painter->setBrush(Qt::NoBrush);
             const double r = ring.radius * 0.65;
@@ -996,44 +981,44 @@ void RenderScene::paintRings(QPainter* painter, double ptToModel) const {
 
 void RenderScene::paintSGroups(QPainter* painter, double ptToModel) const {
     if (m_prims.sgroups.isEmpty()) return;
-    
-    const bool monochrome = m_drawingStyle.monochrome;
-    
+
+    const DrawingStyle::ColorMode colorMode = m_drawingStyle.effectiveColorMode();
+    const QColor fg = primaryStrokeColor();
+    const QFont aFont = atomFont();
+
     for (const SgroupPrim& sg : m_prims.sgroups) {
         painter->save();
-        
-        // Draw sgroup pill
-        QColor bgColor = QColor(200, 200, 200);  // Light gray
-        QColor textColor = Qt::black;
-        
-        if (monochrome) {
+
+        QColor bgColor = QColor(200, 200, 200);
+        QColor textColor = fg;
+        if (colorMode == DrawingStyle::ColorMode::Monochrome) {
             bgColor = Qt::black;
             textColor = Qt::white;
+        } else if (colorMode == DrawingStyle::ColorMode::CustomForeground) {
+            bgColor = fg;
+            textColor = Qt::white;
         }
-        
+
         painter->setBrush(bgColor);
         painter->setPen(Qt::NoPen);
-        
-        // Calculate pill size based on label
-        QSizeF labelSize = measureText(sg.label) * ptToModel;
+
+        const QSizeF labelSize = measureText(sg.label, m_drawingStyle.atomFontBold) * ptToModel;
         const double pillWidth = labelSize.width() + kSgroupPillRadius * 2;
         const double pillHeight = std::max(labelSize.height(), kSgroupPillRadius * 2);
-        
-        // Draw rounded rectangle (pill)
-        QRectF pillRect(
+
+        const QRectF pillRect(
             sg.x - pillWidth / 2,
             sg.y - pillHeight / 2,
             pillWidth,
             pillHeight
         );
-        
+
         painter->drawRoundedRect(pillRect, kSgroupPillRadius, kSgroupPillRadius);
-        
-        // Draw label
+
         painter->setPen(QPen(textColor, 0.5 * ptToModel));
-        drawLabel(painter, m_regularFont, QPointF(sg.x, sg.y), sg.label,
+        drawLabel(painter, aFont, QPointF(sg.x, sg.y), sg.label,
                   Qt::AlignHCenter | Qt::AlignVCenter);
-        
+
         painter->restore();
     }
 }
@@ -1045,12 +1030,15 @@ void RenderScene::paintTexts(QPainter* painter) const {
     pointDevice.setDotsPerMeterX(qRound(kPtsPerInch / 0.0254));
     pointDevice.setDotsPerMeterY(qRound(kPtsPerInch / 0.0254));
 
+    const DrawingStyle::ColorMode colorMode = m_drawingStyle.effectiveColorMode();
+    const QColor fg = primaryStrokeColor();
+
     for (const TextPrim& text : m_prims.texts) {
         painter->save();
 
         const QFont font = resolveTextPrimFont(text, m_drawingStyle);
-        QColor penColor = Qt::black;
-        if (!m_drawingStyle.monochrome && !text.color.isEmpty()) {
+        QColor penColor = fg;
+        if (colorMode == DrawingStyle::ColorMode::CPK && !text.color.isEmpty()) {
             const QColor custom(text.color);
             if (custom.isValid()) penColor = custom;
         }
@@ -1064,7 +1052,6 @@ void RenderScene::paintTexts(QPainter* painter) const {
                                             ptFm.size(Qt::TextSingleLine, line).width());
             maxWidthPt = std::max(maxWidthPt, widthPt);
         }
-        // Top-left box anchored at (text.x, text.y); lines are 1.25x the font size apart.
         const double lineStepPt = font.pointSizeF() * 1.25;
         Qt::Alignment hAlign = Qt::AlignLeft;
         double alignOffsetXPt = 0.0;
@@ -1113,56 +1100,75 @@ void RenderScene::paintImages(QPainter* painter, double ptToModel) const {
 void RenderScene::paintRxnArrows(QPainter* painter, double ptToModel) const {
     if (m_prims.rxnArrows.isEmpty()) return;
 
-    const double arrowheadSize = kArrowheadSize;
-    const double lineWidth = kArrowLineWidth * ptToModel;
-    
+    const double headLen = m_drawingStyle.arrowHeadLengthPt * ptToModel;
+    const double headHalfW = m_drawingStyle.arrowHeadWidthPt * ptToModel;
+    const double eqLen = headLen * 0.8;
+    const double eqHalfW = headHalfW * 0.8;
+    const double lineWidth = m_drawingStyle.lineWidth * ptToModel;
+    const QColor fg = primaryStrokeColor();
+
     for (const RxnArrowPrim& arrow : m_prims.rxnArrows) {
-        QPointF p1(arrow.p1x, arrow.p1y);
-        QPointF p2(arrow.p2x, arrow.p2y);
-        
+        const QPointF p1(arrow.p1x, arrow.p1y);
+        const QPointF p2(arrow.p2x, arrow.p2y);
+
         painter->save();
-        painter->setPen(QPen(Qt::black, lineWidth));
-        painter->setBrush(Qt::black);
-        
-        // Same kinds as the canvas; an empty or unknown mode gets the default filled triangle.
-        const QString& mode = arrow.mode;
+        painter->setPen(QPen(fg, lineWidth));
+        painter->setBrush(fg);
+
+        QString mode = arrow.mode;
+        if (mode.isEmpty()) {
+            switch (m_drawingStyle.arrowHeadStyle) {
+                case DrawingStyle::ArrowHeadStyle::Open: mode = QStringLiteral("hollow-triangle"); break;
+                case DrawingStyle::ArrowHeadStyle::Angled: mode = QStringLiteral("open-angle"); break;
+                case DrawingStyle::ArrowHeadStyle::Filled:
+                default: mode = QStringLiteral("filled-triangle"); break;
+            }
+        }
         const bool curved = mode == QStringLiteral("curved-mechanism") && arrow.hasCurvature;
         const QPointF ctrl(arrow.curvatureX, arrow.curvatureY);
 
-        // Draw line
         if (curved) {
             QPainterPath shaft(p1);
             shaft.quadTo(ctrl, p2);
             painter->setBrush(Qt::NoBrush);
             painter->drawPath(shaft);
-            painter->setBrush(Qt::black);
+            painter->setBrush(fg);
         } else if (mode == QStringLiteral("curved-mechanism") || mode == QStringLiteral("open-angle")) {
             painter->drawLine(p1, p2);
+        } else if (mode == QStringLiteral("hollow-triangle")) {
+            const QLineF shaft = shortenedShaft(p1, p2, 0.0, headLen);
+            if (!shaft.isNull()) painter->drawLine(shaft);
         } else {
-            // The shaft stops inside a filled head, so its square end does not show at the tip.
             const QLineF shaft = isEquilibriumMode(mode)
-                ? shortenedShaft(p1, p2, arrowheadSize * 0.6, arrowheadSize * 0.6)
-                : shortenedShaft(p1, p2, 0.0, arrowheadSize * 0.9);
+                ? shortenedShaft(p1, p2, headLen * 0.6, headLen * 0.6)
+                : shortenedShaft(p1, p2, 0.0, headLen * 0.9);
             if (!shaft.isNull()) painter->drawLine(shaft);
         }
 
-        // Draw arrowhead(s)
         if (mode == QStringLiteral("curved-mechanism") || mode == QStringLiteral("open-angle")) {
-            drawOpenArrowhead(painter, p2, curved ? ctrl : p1, arrowheadSize);
+            drawOpenArrowhead(painter, p2, curved ? ctrl : p1, headLen, headHalfW);
+        } else if (mode == QStringLiteral("hollow-triangle")) {
+            const QPolygonF head = arrowheadPolygon(p2, p1, headLen, headHalfW);
+            if (head.size() == 3) {
+                painter->setBrush(Qt::NoBrush);
+                painter->setPen(QPen(fg, lineWidth));
+                painter->drawPolygon(head);
+                painter->setBrush(fg);
+            }
         } else if (mode == QStringLiteral("equilibrium-FF")) {
-            drawArrowhead(painter, p2, p1, kEquilibriumHeadSize);
-            drawArrowhead(painter, p1, p2, kEquilibriumHeadSize);
+            drawArrowhead(painter, p2, p1, eqLen, eqHalfW);
+            drawArrowhead(painter, p1, p2, eqLen, eqHalfW);
         } else if (mode == QStringLiteral("equilibrium-FH")) {
-            drawArrowhead(painter, p2, p1, arrowheadSize);
-            drawOpenArrowhead(painter, p1, p2, kEquilibriumHeadSize);
+            drawArrowhead(painter, p2, p1, headLen, headHalfW);
+            drawOpenArrowhead(painter, p1, p2, eqLen, eqHalfW);
         } else {
-            drawArrowhead(painter, p2, p1, arrowheadSize);
+            drawArrowhead(painter, p2, p1, headLen, headHalfW);
             if (mode == QStringLiteral("retrosynthetic")) {
-                const QLineF bar = retroCrossbar(p1, p2, arrowheadSize * 0.625);
+                const QLineF bar = retroCrossbar(p1, p2, headHalfW * 1.1);
                 if (!bar.isNull()) painter->drawLine(bar);
             }
         }
-        
+
         const QPointF mid = (p1 + p2) / 2;
         auto drawText = [&](const QString& text, bool above) {
             if (text.isEmpty()) return;
@@ -1171,7 +1177,7 @@ void RenderScene::paintRxnArrows(QPainter* painter, double ptToModel) const {
         };
         drawText(arrow.conditionsAbove, true);
         drawText(arrow.conditionsBelow, false);
-        
+
         painter->restore();
     }
 }
@@ -1179,26 +1185,16 @@ void RenderScene::paintRxnArrows(QPainter* painter, double ptToModel) const {
 void RenderScene::paintRxnPluses(QPainter* painter, double ptToModel) const {
     if (m_prims.rxnPluses.isEmpty()) return;
 
-    const double plusSize = kPlusSignSize;
-    const double lineWidth = kArrowLineWidth * ptToModel;
-    
+    const double halfSize = m_drawingStyle.rxnPlusSizePt * ptToModel;
+    const double lineWidth = m_drawingStyle.lineWidth * ptToModel;
+    const QColor fg = primaryStrokeColor();
+
     for (const RxnPlusPrim& plus : m_prims.rxnPluses) {
-        QPointF center(plus.x, plus.y);
-        double halfSize = plusSize / 2;
-        
+        const QPointF center(plus.x, plus.y);
         painter->save();
-        painter->setPen(QPen(Qt::black, lineWidth));
-        
-        // Draw plus sign
-        painter->drawLine(
-            center + QPointF(-halfSize, 0),
-            center + QPointF(halfSize, 0)
-        );
-        painter->drawLine(
-            center + QPointF(0, -halfSize),
-            center + QPointF(0, halfSize)
-        );
-        
+        painter->setPen(QPen(fg, lineWidth));
+        painter->drawLine(center + QPointF(-halfSize, 0), center + QPointF(halfSize, 0));
+        painter->drawLine(center + QPointF(0, -halfSize), center + QPointF(0, halfSize));
         painter->restore();
     }
 }
@@ -1206,31 +1202,30 @@ void RenderScene::paintRxnPluses(QPainter* painter, double ptToModel) const {
 void RenderScene::paintMultitailArrows(QPainter* painter, double ptToModel) const {
     if (m_prims.multitailArrows.isEmpty()) return;
 
-    const double lineWidth = kArrowLineWidth * ptToModel;
-    
+    const double lineWidth = m_drawingStyle.lineWidth * ptToModel;
+    const double headLen = m_drawingStyle.arrowHeadLengthPt * ptToModel;
+    const double headHalfW = m_drawingStyle.arrowHeadWidthPt * ptToModel;
+    const QColor fg = primaryStrokeColor();
+
     for (const MultitailArrowPrim& arrow : m_prims.multitailArrows) {
         const QPointF spineTop(arrow.headX, arrow.headY);
         const QPointF spineBot(arrow.headX, arrow.headY + arrow.height);
-        
+
         painter->save();
-        painter->setPen(QPen(Qt::black, lineWidth));
-        painter->setBrush(Qt::black);
-        
-        // Vertical spine
+        painter->setPen(QPen(fg, lineWidth));
+        painter->setBrush(fg);
+
         painter->drawLine(spineTop, spineBot);
-        
-        // Horizontal tails into spine
         for (const QPointF& tail : arrow.tails) {
             painter->drawLine(tail, QPointF(arrow.headX, tail.y()));
         }
 
-        // Arrow shaft + filled arrowhead from spine top to head offset
         if (arrow.headOffsetX != 0.0 || arrow.headOffsetY != 0.0) {
             const QPointF headTip(arrow.headX + arrow.headOffsetX, arrow.headY + arrow.headOffsetY);
             painter->drawLine(spineTop, headTip);
-            drawArrowhead(painter, headTip, spineTop, kArrowheadSize);
+            drawArrowhead(painter, headTip, spineTop, headLen, headHalfW);
         }
-        
+
         painter->restore();
     }
 }
@@ -1238,37 +1233,36 @@ void RenderScene::paintMultitailArrows(QPainter* painter, double ptToModel) cons
 void RenderScene::paintBrackets(QPainter* painter, double ptToModel) const {
     if (m_prims.brackets.isEmpty()) return;
 
-    const double lineWidth = kBracketLineWidth * ptToModel;
-    const double padding = kBracketPadding;
-    
+    const double lineWidth = m_drawingStyle.lineWidth * ptToModel;
+    const double padding = m_drawingStyle.bracketPaddingPt * ptToModel;
+    const QColor fg = primaryStrokeColor();
+
     for (const BracketPrim& bracket : m_prims.brackets) {
         QRectF rect(bracket.minX, bracket.minY, bracket.maxX - bracket.minX, bracket.maxY - bracket.minY);
         rect = rect.marginsAdded(QMarginsF(padding, padding, padding, padding));
-        const double arm = std::min(0.3, std::max(0.1, rect.width() * 0.15));
-        
+        const double arm = bracketLipArm(rect, m_drawingStyle.bracketLipRatio);
+
         painter->save();
-        painter->setPen(QPen(Qt::black, lineWidth));
+        painter->setPen(QPen(fg, lineWidth));
         painter->setBrush(Qt::NoBrush);
-        
-        // Left square bracket '['
+
         painter->drawLine(QPointF(rect.left() + arm, rect.top()), QPointF(rect.left(), rect.top()));
         painter->drawLine(QPointF(rect.left(), rect.top()), QPointF(rect.left(), rect.bottom()));
         painter->drawLine(QPointF(rect.left(), rect.bottom()), QPointF(rect.left() + arm, rect.bottom()));
 
-        // Right square bracket ']'
         painter->drawLine(QPointF(rect.right() - arm, rect.top()), QPointF(rect.right(), rect.top()));
         painter->drawLine(QPointF(rect.right(), rect.top()), QPointF(rect.right(), rect.bottom()));
         painter->drawLine(QPointF(rect.right(), rect.bottom()), QPointF(rect.right() - arm, rect.bottom()));
-        
+
         painter->restore();
     }
 }
 
 void RenderScene::paintRGroups(QPainter* painter) const {
     if (m_prims.rgroups.isEmpty()) return;
+    const QColor fg = primaryStrokeColor();
 
     for (const RGroupPrim& rg : m_prims.rgroups) {
-        // Brackets are drawn in paintBrackets; here only the label's anchor is needed.
         double minX = std::numeric_limits<double>::max();
         double minY = std::numeric_limits<double>::max();
         for (const RGroupMemberPrim& member : rg.members) {
@@ -1282,12 +1276,11 @@ void RenderScene::paintRGroups(QPainter* painter) const {
             }
         }
 
-        // Label goes above the top-left (minX, minY in +Y-down coordinates) of the member atoms.
         if (!rg.range.isEmpty() && minX != std::numeric_limits<double>::max()) {
-            QString label = QStringLiteral("R") + QString::number(rg.number)
-                          + QStringLiteral(" (") + rg.range + QStringLiteral(")");
+            const QString label = QStringLiteral("R") + QString::number(rg.number)
+                                + QStringLiteral(" (") + rg.range + QStringLiteral(")");
             painter->save();
-            painter->setPen(Qt::black);
+            painter->setPen(fg);
             drawLabel(painter, m_regularFont, QPointF(minX, minY), label,
                       Qt::AlignLeft | Qt::AlignBottom, QPointF(0, -m_regularFontMetrics.height()));
             painter->restore();
@@ -1295,8 +1288,9 @@ void RenderScene::paintRGroups(QPainter* painter) const {
     }
 }
 
-void RenderScene::drawArrowhead(QPainter* painter, const QPointF& tip, const QPointF& from, double size) const {
-    const QPolygonF triangle = arrowheadPolygon(tip, from, size);
+void RenderScene::drawArrowhead(QPainter* painter, const QPointF& tip, const QPointF& from,
+                                double headLen, double headHalfW) const {
+    const QPolygonF triangle = arrowheadPolygon(tip, from, headLen, headHalfW);
     if (!triangle.isEmpty()) painter->drawPolygon(triangle);
 }
 

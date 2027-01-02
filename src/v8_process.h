@@ -31,8 +31,11 @@ class V8Process : public QObject {
     // through applyLocalState(), which emits bondLengthChanged().
     Q_PROPERTY(double bondLength READ bondLength NOTIFY bondLengthChanged)
     Q_PROPERTY(QString docFontFamily READ docFontFamily NOTIFY drawingStyleChanged)
-    Q_PROPERTY(int docFontSize READ docFontSize NOTIFY drawingStyleChanged)
+    Q_PROPERTY(double docFontSize READ docFontSize NOTIFY drawingStyleChanged)
     Q_PROPERTY(bool docMonochrome READ docMonochrome NOTIFY drawingStyleChanged)
+    Q_PROPERTY(bool docShowExplicitH READ docShowExplicitH NOTIFY drawingStyleChanged)
+    Q_PROPERTY(QVariantMap drawingStyleMap READ drawingStyleMap NOTIFY drawingStyleChanged)
+    Q_PROPERTY(QVariantMap pageSettingsMap READ pageSettingsMap NOTIFY pageSettingsChanged)
     Q_PROPERTY(MSFacade* ms READ ms CONSTANT)
     Q_PROPERTY(BiopolymerWorkspace* bio READ bio CONSTANT)
     Q_PROPERTY(double chemistryRevision READ chemistryRevision NOTIFY primitivesChanged)
@@ -52,8 +55,11 @@ public:
     void setOverlayState(const QVariantMap& state);
     double bondLength() const;
     QString docFontFamily() const;
-    int docFontSize() const;
+    double docFontSize() const;
     bool docMonochrome() const;
+    bool docShowExplicitH() const;
+    QVariantMap drawingStyleMap() const;
+    QVariantMap pageSettingsMap() const;
     MSFacade* ms() const;
     BiopolymerWorkspace* bio() const;
     DocumentState* docState() { return m_docState.get(); }
@@ -113,7 +119,7 @@ public:
     Q_INVOKABLE void requestFunctionalGroupsList();
     Q_INVOKABLE void requestTemplateLibraryList();
     Q_INVOKABLE void requestTemplateThumbnail(const QString& name, const QString& reqId);
-    Q_INVOKABLE void addRxnArrow(double x, double y, const QString& mode = QStringLiteral("filled-triangle"));
+    Q_INVOKABLE void addRxnArrow(double x, double y, const QString& mode = QString());
     Q_INVOKABLE void addRxnPlus(double x, double y);
     Q_INVOKABLE void addCurvedArrow(double x1, double y1, double ctrlX, double ctrlY, double x2, double y2);
     Q_INVOKABLE void setRxnArrowMode(int id, const QString& mode);
@@ -165,7 +171,7 @@ public:
     Q_INVOKABLE void setTextStyle(int id, const QVariantMap& stylePatch);
     Q_INVOKABLE void moveText(int id, double x, double y);
     Q_INVOKABLE void deleteText(int id);
-    Q_INVOKABLE void setDefaultFontStyle(const QString& fontFamily, int fontSize);
+    Q_INVOKABLE void setDefaultFontStyle(const QString& fontFamily, double fontSize = 0.0);
     Q_INVOKABLE void addImage(const QString& base64DataUri, double cx, double cy, double halfW, double halfH);
     Q_INVOKABLE void deleteImage(int id);
 
@@ -209,10 +215,14 @@ public:
     // Get current drawing style as JSON
     Q_INVOKABLE QJsonObject getDrawingStyle() const;
     Q_INVOKABLE void setDrawingStyle(const QJsonObject& style);
+    Q_INVOKABLE void syncDrawingStyleDirect(const QJsonObject& style);
     
-    // Apply drawing style with whole-drawing rescale (for bond length changes)
-    // When bondLength changes, all atom coordinates are scaled to maintain visual proportions
-    Q_INVOKABLE void applyDrawingStyleWithRescale(const QJsonObject& style);
+    // Apply drawing style with optional whole-drawing rescale (for bond length changes)
+    Q_INVOKABLE void applyDrawingStyleWithRescale(const QJsonObject& style, bool rescaleExisting = true);
+    // Document Settings "Apply": drawing style (with optional rescale) and page settings as
+    // ONE undoable command, so a single Undo reverts the whole dialog change.
+    Q_INVOKABLE void applyDocumentSettings(const QJsonObject& style, const QJsonObject& pageSettings,
+                                           bool rescaleExisting = true);
     
     // Get current page settings as JSON
     Q_INVOKABLE QJsonObject getPageSettings() const;
@@ -226,6 +236,7 @@ signals:
     void overlayStateChanged();
     void bondLengthChanged();
     void drawingStyleChanged();
+    void pageSettingsChanged();
     void structureReady(const QString& reqId, const QString& data);
     void statusMessage(const QString& message);
     void errorOccurred(const QString& error);

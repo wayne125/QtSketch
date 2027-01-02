@@ -88,13 +88,13 @@ private:
 
     // Directions (radians, model coordinates) of the bonds at an atom.
     QList<double> bondAnglesAt(const AtomPrim& atom) const;
-    void paintStereoGroupLabel(QPainter* painter, const AtomPrim& atom, bool monochrome) const;
+    void paintStereoGroupLabel(QPainter* painter, const AtomPrim& atom, DrawingStyle::ColorMode colorMode) const;
 
     // Helper for bond rendering
     QPointF computeDoubleBondOffset(const QPointF& start, const QPointF& end, double bondLength) const;
 
     // Helper for arrowhead rendering
-    void drawArrowhead(QPainter* painter, const QPointF& tip, const QPointF& from, double size) const;
+    void drawArrowhead(QPainter* painter, const QPointF& tip, const QPointF& from, double headLen, double headHalfW) const;
 
     // Paint individual element types. `ptToModel` converts a point-valued stroke
     // width into the painter's current logical (model-unit) space, so that after
@@ -111,6 +111,9 @@ private:
     void paintMultitailArrows(QPainter* painter, double ptToModel) const;
     void paintBrackets(QPainter* painter, double ptToModel) const;
     void paintRGroups(QPainter* painter) const;
+    QColor primaryStrokeColor() const;
+    QFont atomFont() const;
+    const QFontMetricsF& atomFontMetrics() const;
 
     // Member variables
     RenderPrimitives m_prims;

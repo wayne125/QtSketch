@@ -7,6 +7,11 @@
 #include <QList>
 #include <QFile>
 #include <QDir>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QTemporaryDir>
+#include <QUrl>
+#include <cmath>
 #include "app/molecule/SettingsService.h"
 #include "app/molecule/DrawingStyle.h"
 #include "app/molecule/PageSettings.h"
@@ -224,7 +229,7 @@ int main() {
     CHECK(errorSpy.count() == 1, "deletePreset emits presetError for built-in");
 
     // Built-in overwrite rejected
-    CHECK(!service.savePreset("Default"), "savePreset rejects overwriting built-in Default");
+    CHECK(!service.savePreset("ACD/ChemSketch"), "savePreset rejects overwriting built-in ACD/ChemSketch");
     CHECK(errorSpy.count() == 2, "savePreset emits presetError for built-in overwrite attempt");
 
     // User preset collision prompt
@@ -270,6 +275,355 @@ int main() {
         QDir().rmdir(presetsFile);
         CHECK(service.savePreset("WritablePreset"), "savePreset succeeds again once the path is writable");
         CHECK(service.deletePreset(service.getPresets().size() - 1), "delete the test preset");
+    }
+
+    // Test 13: All 9 built-in presets, provenance, exact metrics, and bold flag
+    std::printf("--- Test 13: 9 built-in presets ---\n");
+    {
+        const QList<StylePreset> builtins = SettingsService::builtInPresets();
+        CHECK(builtins.size() == 9, "builtInPresets returns 9 presets");
+        auto findPreset = [&](const char* name) -> const StylePreset* {
+            for (const auto& p : builtins) {
+                if (p.name == QLatin1String(name)) return &p;
+            }
+            return nullptr;
+        };
+        const double ptPerModel = (5.08 / 1.5) * (72.0 / 25.4);
+        auto near = [](double a, double b, double eps = 0.05) { return std::abs(a - b) <= eps; };
+
+        bool allHaveProvenance = true;
+        bool boldOk = true;
+        for (const auto& p : builtins) {
+            if (p.provenance.trimmed().isEmpty()) allHaveProvenance = false;
+            const bool expectBold = (p.name == QLatin1String("Presentation (16:9)"));
+            if (p.drawingStyle.atomFontBold != expectBold) boldOk = false;
+        }
+        CHECK(allHaveProvenance, "all 9 built-in presets carry non-empty provenance");
+        CHECK(boldOk, "only Presentation (16:9) sets atomFontBold = true");
+
+        const StylePreset* acd = findPreset("ACD/ChemSketch");
+        CHECK(acd && near(acd->drawingStyle.bondLength * acd->drawingStyle.modelToMmScale, 5.00, 0.01)
+                  && acd->drawingStyle.effectiveColorMode() == DrawingStyle::ColorMode::CPK
+                  && near(acd->drawingStyle.effectiveAtomFontSizePt(), 10.0),
+              "ACD/ChemSketch preset is 5.00 mm CPK 10 pt");
+        const StylePreset* acs = findPreset("ACS Document 1996");
+        CHECK(acs && near(acs->drawingStyle.bondLength * ptPerModel, 14.40)
+                  && near(acs->drawingStyle.lineWidth, 0.60)
+                  && near(acs->drawingStyle.boldWidthPt, 2.00)
+                  && near(acs->drawingStyle.bondSpacingPct, 18.0)
+                  && near(acs->drawingStyle.hashSpacingPt, 2.50)
+                  && near(acs->drawingStyle.marginWidthPt, 1.60)
+                  && acs->drawingStyle.effectiveColorMode() == DrawingStyle::ColorMode::Monochrome,
+              "ACS Document 1996 preset metrics match spec");
+        const StylePreset* rsc = findPreset("RSC");
+        CHECK(rsc && near(rsc->drawingStyle.bondLength * ptPerModel, 12.15)
+                  && near(rsc->drawingStyle.bondSpacingPct, 20.0)
+                  && near(rsc->drawingStyle.effectiveAtomFontSizePt(), 7.0)
+                  && rsc->drawingStyle.fontFamily == QLatin1String("Arial"),
+              "RSC preset metrics match spec");
+        const StylePreset* jce = findPreset("JCE");
+        CHECK(jce && near(jce->drawingStyle.bondLength * ptPerModel, 14.40)
+                  && near(jce->drawingStyle.lineWidth, 0.70)
+                  && near(jce->drawingStyle.captionFontSizePt, 11.4),
+              "JCE preset metrics and 11.4 pt caption match spec");
+        const StylePreset* beil = findPreset("Beilstein");
+        CHECK(beil && near(beil->drawingStyle.bondLength * ptPerModel, 11.50)
+                   && near(beil->drawingStyle.effectiveAtomFontSizePt(), 8.0),
+              "Beilstein preset metrics match spec");
+        const StylePreset* syn = findPreset("Synthesis / Synlett");
+        CHECK(syn && near(syn->drawingStyle.bondLength * ptPerModel, 10.12)
+                  && near(syn->drawingStyle.effectiveAtomFontSizePt(), 6.0),
+              "Synthesis / Synlett preset metrics match spec");
+        const StylePreset* wiley = findPreset("Wiley");
+        CHECK(wiley && near(wiley->drawingStyle.bondLength * ptPerModel, 17.00)
+                    && wiley->drawingStyle.captionFontFamily == QLatin1String("Times New Roman")
+                    && near(wiley->drawingStyle.captionFontSizePt, 10.0),
+              "Wiley preset metrics and Times New Roman caption match spec");
+        const StylePreset* pres = findPreset("Presentation (16:9)");
+        CHECK(pres && near(pres->drawingStyle.bondLength * ptPerModel, 24.00)
+                   && near(pres->pageSettings.widthMm, 338.67)
+                   && near(pres->pageSettings.heightMm, 190.5)
+                   && pres->drawingStyle.effectiveColorMode() == DrawingStyle::ColorMode::CPK,
+              "Presentation (16:9) preset metrics and slide size match spec");
+        const StylePreset* pat = findPreset("Patent (USPTO)");
+        CHECK(pat && near(pat->drawingStyle.bondLength * ptPerModel, 18.00)
+                  && near(pat->pageSettings.widthMm, 215.9)
+                  && near(pat->pageSettings.heightMm, 279.4),
+              "Patent (USPTO) preset metrics and US Letter size match spec");
+    }
+
+    // Test 14: Physical unit conversions
+    std::printf("--- Test 14: unit conversions ---\n");
+    {
+        auto near = [](double a, double b, double eps = 1e-4) { return std::abs(a - b) <= eps; };
+        CHECK(near(service.convertLength(72.0, "pt", "in"), 1.0), "72 pt == 1 in");
+        CHECK(near(service.convertLength(1.0, "in", "mm"), 25.4), "1 in == 25.4 mm");
+        CHECK(near(service.convertLength(2.54, "cm", "in"), 1.0), "2.54 cm == 1 in");
+        CHECK(near(service.convertLength(service.convertLength(14.4, "pt", "cm"), "cm", "pt"), 14.4),
+              "pt -> cm -> pt round-trips");
+        service.initializeDraft(DrawingStyle::defaults(), PageSettings::defaults());
+        service.setDraftBondLengthInUnit(5.08, "mm");
+        CHECK(near(service.draftBondLength(), 1.5, 1e-3), "5.08 mm sets bondLength to 1.5 model units");
+        CHECK(near(service.draftBondLengthInUnit("pt"), 14.4, 1e-2), "draftBondLengthInUnit(pt) returns 14.4");
+    }
+
+    // Test 15: defaultNewDocumentPreset persistence and resolution
+    std::printf("--- Test 15: defaultNewDocumentPreset ---\n");
+    {
+        QSignalSpy defSpy(&service, &SettingsService::defaultPresetChanged);
+        service.setDefaultNewDocumentPreset("JCE");
+        CHECK(service.defaultNewDocumentPreset() == QLatin1String("JCE") && defSpy.count() == 1,
+              "setDefaultNewDocumentPreset updates property and emits signal");
+        CHECK(SettingsService::resolveDefaultNewDocumentPreset().name == QLatin1String("JCE"),
+              "resolveDefaultNewDocumentPreset returns selected preset");
+        service.setDefaultNewDocumentPreset("ACD/ChemSketch");
+        CHECK(SettingsService::resolveDefaultNewDocumentPreset().name == QLatin1String("ACD/ChemSketch"),
+              "resolveDefaultNewDocumentPreset resets to ACD/ChemSketch");
+    }
+
+    // Test 16: .qtsstyle.json export/import round-trip and malformed rejection
+    std::printf("--- Test 16: .qtsstyle.json export/import ---\n");
+    {
+        QTemporaryDir tmp;
+        CHECK(tmp.isValid(), "temp dir created for style IO");
+        const QString outPath = tmp.filePath("exported_test.qtsstyle.json");
+        DrawingStyle custom = DrawingStyle::defaults();
+        custom.bondSpacingPct = 24.5;
+        custom.boldWidthPt = 2.75;
+        custom.captionFontFamily = QStringLiteral("Georgia");
+        custom.captionFontSizePt = 13.5;
+        custom.setColorMode(DrawingStyle::ColorMode::CustomForeground);
+        custom.customForegroundHex = QStringLiteral("#0055AA");
+        PageSettings customPage = PageSettings::defaults();
+        customPage.canvasMode = PageSettings::CanvasMode::Infinite;
+        customPage.gridVisible = true;
+        customPage.gridSpacingMm = 7.5;
+        service.initializeDraft(custom, customPage);
+        CHECK(service.exportStyleToFile(QUrl::fromLocalFile(outPath), QString()),
+              "exportStyleToFile writes .qtsstyle.json");
+
+        service.initializeDraft(DrawingStyle::defaults(), PageSettings::defaults());
+        CHECK(service.importStyleFromFile(QUrl::fromLocalFile(outPath), true),
+              "importStyleFromFile loads .qtsstyle.json");
+        const DrawingStyle loaded = service.getDraftDrawingStyle();
+        const PageSettings loadedPage = service.getDraftPageSettings();
+        CHECK(std::abs(loaded.bondSpacingPct - 24.5) < 1e-4 &&
+              std::abs(loaded.boldWidthPt - 2.75) < 1e-4 &&
+              loaded.captionFontFamily == QLatin1String("Georgia") &&
+              std::abs(loaded.captionFontSizePt - 13.5) < 1e-4 &&
+              loaded.effectiveColorMode() == DrawingStyle::ColorMode::CustomForeground &&
+              loaded.customForegroundHex == QLatin1String("#0055AA") &&
+              loadedPage.canvasMode == PageSettings::CanvasMode::Infinite &&
+              loadedPage.gridVisible &&
+              std::abs(loadedPage.gridSpacingMm - 7.5) < 1e-4,
+              "imported .qtsstyle.json preserves all Phase 1a style and page fields");
+        CHECK(service.hasPreset("exported_test"), "imported style saved as custom preset");
+        const int idx = service.getPresets().size() - 1;
+        CHECK(service.deletePreset(idx), "cleanup imported custom preset");
+
+        const QString badPath = tmp.filePath("bad.qtsstyle.json");
+        QFile badFile(badPath);
+        if (badFile.open(QIODevice::WriteOnly)) { badFile.write("{\"wrong\":true}"); badFile.close(); }
+        QSignalSpy badSpy(&service, &SettingsService::presetError);
+        CHECK(!service.importStyleFromFile(QUrl::fromLocalFile(badPath), false) && badSpy.count() == 1,
+              "importStyleFromFile rejects JSON missing drawingStyle");
+    }
+
+    // Test 17: legacy v1 QJsonArray preset storage migration
+    std::printf("--- Test 17: legacy v1 QJsonArray preset migration ---\n");
+    {
+        const QString presetsFile = SettingsService::defaultPresetsFilePath();
+        QDir().mkpath(QFileInfo(presetsFile).dir().path());
+        QJsonArray v1;
+        QJsonObject legacyBuiltIn;
+        legacyBuiltIn["name"] = "Default";
+        legacyBuiltIn["isBuiltIn"] = true;
+        v1.append(legacyBuiltIn);
+        QJsonObject legacyCustom;
+        legacyCustom["name"] = "LegacyLab";
+        legacyCustom["isBuiltIn"] = false;
+        legacyCustom["drawingStyle"] = QJsonObject{{"bondLength", 2.2}, {"lineWidth", 0.9}, {"fontFamily", "Arial"}, {"fontSize", 11}, {"monochrome", false}};
+        legacyCustom["pageSettings"] = QJsonObject{{"widthMm", 210.0}, {"heightMm", 297.0}};
+        v1.append(legacyCustom);
+        QFile f(presetsFile);
+        if (f.open(QIODevice::WriteOnly)) {
+            f.write(QJsonDocument(v1).toJson());
+            f.close();
+        }
+        SettingsService migrated;
+        CHECK(migrated.hasPreset("LegacyLab") && !migrated.hasPreset("Default"),
+              "v1 QJsonArray migration keeps custom preset and replaces legacy built-in");
+        CHECK(migrated.loadPresetByName("LegacyLab") && std::abs(migrated.draftBondLength() - 2.2) < 1e-4,
+              "migrated custom preset retains legacy values");
+        migrated.setDefaultNewDocumentPreset("RSC");
+        QFile f2(presetsFile);
+        CHECK(f2.open(QIODevice::ReadOnly), "migrated presets file is readable");
+        const QJsonDocument v2Doc = QJsonDocument::fromJson(f2.readAll());
+        f2.close();
+        CHECK(v2Doc.isObject() && v2Doc.object()["schemaVersion"].toInt() == 2 &&
+              v2Doc.object()["defaultNewDocumentPreset"].toString() == QLatin1String("RSC"),
+              "saving after migration writes v2 schemaVersion=2 object");
+        CHECK(migrated.deletePreset(migrated.getPresets().size() - 1), "cleanup LegacyLab preset");
+        migrated.setDefaultNewDocumentPreset("ACD/ChemSketch");
+    }
+
+    // Test 18: Regression tests for CodeRabbit findings #25, #27, #28
+    std::printf("--- Test 18: preset collision preservation, import overwrite prompt, patchDraftStyle isolation ---\n");
+    {
+        // #27: custom preset colliding with built-in name "RSC" is kept under disambiguated name
+        const QString presetsFile = SettingsService::defaultPresetsFilePath();
+        QDir().mkpath(QFileInfo(presetsFile).dir().path());
+        QJsonObject collidingCustom;
+        collidingCustom["name"] = "RSC";
+        collidingCustom["isBuiltIn"] = false;
+        collidingCustom["drawingStyle"] = QJsonObject{{"bondLength", 2.4}, {"lineWidth", 0.8}, {"fontFamily", "Arial"}, {"fontSize", 11}, {"monochrome", false}};
+        collidingCustom["pageSettings"] = QJsonObject{{"widthMm", 210.0}, {"heightMm", 297.0}};
+        QJsonObject rootObj;
+        rootObj["schemaVersion"] = 2;
+        rootObj["defaultNewDocumentPreset"] = "ACD/ChemSketch";
+        rootObj["presets"] = QJsonArray{collidingCustom};
+        QFile f(presetsFile);
+        if (f.open(QIODevice::WriteOnly)) {
+            f.write(QJsonDocument(rootObj).toJson());
+            f.close();
+        }
+        SettingsService collideSvc;
+        CHECK(collideSvc.hasPreset("RSC") && collideSvc.hasPreset("RSC (Custom)"),
+              "custom preset colliding with built-in RSC is preserved as RSC (Custom)");
+        CHECK(collideSvc.loadPresetByName("RSC (Custom)") && std::abs(collideSvc.draftBondLength() - 2.4) < 1e-4,
+              "preserved RSC (Custom) retains original custom bondLength");
+        CHECK(collideSvc.loadPresetByName("RSC") && std::abs(collideSvc.draftBondLength() - 2.4) > 0.5,
+              "built-in RSC preset remains intact");
+
+        // Cleanup RSC (Custom)
+        int rscCustomIdx = -1;
+        const QVariantList plist = collideSvc.getPresets();
+        for (int i = 0; i < plist.size(); ++i) {
+            if (plist[i].toMap().value("name").toString() == QLatin1String("RSC (Custom)")) {
+                rscCustomIdx = i;
+                break;
+            }
+        }
+        CHECK(rscCustomIdx >= 0 && collideSvc.deletePreset(rscCustomIdx), "cleanup RSC (Custom)");
+
+        // #28: importStyleFromFile colliding with custom preset emits overwrite prompt instead of silently replacing
+        collideSvc.initializeDraft(DrawingStyle::defaults(), PageSettings::defaults());
+        collideSvc.setDraftBondLength(1.8);
+        CHECK(collideSvc.savePreset("LabStyle", true), "save LabStyle custom preset");
+        QTemporaryDir tmp;
+        const QString impPath = tmp.filePath("LabStyle.qtsstyle.json");
+        DrawingStyle incoming = DrawingStyle::defaults();
+        incoming.bondLength = 3.2;
+        collideSvc.initializeDraft(incoming, PageSettings::defaults());
+        CHECK(collideSvc.exportStyleToFile(QUrl::fromLocalFile(impPath), QString()), "export incoming LabStyle");
+        QSignalSpy owSpy(&collideSvc, &SettingsService::presetOverwritePrompt);
+        CHECK(!collideSvc.importStyleFromFile(QUrl::fromLocalFile(impPath), true) && owSpy.count() == 1,
+              "importStyleFromFile prompts instead of silently overwriting custom LabStyle");
+        CHECK(collideSvc.loadPresetByName("LabStyle") && std::abs(collideSvc.draftBondLength() - 1.8) < 1e-4,
+              "existing LabStyle custom preset remains unchanged after blocked import");
+        CHECK(collideSvc.deletePreset(collideSvc.getPresets().size() - 1), "cleanup LabStyle preset");
+
+        // #25: patchDraftStyle({fontSize: 12}) when draft == defaults() must not alter captionFontSizePt
+        DrawingStyle def = DrawingStyle::defaults();
+        collideSvc.initializeDraft(def, PageSettings::defaults());
+        collideSvc.patchDraftStyle(QVariantMap{{QStringLiteral("fontSize"), 12}});
+        const DrawingStyle patched = collideSvc.getDraftDrawingStyle();
+        CHECK(std::abs(patched.effectiveAtomFontSizePt() - 12.0) < 1e-4 &&
+              std::abs(patched.captionFontSizePt - 10.0) < 1e-4,
+              "patchDraftStyle preserves omitted captionFontSizePt even when base == defaults()");
+        const DrawingStyle migratedLegacy = DrawingStyle::fromJson(
+            QJsonObject{{"bondLength", 1.5}, {"lineWidth", 0.6}, {"fontFamily", "Courier"}, {"fontSize", 12}, {"monochrome", false}},
+            DrawingStyle::defaults(), true);
+        CHECK(migratedLegacy.captionFontFamily == QLatin1String("Courier") &&
+              std::abs(migratedLegacy.captionFontSizePt - 12.0) < 1e-4,
+              "full legacy fromJson still migrates omitted caption font family and size");
+
+        // matchingPresetName compares all visual/appearance fields (ignores preferredLengthUnit)
+        QJsonObject acsJson = collideSvc.presetDrawingStyleJson("ACS Document 1996");
+        CHECK(collideSvc.matchingPresetName(acsJson) == QLatin1String("ACS Document 1996"),
+              "unmodified ACS Document 1996 matches preset name");
+        QJsonObject unitChanged = acsJson;
+        unitChanged["preferredLengthUnit"] = QStringLiteral("cm");
+        CHECK(collideSvc.matchingPresetName(unitChanged) == QLatin1String("ACS Document 1996"),
+              "changing preferredLengthUnit still matches ACS Document 1996");
+        QJsonObject stereoChanged = acsJson;
+        stereoChanged["showStereoLabels"] = !acsJson["showStereoLabels"].toBool();
+        CHECK(collideSvc.matchingPresetName(stereoChanged).isEmpty(),
+              "changing showStereoLabels clears preset match");
+        QJsonObject modeChanged = acsJson;
+        modeChanged["colorMode"] = QStringLiteral("cpk");
+        CHECK(collideSvc.matchingPresetName(modeChanged).isEmpty(),
+              "changing colorMode clears preset match");
+    }
+
+
+    // PR #32 review: presets / imported styles keep their PHYSICAL bond length when the
+    // document's modelToMmScale differs from the one they were saved under.
+    std::printf("--- Test PR32: preset/import bond length is physical across modelToMmScale ---\n");
+    {
+        const double defaultScale = 5.08 / 1.5;
+        const double legacyScale = 2.54; // legacy doc: bondLength 2.0 model -> 5.08 mm
+        CHECK(std::abs(DrawingStyle::defaults().rebasedToScale(legacyScale).bondLengthInUnit("mm") - 5.08) < 1e-9,
+              "rebasedToScale keeps the physical bond length");
+        DrawingStyle extreme = DrawingStyle::defaults();
+        extreme.bondLength = 9.0;
+        CHECK(std::abs(extreme.rebasedToScale(defaultScale / 100.0).bondLength - DrawingStyle::kMaxBondLength) < 1e-9,
+              "rebasedToScale clamps a converted bond length to the editable range");
+        DrawingStyle legacyLong = DrawingStyle::defaults();
+        legacyLong.bondLength = 12.0;
+        CHECK(legacyLong.rebasedToScale(legacyLong.modelToMmScale).bondLength == 12.0,
+              "rebasedToScale to the same scale leaves bondLength untouched");
+
+        SettingsService svc;
+        DrawingStyle legacyDoc = DrawingStyle::defaults();
+        legacyDoc.bondLength = 2.0;
+        legacyDoc.modelToMmScale = legacyScale;
+        legacyDoc.lineWidth = 0.77; // not identical to any built-in (defaults == ACS 1996 physically)
+        svc.initializeDraft(legacyDoc, PageSettings::defaults());
+        CHECK(svc.savePreset(QStringLiteral("PR32 Legacy Scale"), true), "save preset from a legacy-scale doc");
+
+        DrawingStyle newDoc = DrawingStyle::defaults(); // scale 5.08/1.5
+        svc.initializeDraft(newDoc, PageSettings::defaults());
+        CHECK(svc.loadPresetByName(QStringLiteral("PR32 Legacy Scale")), "load that preset into a default-scale doc");
+        const DrawingStyle loaded = svc.getDraftDrawingStyle();
+        CHECK(std::abs(loaded.bondLengthInUnit("mm") - 5.08) < 1e-6 && std::abs(loaded.bondLength - 1.5) < 1e-6 &&
+              std::abs(loaded.modelToMmScale - defaultScale) < 1e-12,
+              "loadPreset converts bond length to the document's scale (5.08 mm, not 6.77 mm)");
+
+        // matchingPresetName compares physically: the legacy doc's style matches the preset,
+        // and so does the same physical style expressed in the default scale.
+        CHECK(svc.matchingPresetName(legacyDoc.toJson()) == QLatin1String("PR32 Legacy Scale"),
+              "matchingPresetName matches the preset in its own scale");
+        DrawingStyle sameButDefaultScale = legacyDoc.rebasedToScale(defaultScale);
+        CHECK(svc.matchingPresetName(sameButDefaultScale.toJson()) == QLatin1String("PR32 Legacy Scale"),
+              "matchingPresetName matches the same physical style under another scale");
+        DrawingStyle wrongPhysical = legacyDoc;
+        wrongPhysical.modelToMmScale = defaultScale; // same model bondLength, different mm
+        CHECK(svc.matchingPresetName(wrongPhysical.toJson()) != QLatin1String("PR32 Legacy Scale"),
+              "matchingPresetName rejects a different physical bond length with equal model units");
+        CHECK(svc.deletePreset(svc.getPresets().size() - 1), "cleanup PR32 preset");
+
+        // Import: a .qtsstyle.json written under a legacy scale applies at the same physical size.
+        QTemporaryDir tmp;
+        const QString path = tmp.filePath("pr32_legacy.qtsstyle.json");
+        QJsonObject root;
+        root["schemaVersion"] = 1;
+        root["name"] = "PR32 Import";
+        root["drawingStyle"] = legacyDoc.toJson();
+        QFile f(path);
+        if (f.open(QIODevice::WriteOnly)) { f.write(QJsonDocument(root).toJson()); f.close(); }
+        svc.initializeDraft(newDoc, PageSettings::defaults());
+        CHECK(svc.importStyleFromFile(QUrl::fromLocalFile(path), false), "import legacy-scale style file");
+        const DrawingStyle imported = svc.getDraftDrawingStyle();
+        CHECK(std::abs(imported.bondLengthInUnit("mm") - 5.08) < 1e-6 && std::abs(imported.modelToMmScale - defaultScale) < 1e-12,
+              "importStyleFromFile keeps the file's physical bond length under the document scale");
+
+        // resetDraftToDefaults: defaults are 5.08 mm physically, whatever the doc scale.
+        svc.initializeDraft(legacyDoc, PageSettings::defaults());
+        svc.resetDraftToDefaults();
+        CHECK(std::abs(svc.getDraftDrawingStyle().bondLengthInUnit("mm") - 5.08) < 1e-6 &&
+              std::abs(svc.getDraftDrawingStyle().modelToMmScale - legacyScale) < 1e-12,
+              "resetDraftToDefaults gives the default physical bond length under the doc scale");
     }
 
     std::printf("\nSummary: %d passed, %d failed.\n", g_pass, g_fail);

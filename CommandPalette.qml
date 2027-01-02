@@ -79,10 +79,7 @@ Popup {
         { name: "View: Zoom In", action: function() { window.zoomLevel = Math.min(3.0, window.zoomLevel + 0.1) } },
         { name: "View: Zoom Out", action: function() { window.zoomLevel = Math.max(0.1, window.zoomLevel - 0.1) } },
         { name: "View: Reset (100%)", action: function() { window.zoomLevel = 1.0 } },
-        { name: "View: Toggle CPK Atom Colors", action: function() { 
-            window.uiSettings.cpkColorsEnabled = !window.uiSettings.cpkColorsEnabled; 
-            Theme.cpkColorsEnabled = window.uiSettings.cpkColorsEnabled
-        } },
+        { name: "View: Toggle CPK Atom Colors", action: function() { window.toggleDocumentCpkColors() } },
         { name: "View: Toggle Single-Line Ribbon", action: function() {
             window.setRibbonMode(window.uiSettings.ribbonMode === "simplified" ? "classic" : "simplified")
         } },
