@@ -16,8 +16,8 @@ Item {
     TaskDialog {
         id: settingsDialog
         title: "Document Settings"
-        width: Math.max(Theme.dialogWidthLarge, 720)
-        height: Math.max(Theme.dialogHeightLarge, 640)
+        width: Math.max(Theme.dialogWidthLarge, 820)
+        height: Math.max(Theme.dialogHeightLarge, 710)
         standardButtons: Dialog.Apply | Dialog.Cancel
 
         property int currentDocId: -1
@@ -195,7 +195,7 @@ Item {
                             anchors.fill: parent
                             columns: 4
                             columnSpacing: 10
-                            rowSpacing: 8
+                            rowSpacing: 5
 
                             Label { text: "Fixed Length:" }
                             TextField {
@@ -409,6 +409,7 @@ Item {
                     GroupBox {
                         Layout.fillWidth: true
                         Layout.fillHeight: true
+                        Layout.minimumHeight: 132
                         title: "Live WYSIWYG Preview"
 
                         PreviewCanvas {

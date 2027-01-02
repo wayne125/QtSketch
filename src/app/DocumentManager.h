@@ -40,7 +40,13 @@ public:
     // look this up BEFORE closeDocument(docId) removes the mapping.
     Q_INVOKABLE QString recoveryIdFor(int docId) const;
     Q_INVOKABLE QString reloadTemplateLibrary();
+    Q_INVOKABLE QString retainTransientDepiction(const QString& data) const;
+    Q_INVOKABLE void releaseTransientDepictions(const QStringList& keys) const;
     Q_INVOKABLE QVariantMap saveDocumentProject(int docId, const QUrl& fileUrl, const QString& expectedFingerprint = QString());
+    Q_INVOKABLE void applyUndoLimits(int maxSteps, int maxMemoryMiB);
+    // Total undo/redo entries applyUndoLimits(maxSteps, maxMemoryMiB) would drop across all open
+    // documents. Read-only: lets the options dialog confirm before trimming history.
+    Q_INVOKABLE int undoEntriesLostWithLimits(int maxSteps, int maxMemoryMiB) const;
 
     // BiopolymerTabHost interface (tab-level OpenAsNew + non-destructive recovery)
     int activeTabId() const override;

@@ -203,13 +203,24 @@ const EditableMolecule& DocumentState::molecule() const {
 }
 
 void DocumentState::executeCommand(EditCommand cmd) {
-    if (m_inCommand || !cmd.execute || !cmd.invert) return;
+    if (m_inCommand || !cmd.execute || !cmd.invert) {
+        if (!m_inCommand) (void)m_molecule.takePendingSnapshotBytes();
+        return;
+    }
     // Record any active live move, rotate, or scale before the next edit mutates objects.
-    commitPendingLiveTransform();
+    // The snapshots this command's caller already took are pending; set them aside so the
+    // nested move command does not take them as its own.
+    {
+        RetainedPayloads outerPayloads = m_molecule.takePendingSnapshotPayloads();
+        const size_t outerBytes = m_molecule.takePendingSnapshotBytes();
+        commitPendingLiveTransform();
+        m_molecule.restorePendingSnapshotAccounting(outerBytes, outerPayloads);
+    }
     auto liveBaseline = std::exchange(m_pendingCommittedLiveDragBio, std::nullopt);
     const bool checkBio = hasBiopolymerData() && cmd.affectsChemistry && !cmd.biopolymerAuthoritative;
     std::optional<LiveDragBioBaseline> localBaseline;
     if (checkBio && !liveBaseline.has_value()) {
+        auto guard = m_molecule.pauseSnapshotAccounting();
         localBaseline.emplace(m_biopolymerState,
                               captureBiopolymerChemSnapshot(),
                               std::make_shared<MoleculeSnapshot>(m_molecule.snapshot()));
@@ -240,6 +251,7 @@ void DocumentState::executeCommand(EditCommand cmd) {
         if (cmd.changed && !cmd.changed()) {
             cmd.invert();
             m_molecule.setIdCounters(before);
+            (void)m_molecule.takePendingSnapshotBytes();
             return;
         }
     }
@@ -254,6 +266,7 @@ void DocumentState::executeCommand(EditCommand cmd) {
                                                  activeBaseline->beforeMolSnap)) {
             auto beforeBioSnap = std::make_shared<BiopolymerState>(activeBaseline->beforeBio);
             auto afterBioSnap = std::make_shared<BiopolymerState>(m_biopolymerState);
+            cmd.estimatedBytes += beforeBioSnap->estimatedBytes() + afterBioSnap->estimatedBytes();
             std::function<void()> origExec = std::move(cmd.execute);
             std::function<void()> origInv = std::move(cmd.invert);
             cmd.execute = [this, origExec, afterBioSnap]() {
@@ -270,12 +283,13 @@ void DocumentState::executeCommand(EditCommand cmd) {
     resetAllDragState();
     reconcileSelectionAfterCommand();
     const bool affectsChem = cmd.affectsChemistry;
+    // Always add retained snapshot bytes once (manual command estimates exclude snapshot bytes).
+    cmd.retainedPayloads.append(m_molecule.takePendingSnapshotPayloads());
+    cmd.estimatedBytes += m_molecule.takePendingSnapshotBytes();
     m_history.push_back(std::move(cmd));
     ++m_historyPointer;
-    if (static_cast<int>(m_history.size()) > kHistorySize) {
-        m_history.erase(m_history.begin());
-        --m_historyPointer;
-    }
+    recomputeHistoryBytes();
+    evictExcessHistory();
     m_dirty = true;
     ++m_editRevision;
     if (affectsChem) ++m_chemistryRevision;
@@ -404,7 +418,73 @@ void DocumentState::markDirty() {
 void DocumentState::clearHistory() {
     m_history.clear();
     m_historyPointer = -1;
+    m_historyBytes = 0;
+    (void)m_molecule.takePendingSnapshotBytes();
     ++m_editRevision;
+}
+
+// Sum of the estimates, with each implicitly shared buffer (an embedded PNG held by many
+// snapshots) counted once.
+static size_t historyBytesOf(const std::vector<EditCommand>& history) {
+    size_t total = 0;
+    QSet<const void*> seen;
+    for (const EditCommand& c : history) {
+        total += c.estimatedBytes;
+        for (const QByteArray& b : c.retainedPayloads.bytes) {
+            const void* key = b.constData();
+            if (seen.contains(key)) continue;
+            seen.insert(key);
+            total += static_cast<size_t>(b.size());
+        }
+        for (const QString& str : c.retainedPayloads.strings) {
+            const void* key = str.constData();
+            if (seen.contains(key)) continue;
+            seen.insert(key);
+            total += static_cast<size_t>(str.size()) * 2;
+        }
+    }
+    return total;
+}
+
+// Drops the oldest undo entries (then the redo tail) until both limits hold; always keeps one.
+static void evictHistory(std::vector<EditCommand>& history, int& pointer, int maxSteps, size_t maxBytes) {
+    size_t bytes = historyBytesOf(history);
+    while (static_cast<int>(history.size()) > maxSteps ||
+           (history.size() > 1 && bytes > maxBytes)) {
+        const bool hasRedo = (static_cast<int>(history.size()) - 1 > pointer);
+        if (pointer > 0 || (pointer == 0 && !hasRedo)) {
+            history.erase(history.begin());
+            --pointer;
+        } else if (hasRedo) {
+            history.pop_back();
+        } else {
+            history.erase(history.begin());
+            --pointer;
+        }
+        bytes = historyBytesOf(history);
+    }
+}
+
+void DocumentState::recomputeHistoryBytes() {
+    m_historyBytes = historyBytesOf(m_history);
+}
+
+void DocumentState::evictExcessHistory() {
+    evictHistory(m_history, m_historyPointer, m_maxHistorySteps, m_maxHistoryBytes);
+    recomputeHistoryBytes();
+}
+
+int DocumentState::historyEntriesLostWithLimits(int maxSteps, size_t maxBytes) const {
+    std::vector<EditCommand> copy = m_history;
+    int pointer = m_historyPointer;
+    evictHistory(copy, pointer, std::clamp(maxSteps, 1, 500), std::max<size_t>(1024, maxBytes));
+    return static_cast<int>(m_history.size() - copy.size());
+}
+
+void DocumentState::setUndoLimits(int maxSteps, size_t maxBytes) {
+    m_maxHistorySteps = std::clamp(maxSteps, 1, 500);
+    m_maxHistoryBytes = std::max<size_t>(1024, maxBytes);
+    evictExcessHistory();
 }
 
 void DocumentState::markContentReplaced() {
@@ -609,38 +689,68 @@ bool DocumentState::showExplicitH() const {
 void DocumentState::selectAtom(AtomId id) {
     commitPendingLiveTransform();
     m_selection.clear();
-    m_selection.atoms.insert(id);
+    if (id >= 0 && (m_molecule.atomIds().contains(id) || m_molecule.sgroupIds().contains(id))) {
+        m_selection.atoms.insert(id);
+    }
 }
 void DocumentState::selectBond(BondId id) {
     commitPendingLiveTransform();
     m_selection.clear();
-    m_selection.bonds.insert(id);
+    if (id >= 0 && m_molecule.bondIds().contains(id)) {
+        m_selection.bonds.insert(id);
+    }
 }
 void DocumentState::selectRxnArrow(RxnArrowId id) {
     commitPendingLiveTransform();
     m_selection.clear();
-    m_selection.rxnArrows.insert(id);
+    if (id >= 0 && m_molecule.rxnArrowIds().contains(id)) {
+        m_selection.rxnArrows.insert(id);
+    }
 }
 void DocumentState::selectRxnPlus(RxnPlusId id) {
     commitPendingLiveTransform();
     m_selection.clear();
-    m_selection.rxnPluses.insert(id);
+    if (id >= 0 && m_molecule.rxnPlusIds().contains(id)) {
+        m_selection.rxnPluses.insert(id);
+    }
 }
 void DocumentState::selectMultitailArrow(MultitailArrowId id) {
     commitPendingLiveTransform();
     m_selection.clear();
-    m_selection.multitailArrows.insert(id);
+    if (id >= 0 && m_molecule.multitailArrowIds().contains(id)) {
+        m_selection.multitailArrows.insert(id);
+    }
 }
 void DocumentState::clearSelection() {
     commitPendingLiveTransform();
     m_selection.clear();
 }
 
-void DocumentState::addAtomToSelection(AtomId id) { commitPendingLiveTransform(); m_selection.atoms.insert(id); }
-void DocumentState::addBondToSelection(BondId id) { commitPendingLiveTransform(); m_selection.bonds.insert(id); m_selection.rectCrossingBonds.remove(id); }
-void DocumentState::addRxnArrowToSelection(RxnArrowId id) { commitPendingLiveTransform(); m_selection.rxnArrows.insert(id); }
-void DocumentState::addRxnPlusToSelection(RxnPlusId id) { commitPendingLiveTransform(); m_selection.rxnPluses.insert(id); }
-void DocumentState::addMultitailArrowToSelection(MultitailArrowId id) { commitPendingLiveTransform(); m_selection.multitailArrows.insert(id); }
+void DocumentState::addAtomToSelection(AtomId id) {
+    commitPendingLiveTransform();
+    if (id >= 0 && (m_molecule.atomIds().contains(id) || m_molecule.sgroupIds().contains(id))) {
+        m_selection.atoms.insert(id);
+    }
+}
+void DocumentState::addBondToSelection(BondId id) {
+    commitPendingLiveTransform();
+    if (id >= 0 && m_molecule.bondIds().contains(id)) {
+        m_selection.bonds.insert(id);
+        m_selection.rectCrossingBonds.remove(id);
+    }
+}
+void DocumentState::addRxnArrowToSelection(RxnArrowId id) {
+    commitPendingLiveTransform();
+    if (id >= 0 && m_molecule.rxnArrowIds().contains(id)) m_selection.rxnArrows.insert(id);
+}
+void DocumentState::addRxnPlusToSelection(RxnPlusId id) {
+    commitPendingLiveTransform();
+    if (id >= 0 && m_molecule.rxnPlusIds().contains(id)) m_selection.rxnPluses.insert(id);
+}
+void DocumentState::addMultitailArrowToSelection(MultitailArrowId id) {
+    commitPendingLiveTransform();
+    if (id >= 0 && m_molecule.multitailArrowIds().contains(id)) m_selection.multitailArrows.insert(id);
+}
 
 void DocumentState::removeAtomFromSelection(AtomId id) { commitPendingLiveTransform(); m_selection.atoms.remove(id); }
 void DocumentState::removeBondFromSelection(BondId id) { commitPendingLiveTransform(); m_selection.bonds.remove(id); m_selection.rectCrossingBonds.remove(id); }
@@ -971,8 +1081,28 @@ QString DocumentState::copySelection(bool forNaming, bool forClipboard, QJsonObj
                 rcArr.append(rcObj);
             }
         }
+        QJsonArray sgArr;
+        for (SGroupId sgId : m_molecule.sgroupIds()) {
+            const QList<AtomId> members = m_molecule.sgroupMemberAtomIds(sgId);
+            if (members.isEmpty()) continue;
+            QJsonArray memberOrds;
+            bool allIncluded = true;
+            for (AtomId mid : members) {
+                const auto pit = position.constFind(mid);
+                if (pit == position.constEnd()) { allIncluded = false; break; }
+                memberOrds.append(pit.value());
+            }
+            if (!allIncluded) continue;
+            QJsonObject sgObj;
+            sgObj[QStringLiteral("atoms")] = memberOrds;
+            sgObj[QStringLiteral("expanded")] = m_molecule.sgroupExpanded(sgId);
+            const QString label = m_molecule.sgroupLabel(sgId);
+            if (!label.isEmpty()) sgObj[QStringLiteral("label")] = label;
+            sgArr.append(sgObj);
+        }
         if (!atomsObj.isEmpty()) (*outExtras)[QStringLiteral("atoms")] = atomsObj;
         if (!rcArr.isEmpty()) (*outExtras)[QStringLiteral("reactingCenters")] = rcArr;
+        if (!sgArr.isEmpty()) (*outExtras)[QStringLiteral("sgroups")] = sgArr;
     }
     return r.value;
 }
@@ -1254,6 +1384,7 @@ void DocumentState::loadBenzene() {
     m_selection.clear();
     m_history.clear();
     m_historyPointer = -1;
+    m_historyBytes = 0;
     resetAllDragState();
     m_molecule.addBenzeneRing(4.0, 4.0);
     markClean();
@@ -1371,6 +1502,7 @@ void DocumentState::captureLiveDragBioBaselineIfNeeded() {
         m_bioBeforeLiveDrag.reset();
         return;
     }
+    auto guard = m_molecule.pauseSnapshotAccounting();
     m_bioBeforeLiveDrag.emplace(m_biopolymerState,
                                 captureBiopolymerChemSnapshot(),
                                 std::make_shared<MoleculeSnapshot>(m_molecule.snapshot()));
@@ -1638,6 +1770,7 @@ bool DocumentState::importBiopolymerReplace(const BiopolymerImportSession& sessi
     }
 
     commitPendingLiveTransform();
+    EditableMolecule::PendingSnapshotTransaction snapTx(m_molecule);
     auto beforeMol = std::make_shared<MoleculeSnapshot>(m_molecule.snapshot());
     auto beforeBio = std::make_shared<BiopolymerState>(m_biopolymerState);
     const QList<AnnotationLink> beforeLinks = m_annotationLinks;
@@ -1667,6 +1800,8 @@ bool DocumentState::importBiopolymerReplace(const BiopolymerImportSession& sessi
     EditCommand cmd;
     cmd.affectsChemistry = true;
     cmd.biopolymerAuthoritative = true;
+    // Molecule snapshot bytes are added from the pending count in executeCommand.
+    cmd.estimatedBytes = 256 + beforeBio->estimatedBytes() + afterBio->estimatedBytes();
     cmd.execute = [this, afterMol, afterBio, beforeMol, beforeBio, restoreOk]() {
         *restoreOk = m_molecule.restore(*afterMol);
         if (!*restoreOk) {
@@ -1685,6 +1820,7 @@ bool DocumentState::importBiopolymerReplace(const BiopolymerImportSession& sessi
         m_selection.clear();
     };
     cmd.changed = [restoreOk]() { return *restoreOk; };
+    snapTx.commit();
     executeCommand(std::move(cmd));
     if (!*restoreOk) {
         if (outError) *outError = QStringLiteral("Failed to apply imported molecule snapshot");
@@ -1695,6 +1831,7 @@ bool DocumentState::importBiopolymerReplace(const BiopolymerImportSession& sessi
 
 bool DocumentState::applyBiopolymerPayloadReplace(const QJsonObject& payload, QString* outError) {
     commitPendingLiveTransform();
+    EditableMolecule::PendingSnapshotTransaction snapTx(m_molecule);
     auto beforeMol = std::make_shared<MoleculeSnapshot>(m_molecule.snapshot());
     auto beforeBio = std::make_shared<BiopolymerState>(m_biopolymerState);
     const QList<AnnotationLink> beforeLinks = m_annotationLinks;
@@ -1727,6 +1864,8 @@ bool DocumentState::applyBiopolymerPayloadReplace(const QJsonObject& payload, QS
     EditCommand cmd;
     cmd.affectsChemistry = true;
     cmd.biopolymerAuthoritative = true;
+    // Molecule snapshot bytes are added from the pending count in executeCommand.
+    cmd.estimatedBytes = 256 + beforeBio->estimatedBytes() + afterBio->estimatedBytes();
     cmd.execute = [this, afterMol, afterBio, beforeMol, beforeBio, restoreOk]() {
         *restoreOk = m_molecule.restore(*afterMol);
         if (!*restoreOk) {
@@ -1745,6 +1884,7 @@ bool DocumentState::applyBiopolymerPayloadReplace(const QJsonObject& payload, QS
         m_selection.clear();
     };
     cmd.changed = [restoreOk]() { return *restoreOk; };
+    snapTx.commit();
     executeCommand(std::move(cmd));
     if (!*restoreOk) {
         if (outError) *outError = QStringLiteral("Failed to apply imported molecule snapshot");
@@ -1813,6 +1953,8 @@ void DocumentState::changeAtomLabel(AtomId id, const QString& newLabel) {
     if (oldLabel.isEmpty() || (!hadOldQuery && oldLabel == trimmed)) return;
     // Taken before the trial change below: a label change drops the cis/trans mark of a
     // neighbouring double bond, and setting the old label again does not bring it back.
+    // A refused label records no command, so its snapshot bytes must not stay pending.
+    EditableMolecule::PendingSnapshotTransaction snapTx(mol);
     auto before = std::make_shared<MoleculeSnapshot>(mol.snapshot());
     const bool accepted = mol.setAtomLabel(id, trimmed);
     // Revert immediate validation mutation before recording via executeCommand. A refused label
@@ -1822,6 +1964,7 @@ void DocumentState::changeAtomLabel(AtomId id, const QString& newLabel) {
     EditCommand cmd;
     cmd.execute = [&mol, id, trimmed]() { mol.setAtomLabel(id, trimmed); };
     cmd.invert = [&mol, before]() { mol.restore(*before); };
+    snapTx.commit();
     executeCommand(std::move(cmd));
 }
 
@@ -1960,6 +2103,7 @@ void DocumentState::setBondStereo(BondId id, EditableMolecule::Direction directi
 void DocumentState::setAtomQueryList(AtomId id, const QString& labelsCsv, bool notList) {
     EditableMolecule& mol = m_molecule;
     if (mol.atomSymbol(id).isEmpty()) return;
+    EditableMolecule::PendingSnapshotTransaction snapTx(mol); // refused/no-op lists record no command
     auto before = std::make_shared<MoleculeSnapshot>(mol.snapshot()); // see changeAtomLabel
     const bool hadList = mol.hasAtomQueryList(id), oldNotList = mol.atomQueryListIsNotList(id);
     const QList<int> oldNumbers = mol.atomQueryListNumbers(id);
@@ -1970,6 +2114,7 @@ void DocumentState::setAtomQueryList(AtomId id, const QString& labelsCsv, bool n
     EditCommand cmd;
     cmd.execute = [&mol, id, labelsCsv, notList]() { mol.setAtomQueryList(id, labelsCsv, notList); };
     cmd.invert = [&mol, before]() { mol.restore(*before); };
+    snapTx.commit();
     executeCommand(std::move(cmd));
 }
 
@@ -2115,6 +2260,8 @@ ImageId DocumentState::addImage(const QByteArray& pngData, double cx, double cy,
     auto idBox = std::make_shared<ImageId>(-1);
     EditableMolecule& mol = m_molecule;
     EditCommand cmd;
+    // Counted as a shared payload: later snapshots of the document hold this same buffer.
+    cmd.retainedPayloads.addBytes(pngData);
     cmd.execute = [&mol, idBox, pngData, clampedCx, clampedCy, halfW, halfH]() {
         *idBox = mol.addImage(clampedCx, clampedCy, halfW, halfH, pngData);
     };
@@ -2158,6 +2305,11 @@ RxnArrowId DocumentState::addRxnArrow(double cx, double cy, const QString& mode)
     cmd.execute = [&mol, idBox, x1, y1, x2, y2, effMode]() {
         *idBox = mol.addRxnArrow(x1, y1, x2, y2);
         if (effMode != QStringLiteral("filled-triangle")) mol.setRxnArrowMode(*idBox, effMode);
+        if (effMode == QStringLiteral("curved-mechanism")) {
+            const double ctrlX = (x1 + x2) * 0.5;
+            const double ctrlY = std::clamp(y1 - (x2 - x1) * 0.38, kPlaceMinY, kPlaceMaxY);
+            mol.setRxnArrowCurvature(*idBox, ctrlX, ctrlY);
+        }
     };
     cmd.invert = [&mol, idBox]() { mol.removeRxnArrow(*idBox); };
     executeCommand(std::move(cmd));
@@ -2396,6 +2548,8 @@ bool DocumentState::assignStereoGroup(const QString& groupKind, int groupNumber)
     if (targets.isEmpty()) return false;
     if (!anyChanged) return true;
 
+    // A refused group change records no command, so its snapshot bytes must not stay pending.
+    EditableMolecule::PendingSnapshotTransaction snapTx(mol);
     auto before = std::make_shared<MoleculeSnapshot>(mol.snapshot());
     for (const SavedStereoGroup& t : targets) {
         if (!mol.setStereocenterGroup(t.id, newType, grp)) {
@@ -2412,6 +2566,7 @@ bool DocumentState::assignStereoGroup(const QString& groupKind, int groupNumber)
     cmd.invert = [&mol, before]() {
         mol.restore(*before);
     };
+    snapTx.commit();
     executeCommand(std::move(cmd));
     return true;
 }
@@ -3066,6 +3221,7 @@ bool DocumentState::spliceStructures(const QList<StructureInfo>& oldStructures, 
     }
 
     EditableMolecule& mol = m_molecule;
+    EditableMolecule::PendingSnapshotTransaction snapTx(mol);
     auto before = std::make_shared<MoleculeSnapshot>(mol.snapshot());
     const QList<AnnotationLink> beforeLinks = m_annotationLinks;
 
@@ -3385,6 +3541,7 @@ bool DocumentState::spliceStructures(const QList<StructureInfo>& oldStructures, 
         mol.restore(*before);
         m_annotationLinks = beforeLinks;
     };
+    snapTx.commit();
     executeCommand(std::move(cmd));
     return true;
 }
@@ -3807,6 +3964,11 @@ void DocumentState::commitMove() {
         DocumentState* self = this;   // safe: m_history is a member, so `this` outlives every command in it
 
         EditCommand cmd;
+        cmd.estimatedBytes = 256
+            + static_cast<size_t>(atomIds.size()) * sizeof(AtomId)
+            + static_cast<size_t>(arrowIds.size()) * sizeof(RxnArrowId)
+            + static_cast<size_t>(plusIds.size()) * sizeof(RxnPlusId)
+            + static_cast<size_t>(mtaIds.size()) * sizeof(MultitailArrowId);
         cmd.execute = [self, isFirst, atomIds, arrowIds, plusIds, mtaIds, dx, dy]() {
             // The live calls already applied the delta, so executeCommand's own
             // synchronous first execute() must be a no-op -- exactly the real
@@ -4045,6 +4207,7 @@ void DocumentState::commitRotate() {
         };
 
         EditCommand cmd;
+        cmd.estimatedBytes = 256 + static_cast<size_t>(origPos.size()) * sizeof(TransformPoint);
         cmd.execute = [isFirst, applyAngle, totalAngle]() {
             if (*isFirst) { *isFirst = false; return; }
             applyAngle(totalAngle);
@@ -4153,6 +4316,7 @@ void DocumentState::commitScale() {
         };
 
         EditCommand cmd;
+        cmd.estimatedBytes = 256 + static_cast<size_t>(origPos.size()) * sizeof(TransformPoint);
         cmd.execute = [isFirst, applyFactor, totalFactor]() {
             if (*isFirst) { *isFirst = false; return; }
             applyFactor(totalFactor);
@@ -5043,35 +5207,7 @@ void DocumentState::insertStructureAt(const QString& sourceMolfile, double cx, d
         EditableMolecule::InsertResult result = mol.insertStructure(sourceMolfile, [dx, dy](double x, double y) {
             return QPointF(x + dx, y + dy);
         });
-        const QJsonObject atomsObj = extras.value(QStringLiteral("atoms")).toObject();
-        for (auto it = atomsObj.constBegin(); it != atomsObj.constEnd(); ++it) {
-            bool ok = false;
-            const int srcIdx = it.key().toInt(&ok);
-            if (!ok) continue;
-            const AtomId id = result.sourceIndexToNewAtomId.value(srcIdx, -1);
-            if (id < 0) continue;
-            const QJsonObject atomObj = it.value().toObject();
-            const int aam = atomObj.value(QStringLiteral("aam")).toInt(0);
-            const int rxnRole = atomObj.value(QStringLiteral("rxnRole")).toInt(-1);
-            QList<int> queryNumbers;
-            for (const QJsonValue& nv : atomObj.value(QStringLiteral("queryNumbers")).toArray()) {
-                queryNumbers.append(nv.toInt());
-            }
-            const bool queryNot = atomObj.value(QStringLiteral("queryNot")).toBool(false);
-            if (aam != 0) mol.setAtomAAM(id, aam);
-            if (rxnRole >= 0) mol.setAtomRxnRole(id, rxnRole);
-            if (!queryNumbers.isEmpty()) mol.setAtomQueryListFromNumbers(id, queryNumbers, queryNot);
-        }
-        const QJsonArray rcArr = extras.value(QStringLiteral("reactingCenters")).toArray();
-        for (const QJsonValue& rcVal : rcArr) {
-            const QJsonObject rcObj = rcVal.toObject();
-            const int atomA = rcObj.value(QStringLiteral("atomA")).toInt(-1);
-            const int atomB = rcObj.value(QStringLiteral("atomB")).toInt(-1);
-            const int val = rcObj.value(QStringLiteral("value")).toInt(0);
-            const BondId bid = mol.findBond(result.sourceIndexToNewAtomId.value(atomA, -1),
-                                            result.sourceIndexToNewAtomId.value(atomB, -1));
-            if (bid >= 0 && val != 0) mol.setBondReactingCenter(bid, val);
-        }
+        EditableMolecule::applyFragmentExtras(mol, result, extras);
         *createdAtoms = result.createdAtoms;
         *createdBonds = result.createdBonds;
         *createdSGroups = result.createdSGroups;
@@ -5390,6 +5526,23 @@ bool planFragmentsLoad(const ReactionLayoutPlan& plan) {
     }
     return true;
 }
+
+size_t estimateReactionPlanBytes(const ReactionLayoutPlan& plan) {
+    size_t bytes = sizeof(ReactionLayoutPlan);
+    bytes += static_cast<size_t>(plan.reactantCenters.size() +
+                                 plan.productCenters.size() +
+                                 plan.catalystCenters.size()) * sizeof(double);
+    for (const QList<Fragment>* group : { &plan.reactants, &plan.products, &plan.catalysts }) {
+        for (const Fragment& f : *group) {
+            bytes += sizeof(Fragment) +
+                     static_cast<size_t>(f.molfile.size()) * 2 +
+                     static_cast<size_t>(f.atomAAMs.size()) * sizeof(int) +
+                     static_cast<size_t>(f.bondReactingCenters.size()) * sizeof(FragmentBondRC) +
+                     static_cast<size_t>(f.doubleBondEz.size()) * sizeof(FragmentBondEz);
+        }
+    }
+    return bytes;
+}
 } // namespace
 
 bool DocumentState::importReaction(const QString& text) {
@@ -5431,6 +5584,7 @@ bool DocumentState::replaceWithReaction(const QString& rxnfile) {
     const QList<AnnotationLink> beforeLinks = m_annotationLinks;
     const QString arrowMode = defaultArrowModeForStyle(m_drawingStyle.arrowHeadStyle);
     EditCommand cmd;
+    cmd.estimatedBytes = beforeBio->estimatedBytes() + estimateReactionPlanBytes(plan);
     cmd.execute = [this, &mol, plan, arrowMode]() {
         mol.loadFrom(QString(), false, false);
         m_annotationLinks.clear();
@@ -5824,6 +5978,13 @@ bool DocumentState::deserializeMol(const QString& data, bool centerOnPage, bool 
     const QList<AnnotationLink> beforeLinks = m_annotationLinks;
     EditCommand cmd;
     cmd.biopolymerAuthoritative = true;
+    cmd.estimatedBytes = beforeBio->estimatedBytes()
+        + static_cast<size_t>(sdfFields.size()) * sizeof(QPair<QString, QString>);
+    cmd.retainedPayloads.addString(data);
+    for (const auto& field : sdfFields) {
+        cmd.retainedPayloads.addString(field.first);
+        cmd.retainedPayloads.addString(field.second);
+    }
     cmd.execute = [this, &mol, data, centerOnPage, preserveExtensions, sdfFields, beforeLinks]() {
         QHash<AtomId, AtomId> atomRemap;
         mol.loadFrom(data, preserveExtensions, preserveExtensions,
@@ -6098,6 +6259,7 @@ bool DocumentState::importBiopolymerFromSession(BiopolymerImportSession& session
     
     // Snapshot full document state (including all extension data) for rollback / undo
     commitPendingLiveTransform();
+    EditableMolecule::PendingSnapshotTransaction snapTx(m_molecule);
     auto beforeSnap = std::make_shared<MoleculeSnapshot>(m_molecule.snapshot());
     auto beforeBio = std::make_shared<BiopolymerState>(m_biopolymerState);
     const QList<AnnotationLink> beforeLinks = m_annotationLinks;
@@ -6112,6 +6274,7 @@ bool DocumentState::importBiopolymerFromSession(BiopolymerImportSession& session
     m_molecule.loadFrom(QString(), false, false);
     if (!session.commitToState(*nextBio, m_molecule)) {
         m_molecule.restore(*beforeSnap);
+        (void)m_molecule.takePendingSnapshotBytes();
         return false;
     }
 
@@ -6122,6 +6285,8 @@ bool DocumentState::importBiopolymerFromSession(BiopolymerImportSession& session
         m_selection.clear();
         m_history.clear();
         m_historyPointer = -1;
+        m_historyBytes = 0;
+        (void)m_molecule.takePendingSnapshotBytes();
         resetAllDragState();
         m_dirty = true;
         ++m_editRevision;
@@ -6134,6 +6299,7 @@ bool DocumentState::importBiopolymerFromSession(BiopolymerImportSession& session
 
     EditCommand cmd;
     cmd.biopolymerAuthoritative = true;
+    cmd.estimatedBytes = beforeBio->estimatedBytes() + nextBio->estimatedBytes();
     cmd.execute = [this, afterSnap, nextBio]() {
         m_molecule.restore(*afterSnap);
         m_annotationLinks.clear();
@@ -6145,6 +6311,7 @@ bool DocumentState::importBiopolymerFromSession(BiopolymerImportSession& session
         m_annotationLinks = beforeLinks;
         setBiopolymerStateAuthoritative(*beforeBio);
     };
+    snapTx.commit();
     executeCommand(std::move(cmd));
     return true;
 }

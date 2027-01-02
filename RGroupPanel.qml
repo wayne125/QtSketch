@@ -6,13 +6,13 @@ import "js/Selection.js" as Selection
 TaskDialog {
     id: root
     title: "R-Groups"
-    width: 560
+    width: 740
     // Bound by MainWindow to the currently-active document's V8Process instance
     // (read-only lookups, e.g. findRGroup below) and its ChemCanvas (mutations,
     // routed through applyPropertyChange — the one documented mutation entry point).
     property var sketch: null
     property var canvas: null
-    height: 420
+    height: 440
     standardButtons: Dialog.Close
 
     // Looks up the live rgroup entry (number, range, resth, ifthen, members) for a given
@@ -110,6 +110,8 @@ TaskDialog {
                     Text {
                         text: rgEntry ? (rgEntry.members.length + " member(s)") : "not defined"
                         color: Theme.textSecondary
+                        elide: Text.ElideRight
+                        Layout.minimumWidth: 88
                         Layout.fillWidth: true
                     }
 

@@ -9,6 +9,7 @@
 #include <QFontInfo>
 #include "app/render/RenderScene.h"
 #include "app/render/Exporter.h"
+#include "app/render/ChemImageProvider.h"
 #include "app/molecule/RenderPrimitives.h"
 #include "app/molecule/DrawingStyle.h"
 #include "app/molecule/PageSettings.h"
@@ -18,9 +19,13 @@
 #include <QTemporaryDir>
 #include <QFile>
 #include <QFileInfo>
+#include <memory>
 #include <QSvgRenderer>
 #include <QBuffer>
 #include <QRegularExpression>
+#include <QEventLoop>
+#include <QTimer>
+#include <QQuickImageResponse>
 
 static int g_pass = 0, g_fail = 0;
 #define CHECK(cond, name) do { \
@@ -1272,6 +1277,323 @@ int main(int argc, char** argv) {
             CHECK(brScene.modelBounds().left() <= -brPad - brHalfStroke + 1e-6 &&
                   brScene.modelBounds().right() >= 2.0 + brPad + brHalfStroke - 1e-6,
                   "bracket modelBounds include bracket padding and half stroke width");
+
+            // Curved-mechanism arrow without explicit curvature synthesizes default upward arc.
+            RenderPrimitives curvedDefPrims;
+            RxnArrowPrim ca;
+            ca.id = 1; ca.p1x = 0.0; ca.p1y = 0.0; ca.p2x = 4.0; ca.p2y = 0.0;
+            ca.mode = QStringLiteral("curved-mechanism");
+            ca.hasCurvature = false;
+            curvedDefPrims.rxnArrows.append(ca);
+            RenderScene curvedDefScene;
+            CHECK(curvedDefScene.build(curvedDefPrims, style, page) &&
+                  curvedDefScene.modelBounds().top() < -0.5,
+                  "curved-mechanism arrow without explicit curvature expands bounds upward for default arc");
+            const QImage curvedDefImg = painter300.exportToImage(curvedDefScene);
+            CHECK(!curvedDefImg.isNull() && inkInRect(curvedDefScene, curvedDefImg, 1.8, -0.9, 2.2, -0.4),
+                  "curved-mechanism arrow without explicit curvature paints curved arc above chord");
+
+            // Chemical H-subscript labels (NH2 / H3C) build and paint cleanly with custom card foreground.
+            RenderPrimitives subPrims;
+            AtomPrim subN; subN.id = 1; subN.x = 0.0; subN.y = 0.0;
+            subN.element = QStringLiteral("N"); subN.label = QStringLiteral("NH2");
+            subN.implicitHCount = 2; subN.degree = 1;
+            AtomPrim subC; subC.id = 2; subC.x = 1.5; subC.y = 0.0;
+            subC.element = QStringLiteral("C"); subC.label = QStringLiteral("C");
+            subC.implicitHCount = 3; subC.degree = 1; subC.hOnLeft = true;
+            subPrims.atoms = {subN, subC};
+            subPrims.bonds.append(BondPrim{1, 1, 2, 1, 0});
+            DrawingStyle subStyle = style;
+            subStyle.carbonDisplay = DrawingStyle::CarbonDisplay::TerminalMethyl;
+            RenderScene subScene;
+            subScene.setDefaultForegroundColor(QColor(QStringLiteral("#ECECEC")));
+            CHECK(subScene.build(subPrims, subStyle, page), "scene with subscripted NH2 and H3C builds");
+            const QImage subImg = painter300.exportToImage(subScene);
+            CHECK(!subImg.isNull() && subImg.width() > 30 && subImg.height() > 15,
+                  "subscripted NH2 and H3C scene exports non-empty PNG");
+
+            // PR #35 Fix 8: downward bond from 72 pt NH2 retracts past subscript '2' baseline.
+            {
+                RenderPrimitives withBond, noBond;
+                AtomPrim nh2; nh2.id = 1; nh2.x = 0.0; nh2.y = 0.0;
+                nh2.element = QStringLiteral("N"); nh2.label = QStringLiteral("NH2");
+                nh2.implicitHCount = 2; nh2.degree = 1;
+                AtomPrim cBot; cBot.id = 2; cBot.x = 0.0; cBot.y = 12.0;
+                cBot.element = QStringLiteral("C"); cBot.label = QStringLiteral("C");
+                cBot.degree = 1;
+                withBond.atoms = {nh2, cBot};
+                withBond.bonds.append(BondPrim{1, 1, 2, 1, 0});
+                noBond.atoms = {nh2, cBot};
+
+                DrawingStyle bigSt = style;
+                bigSt.setAtomFontSizePt(72.0);
+                bigSt.marginWidthPt = 1.6;
+                bigSt.carbonDisplay = DrawingStyle::CarbonDisplay::Skeletal;
+                RenderScene sBond, sNoBond;
+                CHECK(sBond.build(withBond, bigSt, page) && sNoBond.build(noBond, bigSt, page) &&
+                      sBond.modelBounds() == sNoBond.modelBounds(),
+                      "72 pt NH2 downward-bond and label-only scenes share identical bounds");
+                const QImage imgBond = painter300.exportToImage(sBond);
+                const QImage imgNoBond = painter300.exportToImage(sNoBond);
+                CHECK(!imgBond.isNull() && imgBond.size() == imgNoBond.size(),
+                      "72 pt NH2 downward-bond and label-only PNGs have identical dimensions");
+                int minBondY = imgBond.height();
+                for (int y = 0; y < imgBond.height(); ++y) {
+                    for (int x = 0; x < imgBond.width(); ++x) {
+                        if (imgBond.pixel(x, y) != imgNoBond.pixel(x, y)) {
+                            minBondY = std::min(minBondY, y);
+                        }
+                    }
+                }
+                QFont f72(bigSt.fontFamily);
+                f72.setPointSizeF(72.0);
+                f72.setBold(bigSt.atomFontBold);
+                const QFontMetricsF fm72(f72, &ptDev);
+                const double subBottomPt = (fm72.ascent() - fm72.descent()) * 0.5 + fm72.ascent() * 0.24;
+                const double k300 = sBond.modelToMmScale() * 300.0 / 25.4;
+                const double anchorY = (0.0 - sBond.modelBounds().top()) * k300;
+                const double subBottomPx = subBottomPt * (300.0 / 72.0);
+                CHECK(minBondY < imgBond.height() && minBondY > anchorY + subBottomPx,
+                      "72 pt NH2 downward bond starts strictly below subscript '2' baseline");
+            }
+
+            // PR #35 Fix 7: ChemImageProvider lays out raw coordinate-less SMILES before rendering.
+            {
+                const QImage smilesImg = ChemImageProvider::renderStructureImage(
+                    QStringLiteral("c1ccccc1C(=O)O"), false, QSize(288, 176), false);
+                CHECK(!smilesImg.isNull() && smilesImg.width() == 288 && smilesImg.height() == 176,
+                      "ChemImageProvider renders raw coordinate-less SMILES image");
+                int minInkX = smilesImg.width(), maxInkX = -1, minInkY = smilesImg.height(), maxInkY = -1;
+                for (int y = 0; y < smilesImg.height(); ++y) {
+                    for (int x = 0; x < smilesImg.width(); ++x) {
+                        if (qAlpha(smilesImg.pixel(x, y)) > 32) {
+                            minInkX = std::min(minInkX, x);
+                            maxInkX = std::max(maxInkX, x);
+                            minInkY = std::min(minInkY, y);
+                            maxInkY = std::max(maxInkY, y);
+                        }
+                    }
+                }
+                CHECK((maxInkX - minInkX) > 40 && (maxInkY - minInkY) > 25,
+                      "raw SMILES depiction spans 2D layout rather than collapsing at origin");
+            }
+
+            // PR #35 Fix 10: transient batch depictions evict on release while pinned templates stay.
+            {
+                const int baseCount = ChemImageProvider::storedStructureCount();
+                const QString kPinned = ChemImageProvider::internStructure(QStringLiteral("CCO"), false);
+                const QString kBatch1 = ChemImageProvider::retainBatchStructure(QStringLiteral("CCCC"));
+                const QString kBatchShared = ChemImageProvider::retainBatchStructure(QStringLiteral("CCO"));
+                CHECK(!kPinned.isEmpty() && !kBatch1.isEmpty() && kBatchShared == kPinned &&
+                      ChemImageProvider::storedStructureCount() == baseCount + 2,
+                      "ChemImageProvider retains pinned and batch structures distinctly");
+                ChemImageProvider::releaseBatchStructures({kBatch1, kBatchShared});
+                CHECK(ChemImageProvider::storedStructureCount() == baseCount + 1,
+                      "releaseBatchStructures evicts unpinned batch entry while keeping pinned template");
+            }
+
+            // PR #35 Major: 3 uncached polycyclic cage depictions (C20H20) must not starve an
+            // ethanol depiction queued right behind them in ChemImageProvider.
+            {
+                QString cageLibMol;
+                const QStringList libCandidates = {
+                    QStringLiteral("templates/library.sdf"),
+                    QStringLiteral("../templates/library.sdf")
+                };
+                for (const QString& p : libCandidates) {
+                    QFile lf(p);
+                    if (!lf.open(QIODevice::ReadOnly)) continue;
+                    const QString all = QString::fromUtf8(lf.readAll());
+                    lf.close();
+                    const int pos = all.indexOf(QLatin1String("\nC20H20\n"));
+                    if (pos >= 0) {
+                        const int endPos = all.indexOf(QLatin1String("M  END"), pos);
+                        if (endPos > pos) {
+                            cageLibMol = all.mid(pos + 1, endPos - (pos + 1) + 6) + QLatin1Char('\n');
+                            break;
+                        }
+                    }
+                }
+                const QString cageSmiles = QStringLiteral("C12C3C4C5C1C6C7C2C8C3C9C4C%10C5C6C%11C7C8C9C%10%11");
+                const QString cageSmilesF = QStringLiteral("C12C3C4C5C1C6C7C2C8C3C9C4C%10C5C6C%11C7C8C9[C@]%10%11F");
+                const QString cage1 = cageLibMol.isEmpty() ? cageSmilesF : cageLibMol;
+                QString cage2 = cage1;
+                if (cage2.startsWith(QLatin1String("C20H20\n"))) {
+                    cage2.replace(0, 6, QStringLiteral("C20H20_v2"));
+                } else {
+                    cage2 = QStringLiteral("FC12C3C4C5C1C6C7C2C8C3C9C4C%10C5C6C%11C7C8C9C%10%11");
+                }
+                const QString cage3 = cageSmiles;
+                const QString kCage1 = ChemImageProvider::retainBatchStructure(cage1);
+                const QString kCage2 = ChemImageProvider::retainBatchStructure(cage2);
+                const QString kCage3 = ChemImageProvider::retainBatchStructure(cage3);
+                const QString kEthanol = ChemImageProvider::retainBatchStructure(QStringLiteral("CCO"));
+                CHECK(kCage1 != kCage2 && kCage1 != kCage3 && kCage2 != kCage3,
+                      "3 cage fixtures have distinct uncached depiction keys");
+
+                ChemImageProvider provider;
+                const QSize testSz(240, 148); // distinct from 288x176 so all 4 miss image cache
+                QEventLoop loop;
+                bool ethDone = false;
+                int cagesDone = 0;
+                bool timedOut = false;
+                auto maybeQuit = [&]() {
+                    if (ethDone && cagesDone == 3) loop.quit();
+                };
+                QQuickImageResponse* rC1 = provider.requestImageResponse(kCage1, testSz);
+                QObject::connect(rC1, &QQuickImageResponse::finished, &loop, [&]() { ++cagesDone; maybeQuit(); });
+                QQuickImageResponse* rC2 = provider.requestImageResponse(kCage2, testSz);
+                QObject::connect(rC2, &QQuickImageResponse::finished, &loop, [&]() { ++cagesDone; maybeQuit(); });
+                QQuickImageResponse* rC3 = provider.requestImageResponse(kCage3, testSz);
+                QObject::connect(rC3, &QQuickImageResponse::finished, &loop, [&]() { ++cagesDone; maybeQuit(); });
+                QQuickImageResponse* rEth = provider.requestImageResponse(kEthanol, testSz);
+                QObject::connect(rEth, &QQuickImageResponse::finished, &loop, [&]() { ethDone = true; maybeQuit(); });
+                QTimer::singleShot(3000, &loop, [&]() {
+                    timedOut = true;
+                    loop.quit();
+                });
+                loop.exec();
+
+                auto hasInk = [](QQuickImageResponse* resp) {
+                    std::unique_ptr<QQuickTextureFactory> tf(resp->textureFactory());
+                    if (!tf) return false;
+                    const QImage im = tf->image();
+                    if (im.isNull()) return false;
+                    for (int y = 0; y < im.height(); ++y) {
+                        for (int x = 0; x < im.width(); ++x) {
+                            if (qAlpha(im.pixel(x, y)) > 32) return true;
+                        }
+                    }
+                    return false;
+                };
+                CHECK(!timedOut && ethDone && hasInk(rEth),
+                      "ethanol depiction finishes quickly without starving behind 3 uncached C20H20 cages");
+                CHECK(!timedOut && cagesDone == 3 && hasInk(rC1) && hasInk(rC2) && hasInk(rC3),
+                      "all 3 uncached C20H20 cage depictions finish bounded within timeout with valid ink");
+
+                rEth->cancel();
+                rC1->cancel();
+                rC2->cancel();
+                rC3->cancel();
+                delete rEth;
+                delete rC1;
+                delete rC2;
+                delete rC3;
+                ChemImageProvider::releaseBatchStructures({kCage1, kCage2, kCage3, kEthanol});
+            }
+
+            // Scoped saved-template retention: retain-new-then-release-old evicts deleted
+            // user templates while keeping surviving user templates and pinned bundled entries.
+            {
+                const QString kPinned = ChemImageProvider::internStructure(QStringLiteral("c1ccccc1"), false);
+                const int baseline = ChemImageProvider::storedStructureCount();
+                const QString kSaved1 = ChemImageProvider::retainBatchStructure(QStringLiteral("CC(=O)O"));
+                const QString kSaved2 = ChemImageProvider::retainBatchStructure(QStringLiteral("CCN"));
+                CHECK(!kPinned.isEmpty() && !kSaved1.isEmpty() && !kSaved2.isEmpty() &&
+                          ChemImageProvider::storedStructureCount() == baseline + 2,
+                      "saved user templates retained as releasable transient depictions");
+
+                // Retain survivor before releasing previous set (simulates deleting kSaved2)
+                const QString kSaved1Keep = ChemImageProvider::retainBatchStructure(QStringLiteral("CC(=O)O"));
+                ChemImageProvider::releaseBatchStructures({kSaved1, kSaved2});
+                CHECK(kSaved1Keep == kSaved1 && ChemImageProvider::storedStructureCount() == baseline + 1,
+                      "deleting a saved template evicts its payload while keeping survivor and pinned templates");
+
+                // Closing dialog releases remaining saved keys; pinned bundled template remains
+                ChemImageProvider::releaseBatchStructures({kSaved1Keep});
+                CHECK(ChemImageProvider::storedStructureCount() == baseline,
+                      "releasing remaining saved templates restores store count without evicting pinned templates");
+
+                // Catalog reload lifetime: retain new FG & MOL catalog keys before releasing previous keys.
+                const QString kCatFgShared = ChemImageProvider::retainStructure(QStringLiteral("CC(=O)O"), true);
+                const QString kCatFgOld = ChemImageProvider::retainStructure(QStringLiteral("CCC(=O)O"), true);
+                const QString kCatMolOld = ChemImageProvider::retainStructure(QStringLiteral("c1ccncc1"), false);
+                CHECK(!kCatFgShared.isEmpty() && !kCatFgOld.isEmpty() && !kCatMolOld.isEmpty() &&
+                          ChemImageProvider::storedStructureCount() == baseline + 3,
+                      "catalog v1 retains FG and MOL depictions distinctly by prefix");
+                const QString kCatFgSharedV2 = ChemImageProvider::retainStructure(QStringLiteral("CC(=O)O"), true);
+                const QString kCatMolNew = ChemImageProvider::retainStructure(QStringLiteral("c1ccoc1"), false);
+                ChemImageProvider::releaseStructures({kCatFgShared, kCatFgOld, kCatMolOld});
+                CHECK(kCatFgSharedV2 == kCatFgShared && !kCatMolNew.isEmpty() &&
+                          ChemImageProvider::storedStructureCount() == baseline + 2,
+                      "catalog reload keeps shared FG depiction while evicting replaced FG and MOL depictions");
+                ChemImageProvider::releaseStructures({kCatFgSharedV2, kCatMolNew});
+                CHECK(ChemImageProvider::storedStructureCount() == baseline,
+                      "releasing v2 catalog depictions restores store count cleanly");
+
+                // Releasing a transient structure must evict its cached image and prevent
+                // an in-flight depiction from leaving an orphaned cache entry behind.
+                auto fetchHasInk = [](ChemImageProvider& prov, const QString& key, const QSize& sz, bool releaseWhileInFlight) {
+                    QEventLoop ev;
+                    bool done = false;
+                    QQuickImageResponse* resp = prov.requestImageResponse(key, sz);
+                    QObject::connect(resp, &QQuickImageResponse::finished, &ev, [&]() {
+                        done = true;
+                        ev.quit();
+                    });
+                    if (releaseWhileInFlight) {
+                        ChemImageProvider::releaseBatchStructures({key});
+                    }
+                    QTimer::singleShot(2000, &ev, &QEventLoop::quit);
+                    ev.exec();
+                    bool ink = false;
+                    if (done) {
+                        std::unique_ptr<QQuickTextureFactory> tf(resp->textureFactory());
+                        if (tf) {
+                            const QImage im = tf->image();
+                            for (int y = 0; y < im.height() && !ink; ++y) {
+                                for (int x = 0; x < im.width(); ++x) {
+                                    if (qAlpha(im.pixel(x, y)) > 32) { ink = true; break; }
+                                }
+                            }
+                        }
+                        delete resp;
+                    }
+                    return std::pair<bool, bool>{done, ink};
+                };
+
+                ChemImageProvider cacheProv;
+                const QSize evictSz(172, 116);
+                const QString kEvict = ChemImageProvider::retainBatchStructure(QStringLiteral("CCCCC(=O)O"));
+                const auto rFirst = fetchHasInk(cacheProv, kEvict, evictSz, false);
+                ChemImageProvider::releaseBatchStructures({kEvict});
+                const auto rAfterRelease = fetchHasInk(cacheProv, kEvict, evictSz, false);
+                CHECK(rFirst.first && rFirst.second && rAfterRelease.first && !rAfterRelease.second,
+                      "releaseStructures evicts cached image so unretained lookup returns transparent image");
+
+                const QSize raceSz(176, 118);
+                const QString kRace = ChemImageProvider::retainBatchStructure(QStringLiteral("CCCCCC(=O)O"));
+                const auto rInFlight = fetchHasInk(cacheProv, kRace, raceSz, true);
+                const auto rPostRace = fetchHasInk(cacheProv, kRace, raceSz, false);
+                CHECK(rInFlight.first && rPostRace.first && !rPostRace.second,
+                      "concurrent releaseStructures during depiction leaves no orphaned cached image");
+            }
+
+            // Cancelled async responses must still emit finished() exactly once so QML releases them.
+            {
+                const QString kCancel = ChemImageProvider::retainBatchStructure(QStringLiteral("CCCC(=O)O"));
+                ChemImageProvider provider;
+                QEventLoop loop;
+                int finishedCount = 0;
+                bool timedOut = false;
+                QQuickImageResponse* rCancel = provider.requestImageResponse(kCancel, QSize(160, 120));
+                QObject::connect(rCancel, &QQuickImageResponse::finished, &loop, [&]() {
+                    ++finishedCount;
+                    loop.quit();
+                });
+                rCancel->cancel();
+                QTimer::singleShot(2000, &loop, [&]() {
+                    timedOut = true;
+                    loop.quit();
+                });
+                loop.exec();
+                std::unique_ptr<QQuickTextureFactory> tf(rCancel->textureFactory());
+                const bool emptyAfterCancel = !tf || tf->image().isNull();
+                CHECK(!timedOut && finishedCount == 1 && emptyAfterCancel,
+                      "cancelled ChemImageProvider response emits finished() once with empty image");
+                delete rCancel;
+                ChemImageProvider::releaseBatchStructures({kCancel});
+            }
         }
     }
 

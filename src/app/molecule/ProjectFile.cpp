@@ -936,7 +936,7 @@ bool ProjectFile::fromJson(const QJsonObject& json,
         return false;
     }
 
-    const MoleculeSnapshot prevMol = molecule.snapshot();
+    const MoleculeSnapshot prevMol = molecule.untrackedSnapshot();
     const DrawingStyle prevStyle = drawingStyle;
     const PageSettings prevPage = pageSettings;
     
@@ -1314,7 +1314,7 @@ bool ProjectFile::fromJsonWithBiopolymer(const QJsonObject& json,
                                        DrawingStyle& drawingStyle,
                                        PageSettings& pageSettings,
                                        BiopolymerState& biopolymerState) {
-    const MoleculeSnapshot prevMol = molecule.snapshot();
+    const MoleculeSnapshot prevMol = molecule.untrackedSnapshot();
     const DrawingStyle prevStyle = drawingStyle;
     const PageSettings prevPage = pageSettings;
     auto rollbackBase = [&]() {
@@ -1744,7 +1744,7 @@ ProjectFile::LoadDiagnostics ProjectFile::loadProjectWithDiagnostics(
     }
 
     // Candidate load: live destination objects stay untouched on failure.
-    const MoleculeSnapshot savedMol = molecule.snapshot();
+    const MoleculeSnapshot savedMol = molecule.untrackedSnapshot();
     const EditableMolecule::IdCounters savedCounters = molecule.idCounters();
     DrawingStyle candStyle = drawingStyle;
     PageSettings candPage = pageSettings;
@@ -1790,7 +1790,7 @@ bool ProjectFile::recoverChemistryOnlyFromJson(
     QJsonObject stripped = json;
     stripped.remove(kBiopolymer);
 
-    const MoleculeSnapshot savedMol = molecule.snapshot();
+    const MoleculeSnapshot savedMol = molecule.untrackedSnapshot();
     const EditableMolecule::IdCounters savedCounters = molecule.idCounters();
     DrawingStyle candStyle = drawingStyle;
     PageSettings candPage = pageSettings;

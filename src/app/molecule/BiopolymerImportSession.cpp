@@ -2333,7 +2333,7 @@ bool BiopolymerImportSession::commitToState(BiopolymerState& state,
         return false;
     }
 
-    const MoleculeSnapshot beforeMol = molecule.snapshot();
+    const MoleculeSnapshot beforeMol = molecule.untrackedSnapshot();
     const BiopolymerState beforeBio(state);
     const IndigoMonomerAdapter adapter;
 

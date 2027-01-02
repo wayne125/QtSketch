@@ -1,4 +1,5 @@
 import QtQuick
+import Sketch.App
 
 Item {
     id: root
@@ -69,6 +70,7 @@ Item {
             const atomFontWeight = atomBold ? "bold " : ""
             const showStereo = (ds.showStereoLabels !== false)
             const showCheckBadges = (ds.showCheckWarningBadges !== false)
+            const checkStereoEnabled = AppPreferencesService.checkStereo
             const bondLineW = Theme.clampStrokeWidth((ds.lineWidthPt > 0 ? ds.lineWidthPt : 0.6) * ptPx, 1.0)
             const boldHalfW = (ds.boldWidthPt > 0 ? ds.boldWidthPt : 2.0) * ptPx
             const bondSpacingPct = (ds.bondSpacingPct > 0 ? ds.bondSpacingPct : 18.0)
@@ -144,7 +146,7 @@ Item {
                 let p2 = canvas.chemToCanvas(a2.x, a2.y)
                 
                 const isSelected = canvas.sketch.selection.bond_ids && canvas.sketch.selection.bond_ids.indexOf(b.id) >= 0
-                const warnBond = showCheckBadges && (b.invalidStereo || b.checkWarning)
+                const warnBond = showCheckBadges && ((checkStereoEnabled && b.invalidStereo) || b.checkWarning)
                 ctx.strokeStyle = isSelected ? Theme.canvasAccentColor : (warnBond ? Theme.error : fgColor)
 
                 // --- Bond Retraction ---
@@ -414,9 +416,13 @@ Item {
                     ctx.lineWidth = shaftW
                     ctx.lineCap = "round"
 
-                    if (mode === "curved-mechanism" && ar.curvature) {
-                        // Curved quadratic shaft + open arrowhead at end
-                        const ctrl = canvas.chemToCanvas(ar.curvature.x, ar.curvature.y)
+                    if (mode === "curved-mechanism") {
+                        // Curved quadratic shaft + open arrowhead at end (synthesizes upward arc if curvature is unset)
+                        const dxArc = a2.x - a1.x
+                        const dyArc = a2.y - a1.y
+                        const ctrl = ar.curvature
+                            ? canvas.chemToCanvas(ar.curvature.x, ar.curvature.y)
+                            : { x: (a1.x + a2.x) * 0.5 + dyArc * 0.38, y: (a1.y + a2.y) * 0.5 - dxArc * 0.38 }
                         ctx.beginPath()
                         ctx.moveTo(a1.x, a1.y)
                         ctx.quadraticCurveTo(ctrl.x, ctrl.y, a2.x, a2.y)
@@ -608,5 +614,10 @@ Item {
         target: Theme
         function onDarkCanvasActiveChanged() { paintCanvas.requestPaint() }
         function onIsDarkChanged() { paintCanvas.requestPaint() }
+    }
+
+    Connections {
+        target: AppPreferencesService
+        function onCheckStereoChanged() { paintCanvas.requestPaint() }
     }
 }

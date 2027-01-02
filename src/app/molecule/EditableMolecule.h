@@ -110,6 +110,8 @@
 // successfully rewired, or the ones that were, since the original bond
 // object is a separate one from the replacement).
 
+#include <cstddef>
+#include <utility>
 #include <QString>
 #include <QHash>
 #include <QList>
@@ -119,6 +121,8 @@
 #include <functional>
 #include "ExtensionData.h"
 #include "MoleculeSnapshot.h"
+
+class QJsonObject;
 
 using AtomId = int;
 using BondId = int;
@@ -170,6 +174,7 @@ public:
     int bondCount() const;
     StringResult toMolfile() const;
     StringResult toRxnfile() const;
+    StringResult toSmiles() const;
     // One SDF record: the molfile, the data fields and the closing "$$$$".
     StringResult toSdfRecord() const;
     // Data fields of the SDF record this structure came from. They go when another structure is
@@ -217,6 +222,9 @@ public:
     // False (the default) for a genuinely new document, where fresh capture is correct.
     bool loadFrom(const QString& molfileOrSmiles, bool preserveEzIntent = false,
                   bool preserveExtensionData = false, QHash<AtomId, AtomId>* outAtomRemap = nullptr);
+
+    // Runs indigoLayout() when atoms lack non-degenerate 2D coordinates (e.g. raw SMILES).
+    bool ensure2dCoordinates();
 
     QMap<int, int> ezIntentByBondOrder() const;
     void setEzIntentByBondOrder(const QMap<int, int>& ordToStereo);
@@ -399,6 +407,7 @@ public:
         QList<AtomId> atoms;
         QList<BondId> bonds;
     };
+    bool hasHighCyclomaticCage(int maxBlockRank = 8) const;
     QList<RingMembership> ringMembership() const;
 
     // Live fragment (connected-component) index for an atom -- wraps indigoComponentIndex.
@@ -546,6 +555,7 @@ public:
     };
     InsertResult insertStructure(const QString& sourceMolfile,
                                   const std::function<QPointF(double, double)>& transform);
+    static void applyFragmentExtras(EditableMolecule& mol, const InsertResult& result, const QJsonObject& extras);
 
     // Superatom (SUP sgroup) support. A new stable, never-reused SGroupId
     // (like AtomId/BondId) rather than the existing addDataSGroup precedent's
@@ -609,6 +619,50 @@ public:
     bool popBracket();
     int bracketCount() const;
     bool bracketAt(int index, double& minX, double& minY, double& maxX, double& maxY) const;
+    // Drains both the pending byte count and the pending shared payloads (see RetainedPayloads).
+    size_t takePendingSnapshotBytes() const {
+        m_pendingSnapshotPayloads = RetainedPayloads();
+        return std::exchange(m_pendingSnapshotBytes, 0);
+    }
+    // Drains only the pending shared payloads; call before takePendingSnapshotBytes().
+    RetainedPayloads takePendingSnapshotPayloads() const { return std::exchange(m_pendingSnapshotPayloads, RetainedPayloads()); }
+    // Puts back pending accounting taken out earlier (used around a nested command).
+    void restorePendingSnapshotAccounting(size_t bytes, const RetainedPayloads& payloads) const {
+        m_pendingSnapshotBytes += bytes;
+        m_pendingSnapshotPayloads.append(payloads);
+    }
+    struct SnapshotAccountingPauseGuard {
+        const EditableMolecule* mol = nullptr;
+        bool prev = false;
+        explicit SnapshotAccountingPauseGuard(const EditableMolecule* m)
+            : mol(m), prev(m ? m->m_snapshotAccountingPaused : false) {
+            if (mol) mol->m_snapshotAccountingPaused = true;
+        }
+        ~SnapshotAccountingPauseGuard() {
+            if (mol) mol->m_snapshotAccountingPaused = prev;
+        }
+    };
+    SnapshotAccountingPauseGuard pauseSnapshotAccounting() const { return SnapshotAccountingPauseGuard(this); }
+    MoleculeSnapshot untrackedSnapshot() const { auto g = pauseSnapshotAccounting(); return snapshot(); }
+    struct PendingSnapshotTransaction {
+        const EditableMolecule* mol = nullptr;
+        size_t baseline = 0;
+        qsizetype baselineBytesPayloads = 0;
+        qsizetype baselineStringPayloads = 0;
+        bool committed = false;
+        explicit PendingSnapshotTransaction(const EditableMolecule& m)
+            : mol(&m), baseline(m.m_pendingSnapshotBytes),
+              baselineBytesPayloads(m.m_pendingSnapshotPayloads.bytes.size()),
+              baselineStringPayloads(m.m_pendingSnapshotPayloads.strings.size()) {}
+        void commit() { committed = true; }
+        ~PendingSnapshotTransaction() {
+            if (committed || !mol) return;
+            mol->m_pendingSnapshotBytes = baseline;
+            RetainedPayloads& p = mol->m_pendingSnapshotPayloads;
+            if (p.bytes.size() > baselineBytesPayloads) p.bytes.resize(baselineBytesPayloads);
+            if (p.strings.size() > baselineStringPayloads) p.strings.resize(baselineStringPayloads);
+        }
+    };
 
 private:
     // One Indigo session per instance, held for the object's lifetime
@@ -616,6 +670,9 @@ private:
     unsigned long long m_session = 0;
     int m_mol = -1;               // Indigo molecule handle, -1 = invalid
     QString m_lastError;
+    mutable size_t m_pendingSnapshotBytes = 0;
+    mutable RetainedPayloads m_pendingSnapshotPayloads;
+    mutable bool m_snapshotAccountingPaused = false;
 
     QHash<AtomId, int> m_atomIdx; // external stable ID -> indigo atom index
     QHash<int, AtomId> m_idxToAtom; // indigo atom index -> external stable ID (reverse of m_atomIdx)

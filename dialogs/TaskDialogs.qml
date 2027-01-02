@@ -417,76 +417,67 @@ Item {
         title: "Keyboard Shortcuts"
         standardButtons: Dialog.Ok
         width: Theme.dialogWidthMedium
-        // Explicit height, not left to Dialog's own implicit sizing: an inner
-        // item's explicit `height:` override does not retroactively change
-        // its own implicitHeight, so Dialog's outer frame (sized from content
-        // implicitHeight) came out too short for the ScrollView's real
-        // (explicit) height, and content rendered past the frame's bottom
-        // edge, outside the modal panel entirely -- confirmed via a live
-        // screenshot before adding this. Same bug class already hit and
-        // fixed once in components/StatusPlaceholder.qml.
-        height: 420
+        height: 460
 
-        // Sourced verbatim from MainWindow.qml's real Shortcut{} blocks and
-        // AppMenus.qml's MenuItemRow shortcutHint values -- not invented.
-        ScrollView {
+        ColumnLayout {
             width: 380
-            height: Math.min(340, shortcutsGrid.implicitHeight + 8)
-            clip: true
+            spacing: 8
 
-            Grid {
-                id: shortcutsGrid
-                columns: 2
-                columnSpacing: 16
-                rowSpacing: 4
+            ScrollView {
+                Layout.fillWidth: true
+                Layout.preferredHeight: Math.min(340, shortcutsGrid.implicitHeight + 8)
+                clip: true
 
-                // Flat, alternating key/action list -- same pattern PropertyPanel.qml
-                // uses for its SDF Data Fields grid (one Repeater with an isKey flag
-                // per entry), since a two-column Grid lays out its children in flat
-                // document order, not by pairing two separate Repeaters' outputs.
-                Repeater {
-                    model: {
-                        const shortcuts = [
-                            ["S", "Selection tool"],
-                            ["E", "Erase tool"],
-                            ["B", "Single bond tool"],
-                            ["R", "Benzene ring tool"],
-                            ["H", "Hand (pan) tool"],
-                            ["Ctrl+N", "New Document"],
-                            ["Ctrl+O", "Open…"],
-                            ["Ctrl+S", "Save"],
-                            ["Ctrl+Shift+S", "Save As…"],
-                            ["Ctrl+I", "Load from SMILES…"],
-                            ["Ctrl+B", "Biopolymer…"],
-                            ["Ctrl+R", "R-Groups…"],
-                            ["Ctrl+M", "Toggle Spectrum Viewer"],
-                            ["Ctrl+K", "Command Palette"],
-                            ["Ctrl+W", "Close current tab"],
-                            ["Ctrl+A", "Select All"],
-                            ["Ctrl+Z", "Undo"],
-                            ["Ctrl+Shift+Z / Ctrl+Y", "Redo"],
-                            ["Ctrl+X", "Cut"],
-                            ["Ctrl+C", "Copy"],
-                            ["Ctrl+V", "Paste"],
-                            ["Ctrl+Shift+C", "Copy as Image"],
-                            ["Ctrl+0", "Fit to Screen"]
-                        ]
-                        const arr = []
-                        for (let i = 0; i < shortcuts.length; i++) {
-                            arr.push({ isKey: true, val: Theme.formatShortcut(shortcuts[i][0]) })
-                            arr.push({ isKey: false, val: shortcuts[i][1] })
+                Grid {
+                    id: shortcutsGrid
+                    columns: 2
+                    columnSpacing: 16
+                    rowSpacing: 4
+
+                    Repeater {
+                        model: {
+                            const rev = ShortcutRegistry.revision
+                            const arr = []
+                            const appList = ShortcutRegistry.entriesForTable("app", "")
+                            for (let i = 0; i < appList.length; i++) {
+                                if (!appList[i].sequence) continue
+                                arr.push({ isKey: true, val: Theme.formatShortcut(appList[i].sequence) })
+                                arr.push({ isKey: false, val: appList[i].label })
+                            }
+                            const chemList = ShortcutRegistry.entriesForTable("chem", "")
+                            for (let j = 0; j < chemList.length; j++) {
+                                if (!chemList[j].sequence) continue
+                                arr.push({ isKey: true, val: Theme.formatShortcut(chemList[j].sequence) })
+                                arr.push({ isKey: false, val: chemList[j].label + " (" + chemList[j].scopeBadge + ")" })
+                            }
+                            arr.push({ isKey: true, val: "Delete / Backspace" })
+                            arr.push({ isKey: false, val: "Delete selection" })
+                            arr.push({ isKey: true, val: "Escape" })
+                            arr.push({ isKey: false, val: "Select tool / cancel" })
+                            arr.push({ isKey: true, val: "Arrows (Shift)" })
+                            arr.push({ isKey: false, val: "Nudge selection (1 px)" })
+                            void rev
+                            return arr
                         }
-                        return arr
-                    }
-                    delegate: Text {
-                        required property var modelData
-                        text: modelData.val
-                        color: modelData.isKey ? Theme.textSecondary : Theme.textPrimary
-                        font {
-                            pixelSize: Theme.fontSizeBody
-                            family: modelData.isKey ? Theme.fontMono : Theme.fontDisplay
+                        delegate: Text {
+                            required property var modelData
+                            text: modelData.val
+                            textFormat: Text.PlainText
+                            color: modelData.isKey ? Theme.textSecondary : Theme.textPrimary
+                            font {
+                                pixelSize: Theme.fontSizeBody
+                                family: modelData.isKey ? Theme.fontMono : Theme.fontDisplay
+                            }
                         }
                     }
+                }
+            }
+
+            Button {
+                text: "Customize in Options\u2026"
+                onClicked: {
+                    shortcutsDialog.close()
+                    win.openAppOptions(4)
                 }
             }
         }

@@ -41,6 +41,7 @@ public:
     virtual void onChainRemoved(int chainId) = 0;
     virtual int nextExtendedConnectionId() const = 0;
     virtual void clampNextExtendedConnectionId(int minNextId) = 0;
+    virtual size_t estimatedBytes() const = 0;
 };
 
 struct BiopolymerIdCounters {
@@ -515,6 +516,7 @@ public:
     void setExtendedConnectionStore(std::unique_ptr<AbstractExtendedConnectionStore> store) {
         m_extConnStore = std::move(store);
     }
+    size_t estimatedBytes() const;
 
 private:
     // ID counters (monotonic, never reused)

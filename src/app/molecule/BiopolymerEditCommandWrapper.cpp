@@ -72,6 +72,7 @@ EditCommand makeBioOnlyCommand(DocumentState& doc,
     EditCommand cmd;
     cmd.affectsChemistry = false;
     cmd.biopolymerAuthoritative = true;
+    cmd.estimatedBytes = beforeSnap->estimatedBytes() + afterSnap->estimatedBytes();
     cmd.execute = [docPtr, afterSnap]() {
         docPtr->setBiopolymerStateAuthoritative(*afterSnap);
     };
@@ -92,6 +93,12 @@ EditCommand makeMolAndBioCommand(DocumentState& doc,
     EditCommand cmd;
     cmd.affectsChemistry = true;
     cmd.biopolymerAuthoritative = true;
+    (void)doc.molecule().takePendingSnapshotBytes();
+    cmd.estimatedBytes = beforeBioSnap->estimatedBytes() + afterBioSnap->estimatedBytes() +
+                         (beforeMol ? beforeMol->estimatedUnsharedBytes() : 0) +
+                         (afterMol ? afterMol->estimatedUnsharedBytes() : 0);
+    if (beforeMol) beforeMol->collectSharedPayloads(cmd.retainedPayloads);
+    if (afterMol) afterMol->collectSharedPayloads(cmd.retainedPayloads);
     cmd.execute = [docPtr, afterMol, afterBioSnap]() {
         docPtr->molecule().restore(*afterMol);
         docPtr->setBiopolymerStateAuthoritative(*afterBioSnap);
@@ -158,6 +165,7 @@ std::pair<EditCommand, int> insertAtPositionInternal(DocumentState& doc,
     }
 
     EditableMolecule& mol = doc.molecule();
+    EditableMolecule::PendingSnapshotTransaction snapTx(mol);
     auto beforeMol = std::make_shared<MoleculeSnapshot>(mol.snapshot());
     const EditableMolecule::IdCounters beforeMolCounters = mol.idCounters();
     BiopolymerState beforeBio(liveBio);
@@ -217,6 +225,7 @@ std::pair<EditCommand, int> insertAtPositionInternal(DocumentState& doc,
     mol.restore(*beforeMol);
     mol.setIdCounters(beforeMolCounters);
 
+    snapTx.commit();
     return {makeMolAndBioCommand(doc, beforeMol, afterMol, beforeBio, candidateBio), exp.residueIds.first()};
 }
 

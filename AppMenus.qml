@@ -18,12 +18,16 @@ AppMenuBar {
     id: root
     required property var win
 
+    function _sc(actionId) {
+        return ShortcutRegistry.revision >= 0 ? ShortcutRegistry.sequenceFor(actionId) : ""
+    }
+
     AppMenuBarItem {
         text: "File"
-        MenuItemRow { text: "New Document"; onTriggered: root.win.addDocumentFlushed() }
-        MenuItemRow { text: "Open…"; iconSource: "open.svg"; onTriggered: root.win.openDialog.open() }
-        MenuItemRow { text: "Save"; iconSource: "save.svg"; shortcutHint: "Ctrl+S"; onTriggered: root.win.saveActive(false) }
-        MenuItemRow { text: "Save As…"; iconSource: "save.svg"; onTriggered: root.win.saveActive(true) }
+        MenuItemRow { text: "New Document"; shortcutHint: root._sc("app.new_doc"); onTriggered: root.win.addDocumentFlushed() }
+        MenuItemRow { text: "Open…"; iconSource: "open.svg"; shortcutHint: root._sc("app.open"); onTriggered: root.win.openDialog.open() }
+        MenuItemRow { text: "Save"; iconSource: "save.svg"; shortcutHint: root._sc("app.save"); onTriggered: root.win.saveActive(false) }
+        MenuItemRow { text: "Save As…"; iconSource: "save.svg"; shortcutHint: root._sc("app.save_as"); onTriggered: root.win.saveActive(true) }
 
         // Recent Files
         Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: Theme.outline; opacity: 0.6; visible: recentFilesRepeater.count > 0 }
@@ -46,19 +50,19 @@ AppMenuBar {
         MenuItemRow { text: "Export as PDF…"; iconSource: "file-thumbnail.svg"; onTriggered: root.win.printToPdf() }
         MenuItemRow { text: "Export Reaction Scheme (Grid)…"; iconSource: "file-thumbnail.svg"; onTriggered: root.win.gridSaveDialog.open() }
         Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: Theme.outline; opacity: 0.6 }
-        MenuItemRow { text: "Options\u2026"; shortcutHint: "Ctrl+,"; onTriggered: root.win.openAppOptions(0) }
+        MenuItemRow { text: "Options\u2026"; shortcutHint: root._sc("app.options"); onTriggered: root.win.openAppOptions(0) }
         MenuItemRow { text: "Clear Canvas"; iconSource: "clear.svg"; enabled: !!root.win.activeCanvas; onTriggered: if (root.win.activeCanvas) root.win.activeCanvas.clearCanvas() }
     }
     AppMenuBarItem {
         text: "Edit"
-        MenuItemRow { text: "Undo"; iconSource: "undo.svg"; shortcutHint: "Ctrl+Z"; enabled: !!(root.win.activeCanvas && root.win.activeCanvas.canUndo); onTriggered: if (root.win.activeCanvas) root.win.activeCanvas.undo() }
-        MenuItemRow { text: "Redo"; iconSource: "redo.svg"; shortcutHint: "Ctrl+Y"; enabled: !!(root.win.activeCanvas && root.win.activeCanvas.canRedo); onTriggered: if (root.win.activeCanvas) root.win.activeCanvas.redo() }
+        MenuItemRow { text: "Undo"; iconSource: "undo.svg"; shortcutHint: root._sc("app.undo"); enabled: !!(root.win.activeCanvas && root.win.activeCanvas.canUndo); onTriggered: if (root.win.activeCanvas) root.win.activeCanvas.undo() }
+        MenuItemRow { text: "Redo"; iconSource: "redo.svg"; shortcutHint: root._sc("app.redo"); enabled: !!(root.win.activeCanvas && root.win.activeCanvas.canRedo); onTriggered: if (root.win.activeCanvas) root.win.activeCanvas.redo() }
         Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: Theme.outline; opacity: 0.6 }
-        MenuItemRow { text: "Cut"; iconSource: "cut.svg"; shortcutHint: "Ctrl+X"; enabled: !!root.win.activeCanvas; onTriggered: if (root.win.activeCanvas) root.win.activeCanvas.cutSelection() }
-        MenuItemRow { text: "Copy"; iconSource: "copy.svg"; shortcutHint: "Ctrl+C"; enabled: !!root.win.activeCanvas; onTriggered: if (root.win.activeCanvas) root.win.activeCanvas.copySelection() }
-        MenuItemRow { text: "Paste"; iconSource: "paste.svg"; shortcutHint: "Ctrl+V"; enabled: !!root.win.activeCanvas; onTriggered: if (root.win.activeCanvas) root.win.activeCanvas.pasteSelection() }
+        MenuItemRow { text: "Cut"; iconSource: "cut.svg"; shortcutHint: root._sc("app.cut"); enabled: !!root.win.activeCanvas; onTriggered: if (root.win.activeCanvas) root.win.activeCanvas.cutSelection() }
+        MenuItemRow { text: "Copy"; iconSource: "copy.svg"; shortcutHint: root._sc("app.copy"); enabled: !!root.win.activeCanvas; onTriggered: if (root.win.activeCanvas) root.win.activeCanvas.copySelection() }
+        MenuItemRow { text: "Paste"; iconSource: "paste.svg"; shortcutHint: root._sc("app.paste"); enabled: !!root.win.activeCanvas; onTriggered: if (root.win.activeCanvas) root.win.activeCanvas.pasteSelection() }
         Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: Theme.outline; opacity: 0.6 }
-        MenuItemRow { text: "Copy as Image"; iconSource: "copy_image.svg"; shortcutHint: "Ctrl+Shift+C"; enabled: !!root.win.activeCanvas; onTriggered: if (root.win.activeCanvas) root.win.activeCanvas.copyAsImage() }
+        MenuItemRow { text: "Copy as Image"; iconSource: "copy_image.svg"; shortcutHint: root._sc("app.copy_image"); enabled: !!root.win.activeCanvas; onTriggered: if (root.win.activeCanvas) root.win.activeCanvas.copyAsImage() }
         Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: Theme.outline; opacity: 0.6 }
         Text {
             textFormat: Text.PlainText
@@ -80,7 +84,7 @@ AppMenuBar {
     }
     AppMenuBarItem {
         text: "View"
-        MenuItemRow { text: "Fit to Screen"; iconSource: "fit.svg"; shortcutHint: "Ctrl+0"; enabled: !!root.win.activeCanvas; onTriggered: if (root.win.activeCanvas) root.win.activeCanvas.fitToMolecule() }
+        MenuItemRow { text: "Fit to Screen"; iconSource: "fit.svg"; shortcutHint: root._sc("app.fit_screen"); enabled: !!root.win.activeCanvas; onTriggered: if (root.win.activeCanvas) root.win.activeCanvas.fitToMolecule() }
         Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: Theme.outline; opacity: 0.6 }
         MenuItemRow { text: "Zoom In"; iconSource: "zoom-in.svg"; onTriggered: root.win.zoomLevel = Math.min(3.0, root.win.zoomLevel + 0.1) }
         MenuItemRow { text: "Zoom Out"; iconSource: "zoom-out.svg"; onTriggered: root.win.zoomLevel = Math.max(0.1, root.win.zoomLevel - 0.1) }
@@ -99,7 +103,7 @@ AppMenuBar {
         text: "Structure"
         MenuItemRow { text: "Layout"; iconSource: "layout.svg"; enabled: !root.win.isProcessing; onTriggered: root.win.executeStructureOp("layout") }
         MenuItemRow { text: "Layout Selected"; iconSource: "layout.svg"; enabled: Selection.hasAtoms(root.win.activeSketch, 1) && !root.win.isProcessing; onTriggered: root.win.executeStructureOp("layoutSelected") }
-        MenuItemRow { text: "Clean 2D" + (Selection.hasChemistry(root.win.activeSketch) ? " (selection)" : ""); iconSource: "layout.svg"; enabled: !root.win.isProcessing; onTriggered: root.win.executeStructureOp("clean2d") }
+        MenuItemRow { text: "Clean 2D" + (Selection.hasChemistry(root.win.activeSketch) ? " (selection)" : ""); iconSource: "layout.svg"; shortcutHint: root._sc("app.clean_2d"); enabled: !root.win.isProcessing; onTriggered: root.win.executeStructureOp("clean2d") }
         Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: Theme.outline; opacity: 0.6 }
         MenuItemRow { text: "Aromatize" + (Selection.hasChemistry(root.win.activeSketch) ? " (selection)" : ""); iconSource: "arom.svg"; enabled: !root.win.isProcessing; onTriggered: root.win.executeStructureOp("aromatize") }
         MenuItemRow { text: "Dearomatize" + (Selection.hasChemistry(root.win.activeSketch) ? " (selection)" : ""); iconSource: "dearom.svg"; enabled: !root.win.isProcessing; onTriggered: root.win.executeStructureOp("dearomatize") }
@@ -109,9 +113,9 @@ AppMenuBar {
         MenuItemRow { text: "Standardize" + (Selection.hasChemistry(root.win.activeSketch) ? " (selection)" : ""); iconSource: "analyse.svg"; enabled: !root.win.isProcessing; onTriggered: root.win.executeStructureOp("standardize") }
         MenuItemRow { text: "Ionize at pH…" + (Selection.hasChemistry(root.win.activeSketch) ? " (selection)" : ""); iconSource: "analyse.svg"; enabled: !root.win.isProcessing; onTriggered: root.win.ionizeDialog.open() }
         Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: Theme.outline; opacity: 0.6 }
-        MenuItemRow { text: "Validate" + (Selection.hasChemistry(root.win.activeSketch) ? " (selection)" : ""); iconSource: "check.svg"; enabled: !root.win.isProcessing; onTriggered: root.win.executeStructureOp("check") }
+        MenuItemRow { text: "Validate" + (Selection.hasChemistry(root.win.activeSketch) ? " (selection)" : ""); iconSource: "check.svg"; shortcutHint: root._sc("app.validate"); enabled: !root.win.isProcessing; onTriggered: root.win.executeStructureOp("check") }
         MenuItemRow { text: "Search Substructure (SMARTS)…"; iconSource: "search.svg"; onTriggered: root.win.executeStructureOp("smartsSearch") }
-        MenuItemRow { text: "R-Groups…"; iconSource: "rgroup-label.svg"; shortcutHint: "Ctrl+R"; onTriggered: root.win.executeStructureOp("rgroups") }
+        MenuItemRow { text: "R-Groups…"; iconSource: "rgroup-label.svg"; shortcutHint: root._sc("app.rgroups"); onTriggered: root.win.executeStructureOp("rgroups") }
     }
     AppMenuBarItem {
         id: reactionsMenuTrigger
@@ -226,7 +230,7 @@ AppMenuBar {
         MenuItemRow {
             text: (root.win.msPanelVisible ? "☑ " : "☐ ") + "Spectrum Viewer"
             iconSource: "analyse.svg"
-            shortcutHint: "Ctrl+M"
+            shortcutHint: root._sc("app.spectrum_viewer")
             onTriggered: root.win.msPanelVisible = !root.win.msPanelVisible
         }
         Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: Theme.outline; opacity: 0.6 }

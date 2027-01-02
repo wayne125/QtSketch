@@ -1,10 +1,51 @@
 import QtQuick
 import QtQuick.Controls
+import QtQuick.Templates as T
 import QtQuick.Layouts
 import "js/PageSizes.js" as PageSizes
 
 Rectangle {
     id: root
+
+    component PropCheck: T.CheckBox {
+        id: cb
+        implicitWidth: 16
+        implicitHeight: 16
+        padding: 0
+        hoverEnabled: true
+        focusPolicy: Qt.TabFocus
+        Layout.alignment: Qt.AlignVCenter
+
+        indicator: Rectangle {
+            width: 14
+            height: 14
+            anchors.centerIn: parent
+            radius: 3
+            color: cb.checked
+                   ? (cb.down ? Qt.darker(Theme.accent, 1.15) : (cb.hovered ? Qt.lighter(Theme.accent, 1.1) : Theme.accent))
+                   : (cb.hovered ? Theme.hover : "transparent")
+            border.color: cb.checked ? Theme.accent : (cb.hovered ? Theme.textSecondary : Theme.outline)
+            border.width: 1
+
+            Text {
+                visible: cb.checked
+                anchors.centerIn: parent
+                text: "\u2713"
+                textFormat: Text.PlainText
+                color: "#FFFFFF"
+                font { family: Theme.fontFamily; pixelSize: 10; bold: true }
+            }
+        }
+
+        FocusRing {
+            anchors.fill: parent
+            visible: cb.activeFocus
+            radius: 3
+        }
+
+        ToolTip.visible: cb.hovered && ToolTip.text.length > 0
+        ToolTip.delay: 500
+    }
     property Item canvas
     property var win: null
     // Set true only on the instance living inside floatingPropertyWindow
@@ -47,7 +88,8 @@ Rectangle {
         }
         return null
     }
-    property bool drugPropertiesExpanded: true
+    property bool calculatedPropertiesExpanded: true
+    property alias drugPropertiesExpanded: root.calculatedPropertiesExpanded
     property bool propertiesExpanded: true
     property int  selectedStructureCount: 0
 
@@ -221,9 +263,9 @@ Rectangle {
     ColumnLayout {
         anchors {
             fill: parent
-            margins: Theme.marginLarge
+            margins: Theme.marginMedium
         }
-        spacing: Theme.spacingLarge
+        spacing: 8
 
         RowLayout {
             Layout.fillWidth: true
@@ -246,15 +288,13 @@ Rectangle {
             // Re-expand happens via the slim tab MainWindow shows in its place
             // (Step 3) or the bottom bar's issue badge (Task 2).
             ToolButton {
-                // Theme.fontIcons (Segoe Fluent Icons) private-use-area glyphs
-                // do not reliably survive every editing path -- confirmed by
-                // screenshot that this exact pattern renders empty elsewhere
-                // in this codebase (MainWindow.qml's density toggle, same
-                // issue, pre-existing). Plain font + a standard BMP arrow
-                // avoids the whole class of bug; matches the re-expand tab's
-                // "◀" below, which is already proven to render correctly.
-                text: "▶"
-                font { family: Theme.fontFamily; pixelSize: Theme.iconSize }
+                // FluentWinUI3 ToolButton sets explicit 11px/8px side paddings,
+                // which override padding: 0 and shrink a 28-32px square button's
+                // IconLabel below the glyph advance width so Text.ElideRight blanks it.
+                // Zeroing all four side paddings restores crisp Theme.fontIcons glyphs.
+                leftPadding: 0; rightPadding: 0; topPadding: 0; bottomPadding: 0
+                text: Theme.icon(0xE76C, 0xF0142)
+                font { family: Theme.fontIcons; pixelSize: 12 }
                 implicitWidth: Theme.controlHeight
                 implicitHeight: Theme.controlHeight
                 Accessible.name: "Collapse properties panel"
@@ -271,10 +311,9 @@ Rectangle {
             // (set by MainWindow when instantiating the floating instance)
             // tells each instance which state to toggle TO on click.
             ToolButton {
-                // Same private-use-glyph issue as the collapse button above --
-                // plain font + standard arrows instead.
-                text: root.isFloating ? "↙" : "↗"
-                font { family: Theme.fontFamily; pixelSize: Theme.iconSize }
+                leftPadding: 0; rightPadding: 0; topPadding: 0; bottomPadding: 0
+                text: root.isFloating ? Theme.icon(0xE744, 0xF006D) : Theme.icon(0xE8A7, 0xF03CC)
+                font { family: Theme.fontIcons; pixelSize: 13 }
                 implicitWidth: Theme.controlHeight
                 implicitHeight: Theme.controlHeight
                 Accessible.name: root.isFloating ? "Dock properties panel" : "Float properties panel"
@@ -301,13 +340,13 @@ Rectangle {
 
             ColumnLayout {
                 width: propScroll.availableWidth
-                spacing: Theme.spacingLarge
+                spacing: 8
 
         // Molecular Properties (auto-updated)
         ColumnLayout {
             Layout.fillWidth: true
             visible: root.molAtoms > 0 && !root.hasContextSelection
-            spacing: 6
+            spacing: 4
 
             TextField {
                 id: molNameInput
@@ -335,7 +374,7 @@ Rectangle {
         ColumnLayout {
             Layout.fillWidth: true
             visible: root.molAtoms > 0
-            spacing: 6
+            spacing: 4
 
             Item {
                 Layout.fillWidth: true
@@ -380,36 +419,34 @@ Rectangle {
             ColumnLayout {
                 Layout.fillWidth: true
                 visible: root.propertiesExpanded
-                spacing: 6
+                spacing: 4
 
                 GridLayout {
                     columns: 3
                     columnSpacing: 6
-                    rowSpacing: 4
+                    rowSpacing: 1
                     Layout.fillWidth: true
 
-                    CheckBox {
-                        padding: 0
+                    PropCheck {
                         checked: root.isPropTicked("formula")
                         onToggled: root.setPropTicked("formula", checked)
                         Accessible.name: "Include formula when copying to canvas"
-                        ToolTip.visible: hovered
                         ToolTip.text: "Include Formula when copying to canvas"
                     }
-                    Text { textFormat: Text.PlainText; text: "Formula";   color: Theme.textSecondary; font { pixelSize: Theme.fontSizeLabel; family: Theme.fontFamily } }
-                    Text { textFormat: Text.StyledText; text: root._formulaHtml(root.molFormula || "—"); color: Theme.textPrimary; font { pixelSize: Theme.fontSizeLabel; family: Theme.fontFamily } Layout.fillWidth: true; elide: Text.ElideRight }
-                    CheckBox { padding: 0; checked: root.isPropTicked("mw");    onToggled: root.setPropTicked("mw", checked); Accessible.name: "Include molecular weight when copying to canvas" }
-                    Text { textFormat: Text.PlainText; text: "MW";        color: Theme.textSecondary; font { pixelSize: Theme.fontSizeLabel; family: Theme.fontFamily } }
-                    Text { textFormat: Text.PlainText; text: root._fmtNum(root.molMW, 3, " g/mol"); color: Theme.textPrimary; font { pixelSize: Theme.fontSizeLabel; family: Theme.fontMono } Layout.fillWidth: true; elide: Text.ElideRight }
-                    CheckBox { padding: 0; checked: root.isPropTicked("exact"); onToggled: root.setPropTicked("exact", checked); Accessible.name: "Include exact mass when copying to canvas" }
-                    Text { textFormat: Text.PlainText; text: "Exact";     color: Theme.textSecondary; font { pixelSize: Theme.fontSizeLabel; family: Theme.fontFamily } }
-                    Text { textFormat: Text.PlainText; text: root._fmtNum(root.molMono, 4, " Da");   color: Theme.textPrimary; font { pixelSize: Theme.fontSizeLabel; family: Theme.fontMono } Layout.fillWidth: true; elide: Text.ElideRight }
-                    CheckBox { padding: 0; checked: root.isPropTicked("atoms"); onToggled: root.setPropTicked("atoms", checked); Accessible.name: "Include atom count when copying to canvas" }
-                    Text { textFormat: Text.PlainText; text: "Atoms";     color: Theme.textSecondary; font { pixelSize: Theme.fontSizeLabel; family: Theme.fontFamily } }
-                    Text { textFormat: Text.PlainText; text: root.molAtoms.toString();                 color: Theme.textPrimary; font { pixelSize: Theme.fontSizeLabel; family: Theme.fontMono } Layout.fillWidth: true; elide: Text.ElideRight }
-                    CheckBox { padding: 0; checked: root.isPropTicked("bonds"); onToggled: root.setPropTicked("bonds", checked); Accessible.name: "Include bond count when copying to canvas" }
-                    Text { textFormat: Text.PlainText; text: "Bonds";     color: Theme.textSecondary; font { pixelSize: Theme.fontSizeLabel; family: Theme.fontFamily } }
-                    Text { textFormat: Text.PlainText; text: root.molBonds.toString();                 color: Theme.textPrimary; font { pixelSize: Theme.fontSizeLabel; family: Theme.fontMono } Layout.fillWidth: true; elide: Text.ElideRight }
+                    Text { textFormat: Text.PlainText; lineHeight: 1.0; text: "Formula";   color: Theme.textSecondary; font { pixelSize: Theme.fontSizeLabel; family: Theme.fontFamily } }
+                    Text { textFormat: Text.StyledText; lineHeight: 1.0; text: root._formulaHtml(root.molFormula || "—"); color: Theme.textPrimary; font { pixelSize: Theme.fontSizeLabel; family: Theme.fontFamily } Layout.fillWidth: true; elide: Text.ElideRight }
+                    PropCheck { checked: root.isPropTicked("mw");    onToggled: root.setPropTicked("mw", checked); Accessible.name: "Include molecular weight when copying to canvas" }
+                    Text { textFormat: Text.PlainText; lineHeight: 1.0; text: "MW";        color: Theme.textSecondary; font { pixelSize: Theme.fontSizeLabel; family: Theme.fontFamily } }
+                    Text { textFormat: Text.PlainText; lineHeight: 1.0; text: root._fmtNum(root.molMW, 3, " g/mol"); color: Theme.textPrimary; font { pixelSize: Theme.fontSizeLabel; family: Theme.fontMono } Layout.fillWidth: true; elide: Text.ElideRight }
+                    PropCheck { checked: root.isPropTicked("exact"); onToggled: root.setPropTicked("exact", checked); Accessible.name: "Include exact mass when copying to canvas" }
+                    Text { textFormat: Text.PlainText; lineHeight: 1.0; text: "Exact";     color: Theme.textSecondary; font { pixelSize: Theme.fontSizeLabel; family: Theme.fontFamily } }
+                    Text { textFormat: Text.PlainText; lineHeight: 1.0; text: root._fmtNum(root.molMono, 4, " Da");   color: Theme.textPrimary; font { pixelSize: Theme.fontSizeLabel; family: Theme.fontMono } Layout.fillWidth: true; elide: Text.ElideRight }
+                    PropCheck { checked: root.isPropTicked("atoms"); onToggled: root.setPropTicked("atoms", checked); Accessible.name: "Include atom count when copying to canvas" }
+                    Text { textFormat: Text.PlainText; lineHeight: 1.0; text: "Atoms";     color: Theme.textSecondary; font { pixelSize: Theme.fontSizeLabel; family: Theme.fontFamily } }
+                    Text { textFormat: Text.PlainText; lineHeight: 1.0; text: root.molAtoms.toString();                 color: Theme.textPrimary; font { pixelSize: Theme.fontSizeLabel; family: Theme.fontMono } Layout.fillWidth: true; elide: Text.ElideRight }
+                    PropCheck { checked: root.isPropTicked("bonds"); onToggled: root.setPropTicked("bonds", checked); Accessible.name: "Include bond count when copying to canvas" }
+                    Text { textFormat: Text.PlainText; lineHeight: 1.0; text: "Bonds";     color: Theme.textSecondary; font { pixelSize: Theme.fontSizeLabel; family: Theme.fontFamily } }
+                    Text { textFormat: Text.PlainText; lineHeight: 1.0; text: root.molBonds.toString();                 color: Theme.textPrimary; font { pixelSize: Theme.fontSizeLabel; family: Theme.fontMono } Layout.fillWidth: true; elide: Text.ElideRight }
                 }
 
                 Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: Theme.outline; opacity: 0.5 }
@@ -417,23 +454,23 @@ Rectangle {
                 // MouseArea kept outside the RowLayout: anchors don't apply to layout children.
                 Item {
                     Layout.fillWidth: true
-                    implicitHeight: drugHeaderRow.implicitHeight
+                    implicitHeight: calcHeaderRow.implicitHeight
 
                     RowLayout {
-                        id: drugHeaderRow
+                        id: calcHeaderRow
                         anchors.fill: parent
                         spacing: 4
 
                         Text {
                             textFormat: Text.PlainText
-                            text: "Drug Properties"
+                            text: "Calculated Properties"
                             color: Theme.textPrimary
                             font { pixelSize: Theme.fontSizeLabel; bold: true; family: Theme.fontDisplay }
                             Layout.fillWidth: true
                         }
                         Text {
                             textFormat: Text.PlainText
-                            text: root.drugPropertiesExpanded ? "\u25be" : "\u25b8"
+                            text: root.calculatedPropertiesExpanded ? "\u25be" : "\u25b8"
                             color: Theme.textSecondary
                             font { pixelSize: Theme.fontSizeCaption; family: Theme.fontFamily }
                         }
@@ -442,64 +479,64 @@ Rectangle {
                     MouseArea {
                         anchors.fill: parent
                         cursorShape: Qt.PointingHandCursor
-                        onClicked: root.drugPropertiesExpanded = !root.drugPropertiesExpanded
+                        onClicked: root.calculatedPropertiesExpanded = !root.calculatedPropertiesExpanded
                     }
                 }
 
                 GridLayout {
                     columns: 3
                     columnSpacing: 6
-                    rowSpacing: 4
+                    rowSpacing: 1
                     Layout.fillWidth: true
-                    visible: root.drugPropertiesExpanded
+                    visible: root.calculatedPropertiesExpanded
 
-                    CheckBox { padding: 0; checked: root.isPropTicked("tpsa");         onToggled: root.setPropTicked("tpsa", checked); Accessible.name: "Include TPSA when copying to canvas" }
-                    Text { textFormat: Text.PlainText; text: "TPSA";          color: Theme.textSecondary; font { pixelSize: Theme.fontSizeLabel; family: Theme.fontFamily } }
-                    Text { textFormat: Text.PlainText; text: root._fmtNum(root.molTPSA, 2, " Å²");  color: Theme.textPrimary; font { pixelSize: Theme.fontSizeLabel; family: Theme.fontMono } Layout.fillWidth: true; elide: Text.ElideRight }
+                    PropCheck { checked: root.isPropTicked("tpsa");         onToggled: root.setPropTicked("tpsa", checked); Accessible.name: "Include TPSA when copying to canvas" }
+                    Text { textFormat: Text.PlainText; lineHeight: 1.0; text: "TPSA";          color: Theme.textSecondary; font { pixelSize: Theme.fontSizeLabel; family: Theme.fontFamily } }
+                    Text { textFormat: Text.PlainText; lineHeight: 1.0; text: root._fmtNum(root.molTPSA, 2, " Å²");  color: Theme.textPrimary; font { pixelSize: Theme.fontSizeLabel; family: Theme.fontMono } Layout.fillWidth: true; elide: Text.ElideRight }
 
-                    CheckBox { padding: 0; checked: root.isPropTicked("logp");         onToggled: root.setPropTicked("logp", checked); Accessible.name: "Include LogP when copying to canvas" }
-                    Text { textFormat: Text.PlainText; text: "LogP";          color: Theme.textSecondary; font { pixelSize: Theme.fontSizeLabel; family: Theme.fontFamily } }
-                    Text { textFormat: Text.PlainText; text: root._fmtNum(root.molLogP, 2, "", true);  color: Theme.textPrimary; font { pixelSize: Theme.fontSizeLabel; family: Theme.fontMono } Layout.fillWidth: true; elide: Text.ElideRight }
+                    PropCheck { checked: root.isPropTicked("logp");         onToggled: root.setPropTicked("logp", checked); Accessible.name: "Include LogP when copying to canvas" }
+                    Text { textFormat: Text.PlainText; lineHeight: 1.0; text: "LogP";          color: Theme.textSecondary; font { pixelSize: Theme.fontSizeLabel; family: Theme.fontFamily } }
+                    Text { textFormat: Text.PlainText; lineHeight: 1.0; text: root._fmtNum(root.molLogP, 2, "", true);  color: Theme.textPrimary; font { pixelSize: Theme.fontSizeLabel; family: Theme.fontMono } Layout.fillWidth: true; elide: Text.ElideRight }
 
-                    CheckBox { padding: 0; checked: root.isPropTicked("hba");          onToggled: root.setPropTicked("hba", checked); Accessible.name: "Include hydrogen bond acceptors when copying to canvas" }
-                    Text { textFormat: Text.PlainText; text: "HBA";           color: Theme.textSecondary; font { pixelSize: Theme.fontSizeLabel; family: Theme.fontFamily } }
-                    Text { textFormat: Text.PlainText; text: root._fmtInt(root.molHBA);                color: Theme.textPrimary; font { pixelSize: Theme.fontSizeLabel; family: Theme.fontMono } Layout.fillWidth: true; elide: Text.ElideRight }
+                    PropCheck { checked: root.isPropTicked("hba");          onToggled: root.setPropTicked("hba", checked); Accessible.name: "Include hydrogen bond acceptors when copying to canvas" }
+                    Text { textFormat: Text.PlainText; lineHeight: 1.0; text: "HBA";           color: Theme.textSecondary; font { pixelSize: Theme.fontSizeLabel; family: Theme.fontFamily } }
+                    Text { textFormat: Text.PlainText; lineHeight: 1.0; text: root._fmtInt(root.molHBA);                color: Theme.textPrimary; font { pixelSize: Theme.fontSizeLabel; family: Theme.fontMono } Layout.fillWidth: true; elide: Text.ElideRight }
 
-                    CheckBox { padding: 0; checked: root.isPropTicked("hbd");          onToggled: root.setPropTicked("hbd", checked); Accessible.name: "Include hydrogen bond donors when copying to canvas" }
-                    Text { textFormat: Text.PlainText; text: "HBD";           color: Theme.textSecondary; font { pixelSize: Theme.fontSizeLabel; family: Theme.fontFamily } }
-                    Text { textFormat: Text.PlainText; text: root._fmtInt(root.molHBD);                color: Theme.textPrimary; font { pixelSize: Theme.fontSizeLabel; family: Theme.fontMono } Layout.fillWidth: true; elide: Text.ElideRight }
+                    PropCheck { checked: root.isPropTicked("hbd");          onToggled: root.setPropTicked("hbd", checked); Accessible.name: "Include hydrogen bond donors when copying to canvas" }
+                    Text { textFormat: Text.PlainText; lineHeight: 1.0; text: "HBD";           color: Theme.textSecondary; font { pixelSize: Theme.fontSizeLabel; family: Theme.fontFamily } }
+                    Text { textFormat: Text.PlainText; lineHeight: 1.0; text: root._fmtInt(root.molHBD);                color: Theme.textPrimary; font { pixelSize: Theme.fontSizeLabel; family: Theme.fontMono } Layout.fillWidth: true; elide: Text.ElideRight }
 
-                    CheckBox { padding: 0; checked: root.isPropTicked("rotb");         onToggled: root.setPropTicked("rotb", checked); Accessible.name: "Include rotatable bonds when copying to canvas" }
-                    Text { textFormat: Text.PlainText; text: "RotB";          color: Theme.textSecondary; font { pixelSize: Theme.fontSizeLabel; family: Theme.fontFamily } }
-                    Text { textFormat: Text.PlainText; text: root._fmtInt(root.molRotBonds);           color: Theme.textPrimary; font { pixelSize: Theme.fontSizeLabel; family: Theme.fontMono } Layout.fillWidth: true; elide: Text.ElideRight }
+                    PropCheck { checked: root.isPropTicked("rotb");         onToggled: root.setPropTicked("rotb", checked); Accessible.name: "Include rotatable bonds when copying to canvas" }
+                    Text { textFormat: Text.PlainText; lineHeight: 1.0; text: "RotB";          color: Theme.textSecondary; font { pixelSize: Theme.fontSizeLabel; family: Theme.fontFamily } }
+                    Text { textFormat: Text.PlainText; lineHeight: 1.0; text: root._fmtInt(root.molRotBonds);           color: Theme.textPrimary; font { pixelSize: Theme.fontSizeLabel; family: Theme.fontMono } Layout.fillWidth: true; elide: Text.ElideRight }
 
-                    CheckBox { padding: 0; checked: root.isPropTicked("molref");       onToggled: root.setPropTicked("molref", checked); Accessible.name: "Include molar refractivity when copying to canvas" }
-                    Text { textFormat: Text.PlainText; text: "MolRef";        color: Theme.textSecondary; font { pixelSize: Theme.fontSizeLabel; family: Theme.fontFamily } }
-                    Text { textFormat: Text.PlainText; text: root._fmtNum(root.molMolarRefractivity, 2);  color: Theme.textPrimary; font { pixelSize: Theme.fontSizeLabel; family: Theme.fontMono } Layout.fillWidth: true; elide: Text.ElideRight }
+                    PropCheck { checked: root.isPropTicked("molref");       onToggled: root.setPropTicked("molref", checked); Accessible.name: "Include molar refractivity when copying to canvas" }
+                    Text { textFormat: Text.PlainText; lineHeight: 1.0; text: "MolRef";        color: Theme.textSecondary; font { pixelSize: Theme.fontSizeLabel; family: Theme.fontFamily } }
+                    Text { textFormat: Text.PlainText; lineHeight: 1.0; text: root._fmtNum(root.molMolarRefractivity, 2);  color: Theme.textPrimary; font { pixelSize: Theme.fontSizeLabel; family: Theme.fontMono } Layout.fillWidth: true; elide: Text.ElideRight }
 
-                    CheckBox { padding: 0; checked: root.isPropTicked("pka");          onToggled: root.setPropTicked("pka", checked); Accessible.name: "Include pKa when copying to canvas" }
-                    Text { textFormat: Text.PlainText; text: "pKa";           color: Theme.textSecondary; font { pixelSize: Theme.fontSizeLabel; family: Theme.fontFamily } }
-                    Text { textFormat: Text.PlainText; text: root._fmtNum(root.molPka, 2, "", true);  color: Theme.textPrimary; font { pixelSize: Theme.fontSizeLabel; family: Theme.fontMono } Layout.fillWidth: true; elide: Text.ElideRight }
+                    PropCheck { checked: root.isPropTicked("pka");          onToggled: root.setPropTicked("pka", checked); Accessible.name: "Include pKa when copying to canvas" }
+                    Text { textFormat: Text.PlainText; lineHeight: 1.0; text: "pKa";           color: Theme.textSecondary; font { pixelSize: Theme.fontSizeLabel; family: Theme.fontFamily } }
+                    Text { textFormat: Text.PlainText; lineHeight: 1.0; text: root._fmtNum(root.molPka, 2, "", true);  color: Theme.textPrimary; font { pixelSize: Theme.fontSizeLabel; family: Theme.fontMono } Layout.fillWidth: true; elide: Text.ElideRight }
 
-                    CheckBox { padding: 0; checked: root.isPropTicked("heavyAtoms");   onToggled: root.setPropTicked("heavyAtoms", checked); Accessible.name: "Include heavy atom count when copying to canvas" }
-                    Text { textFormat: Text.PlainText; text: "Heavy Atoms";   color: Theme.textSecondary; font { pixelSize: Theme.fontSizeLabel; family: Theme.fontFamily } }
-                    Text { textFormat: Text.PlainText; text: root._fmtInt(root.molHeavyAtoms); color: Theme.textPrimary; font { pixelSize: Theme.fontSizeLabel; family: Theme.fontMono } Layout.fillWidth: true; elide: Text.ElideRight }
+                    PropCheck { checked: root.isPropTicked("heavyAtoms");   onToggled: root.setPropTicked("heavyAtoms", checked); Accessible.name: "Include heavy atom count when copying to canvas" }
+                    Text { textFormat: Text.PlainText; lineHeight: 1.0; text: "Heavy Atoms";   color: Theme.textSecondary; font { pixelSize: Theme.fontSizeLabel; family: Theme.fontFamily } }
+                    Text { textFormat: Text.PlainText; lineHeight: 1.0; text: root._fmtInt(root.molHeavyAtoms); color: Theme.textPrimary; font { pixelSize: Theme.fontSizeLabel; family: Theme.fontMono } Layout.fillWidth: true; elide: Text.ElideRight }
 
-                    CheckBox { padding: 0; checked: root.isPropTicked("chiral");       onToggled: root.setPropTicked("chiral", checked); Accessible.name: "Include chirality when copying to canvas" }
-                    Text { textFormat: Text.PlainText; text: "Chiral";        color: Theme.textSecondary; font { pixelSize: Theme.fontSizeLabel; family: Theme.fontFamily } }
-                    Text { textFormat: Text.PlainText; text: root.molIsChiral ? "Yes" : "No"; color: Theme.textPrimary; font { pixelSize: Theme.fontSizeLabel; family: Theme.fontMono } Layout.fillWidth: true; elide: Text.ElideRight }
+                    PropCheck { checked: root.isPropTicked("chiral");       onToggled: root.setPropTicked("chiral", checked); Accessible.name: "Include chirality when copying to canvas" }
+                    Text { textFormat: Text.PlainText; lineHeight: 1.0; text: "Chiral";        color: Theme.textSecondary; font { pixelSize: Theme.fontSizeLabel; family: Theme.fontFamily } }
+                    Text { textFormat: Text.PlainText; lineHeight: 1.0; text: root.molIsChiral ? "Yes" : "No"; color: Theme.textPrimary; font { pixelSize: Theme.fontSizeLabel; family: Theme.fontMono } Layout.fillWidth: true; elide: Text.ElideRight }
 
-                    CheckBox { padding: 0; checked: root.isPropTicked("abundantMass"); onToggled: root.setPropTicked("abundantMass", checked); Accessible.name: "Include most abundant mass when copying to canvas" }
-                    Text { textFormat: Text.PlainText; text: "Abundant Mass"; color: Theme.textSecondary; font { pixelSize: Theme.fontSizeLabel; family: Theme.fontFamily } }
-                    Text { textFormat: Text.PlainText; text: root._fmtNum(root.molMostAbundantMass, 3, " g/mol"); color: Theme.textPrimary; font { pixelSize: Theme.fontSizeLabel; family: Theme.fontMono } Layout.fillWidth: true; elide: Text.ElideRight }
+                    PropCheck { checked: root.isPropTicked("abundantMass"); onToggled: root.setPropTicked("abundantMass", checked); Accessible.name: "Include most abundant mass when copying to canvas" }
+                    Text { textFormat: Text.PlainText; lineHeight: 1.0; text: "Abundant Mass"; color: Theme.textSecondary; font { pixelSize: Theme.fontSizeLabel; family: Theme.fontFamily } }
+                    Text { textFormat: Text.PlainText; lineHeight: 1.0; text: root._fmtNum(root.molMostAbundantMass, 3, " g/mol"); color: Theme.textPrimary; font { pixelSize: Theme.fontSizeLabel; family: Theme.fontMono } Layout.fillWidth: true; elide: Text.ElideRight }
 
-                    CheckBox { padding: 0; checked: root.isPropTicked("fragments");    onToggled: root.setPropTicked("fragments", checked); Accessible.name: "Include fragment count when copying to canvas" }
-                    Text { textFormat: Text.PlainText; text: "Fragments";     color: Theme.textSecondary; font { pixelSize: Theme.fontSizeLabel; family: Theme.fontFamily } }
-                    Text { textFormat: Text.PlainText; text: root.molFragmentCount.toString(); color: Theme.textPrimary; font { pixelSize: Theme.fontSizeLabel; family: Theme.fontMono } Layout.fillWidth: true; elide: Text.ElideRight }
+                    PropCheck { checked: root.isPropTicked("fragments");    onToggled: root.setPropTicked("fragments", checked); Accessible.name: "Include fragment count when copying to canvas" }
+                    Text { textFormat: Text.PlainText; lineHeight: 1.0; text: "Fragments";     color: Theme.textSecondary; font { pixelSize: Theme.fontSizeLabel; family: Theme.fontFamily } }
+                    Text { textFormat: Text.PlainText; lineHeight: 1.0; text: root.molFragmentCount.toString(); color: Theme.textPrimary; font { pixelSize: Theme.fontSizeLabel; family: Theme.fontMono } Layout.fillWidth: true; elide: Text.ElideRight }
 
-                    CheckBox { padding: 0; checked: root.isPropTicked("rings");        onToggled: root.setPropTicked("rings", checked); Accessible.name: "Include SSSR ring count when copying to canvas" }
-                    Text { textFormat: Text.PlainText; text: "Rings (SSSR)";  color: Theme.textSecondary; font { pixelSize: Theme.fontSizeLabel; family: Theme.fontFamily } }
-                    Text { textFormat: Text.PlainText; text: root.molRingCount.toString(); color: Theme.textPrimary; font { pixelSize: Theme.fontSizeLabel; family: Theme.fontMono } Layout.fillWidth: true; elide: Text.ElideRight }
+                    PropCheck { checked: root.isPropTicked("rings");        onToggled: root.setPropTicked("rings", checked); Accessible.name: "Include SSSR ring count when copying to canvas" }
+                    Text { textFormat: Text.PlainText; lineHeight: 1.0; text: "Rings (SSSR)";  color: Theme.textSecondary; font { pixelSize: Theme.fontSizeLabel; family: Theme.fontFamily } }
+                    Text { textFormat: Text.PlainText; lineHeight: 1.0; text: root.molRingCount.toString(); color: Theme.textPrimary; font { pixelSize: Theme.fontSizeLabel; family: Theme.fontMono } Layout.fillWidth: true; elide: Text.ElideRight }
                 }
 
                 Button {
@@ -532,7 +569,7 @@ Rectangle {
             GridLayout {
                 columns: 2
                 columnSpacing: 8
-                rowSpacing: 4
+                rowSpacing: 1
                 Layout.fillWidth: true
 
                 Repeater {
@@ -613,7 +650,7 @@ Rectangle {
             Grid {
                 columns: 2
                 columnSpacing: 12
-                rowSpacing: 4
+                rowSpacing: 1
                 Layout.fillWidth: true
 
                 Text { textFormat: Text.PlainText; text: "Size";     color: Theme.textSecondary; font { pixelSize: Theme.fontSizeLabel; family: Theme.fontFamily } }

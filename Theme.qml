@@ -89,14 +89,25 @@ QtObject {
         if (!isMac || !seq) return seq
         return seq.replace(/Ctrl\+Shift\+/g, "\u21E7\u2318").replace(/Ctrl\+/g, "\u2318")
     }
-    // Segoe Fluent Icons is the Windows 11 system icon font. All codepoints
-    // used here are shared with Segoe MDL2 Assets (Windows 10), so the glyphs
-    // survive on older Windows even though the family name differs.
-    readonly property string fontIcons: isWindows ? "Segoe Fluent Icons" : "Material Design Icons"
+    function formatShortcutTip(label, seq) {
+        return seq ? (label + " (" + formatShortcut(seq) + ")") : label
+    }
+    // Prefer Windows 11 Segoe Fluent Icons, fall back to Windows 10 Segoe MDL2
+    // Assets (which shares every Segoe codepoint used below), and finally to
+    // the bundled Material Design Icons font on Linux/macOS or stripped Windows.
     readonly property FontLoader _mdiFont: FontLoader { source: "fonts/materialdesignicons-webfont.ttf" }
-    // Icon glyph for Theme.fontIcons: the Segoe codepoint on Windows, the MDI one elsewhere.
+    readonly property string _winSegoeIconFont: {
+        if (!isWindows) return ""
+        const fams = Qt.fontFamilies()
+        if (fams.indexOf("Segoe Fluent Icons") >= 0) return "Segoe Fluent Icons"
+        if (fams.indexOf("Segoe MDL2 Assets") >= 0) return "Segoe MDL2 Assets"
+        return ""
+    }
+    readonly property bool _useSegoeIcons: _winSegoeIconFont !== ""
+    readonly property string fontIcons: _useSegoeIcons ? _winSegoeIconFont : (_mdiFont.name || "Material Design Icons")
+    // Icon glyph for Theme.fontIcons: the Segoe codepoint when a Segoe icon font is installed, MDI otherwise.
     function icon(segoeCode, mdiCode) {
-        return String.fromCodePoint(isWindows ? segoeCode : mdiCode)
+        return String.fromCodePoint(_useSegoeIcons ? segoeCode : mdiCode)
     }
 
     // Canvas2D's ctx.font takes a CSS font shorthand string, which requires quoting
@@ -143,7 +154,7 @@ QtObject {
     // One tool cell + margins
     readonly property real toolPanelWidth: compactDensity ? 40 : 48
     readonly property real leftRailWidth: compactDensity ? 62 : 76
-    readonly property real propertyPanelWidth: compactDensity ? 248 : 276
+    readonly property real propertyPanelWidth: compactDensity ? 296 : 312
     readonly property real ribbonExpandedHeight: 84
     readonly property real ribbonSingleLineHeight: 36
 
@@ -246,8 +257,22 @@ QtObject {
         "actinide": "#FF99CC"
     }
 
+    readonly property var darkElementColors: ({
+        "nonmetal": "#1F495E",
+        "alkali": "#5A2A2D",
+        "alkaline": "#5A4224",
+        "transition": "#4E2E3A",
+        "post-transition": "#3A3E45",
+        "metalloid": "#2A4A33",
+        "halogen": "#4F4B22",
+        "noble": "#52441E",
+        "lanthanide": "#4C2C54",
+        "actinide": "#542942"
+    })
+
     function getColorForType(type) {
-        return elementColors[type] || background
+        const map = isDark ? darkElementColors : elementColors
+        return map[type] || background
     }
 
     readonly property var elementColorMap: { "H": "#000000", "C": "#000000", "N": "#3050F8", "O": "#FF0D0D", "F": "#90E050", "P": "#FF8000", "S": "#C39A00", "Cl": "#1FF01F", "Br": "#A62929", "I": "#940094" }

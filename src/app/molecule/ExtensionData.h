@@ -12,6 +12,7 @@
 // (see EditableMolecule.h) -- an undo-history entry holding a stale id must
 // never later alias a different, newer entity after an earlier one is removed.
 
+#include <cstddef>
 #include <QString>
 #include <QList>
 #include <QPair>
@@ -60,6 +61,23 @@ struct BracketBox { double minX = 0, minY = 0, maxX = 0, maxY = 0; };   // _stru
 // Data fields of an SDF record (">  <NAME>" and its value), in the order of the file.
 using SdfFields = QList<QPair<QString, QString>>;
 
+// Implicitly shared (copy-on-write) buffers that undo history entries keep alive. A snapshot copies
+// ExtensionData by value, so an embedded PNG or a long SDF value is one buffer however many
+// snapshots hold it. History accounting counts each distinct buffer once (keyed by its data
+// pointer), instead of once per snapshot. Holding the buffers here also keeps the key valid.
+struct RetainedPayloads {
+    QList<QByteArray> bytes;
+    QList<QString> strings;
+
+    bool isEmpty() const { return bytes.isEmpty() && strings.isEmpty(); }
+    void append(const RetainedPayloads& other) {
+        bytes.append(other.bytes);
+        strings.append(other.strings);
+    }
+    void addBytes(const QByteArray& b) { if (!b.isEmpty()) bytes.append(b); }
+    void addString(const QString& s) { if (!s.isEmpty()) strings.append(s); }
+};
+
 struct ExtensionData {
     QString name;                          // _struct.name (user-typed label)
     SdfFields sdfFields;                   // of the SDF record this structure was loaded from
@@ -91,6 +109,74 @@ struct ExtensionData {
     RxnPlusId nextRxnPlusId = 1;
     MultitailArrowId nextMultitailArrowId = 1;
     ImageId nextImageId = 1;
+
+    // Full estimate, shared payload buffers included (as if nothing were shared).
+    size_t estimatedBytes() const {
+        size_t total = estimatedUnsharedBytes();
+        for (const auto& field : sdfFields) {
+            total += static_cast<size_t>(field.first.size() + field.second.size()) * 2;
+        }
+        for (const auto& img : images) {
+            total += static_cast<size_t>(img.pngData.size());
+        }
+        for (const auto& txt : texts) {
+            total += static_cast<size_t>(txt.content.size()) * 2;
+        }
+        return total;
+    }
+
+    // The large implicitly shared payloads: PNG data, SDF field names and values, text content.
+    void collectSharedPayloads(RetainedPayloads& out) const {
+        for (const auto& field : sdfFields) {
+            out.addString(field.first);
+            out.addString(field.second);
+        }
+        for (const auto& img : images) out.addBytes(img.pngData);
+        for (const auto& txt : texts) out.addString(txt.content);
+    }
+
+    // Estimate without the payloads collectSharedPayloads() reports.
+    size_t estimatedUnsharedBytes() const {
+        size_t total = sizeof(ExtensionData) + static_cast<size_t>(name.size()) * 2;
+        total += static_cast<size_t>(sdfFields.size()) * sizeof(QPair<QString, QString>);
+        total += static_cast<size_t>(images.size()) * sizeof(ImageRef);
+        for (const auto& txt : texts) {
+            total += sizeof(TextAnnotation)
+                + static_cast<size_t>(txt.fontFamily.size() + txt.color.size() + txt.align.size()) * 2;
+        }
+        for (const auto& ar : rxnArrows) {
+            total += sizeof(RxnArrow)
+                + static_cast<size_t>(ar.mode.size() + ar.conditionsAbove.size() + ar.conditionsBelow.size()) * 2;
+        }
+        for (const auto& mta : multitailArrows) {
+            total += sizeof(MultitailArrow) + static_cast<size_t>(mta.headAndTails.size()) * sizeof(double);
+        }
+        for (const auto& w : atomCheckWarningTexts) {
+            total += 32 + static_cast<size_t>(w.size()) * 2;
+        }
+        for (const auto& w : bondCheckWarningTexts) {
+            total += 32 + static_cast<size_t>(w.size()) * 2;
+        }
+        for (const auto& c : atomStereoCipLabels) {
+            total += 32 + static_cast<size_t>(c.size()) * 2;
+        }
+        for (const auto& c : bondStereoCipLabels) {
+            total += 32 + static_cast<size_t>(c.size()) * 2;
+        }
+        for (const auto& ql : atomQueryLists) {
+            total += sizeof(AtomQueryList) + static_cast<size_t>(ql.atomicNumbers.size()) * sizeof(int);
+        }
+        for (const auto& rg : rgroups) {
+            total += sizeof(RGroupEntry)
+                + static_cast<size_t>(rg.fragIds.size()) * sizeof(int)
+                + static_cast<size_t>(rg.range.size()) * 2;
+        }
+        total += static_cast<size_t>(rxnPluses.size() + brackets.size() + atomAAM.size()
+                                     + stereoFlags.size() + atomCheckWarnings.size()
+                                     + atomStereoTypes.size() + atomStereoGroups.size()
+                                     + bondReactingCenters.size() + atomRxnRoles.size()) * 32;
+        return total;
+    }
 };
 
 #endif // EXTENSIONDATA_H

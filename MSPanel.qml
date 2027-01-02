@@ -101,9 +101,12 @@ Rectangle {
                 }
 
                 ToolButton {
-                    text: "◀"
+                    leftPadding: 0; rightPadding: 0; topPadding: 0; bottomPadding: 0
+                    text: Theme.icon(0xE76B, 0xF0141)
+                    font { family: Theme.fontIcons; pixelSize: 11 }
                     implicitWidth: 26
                     implicitHeight: 26
+                    Accessible.name: "Previous scan"
                     enabled: !!(root.ms && root.ms.hasExperiment && root.ms.activeScanIndex > 0)
                     onClicked: if (root.ms) root.ms.activeScanIndex = root.ms.activeScanIndex - 1
                     ToolTip.visible: hovered
@@ -128,9 +131,12 @@ Rectangle {
                 }
 
                 ToolButton {
-                    text: "▶"
+                    leftPadding: 0; rightPadding: 0; topPadding: 0; bottomPadding: 0
+                    text: Theme.icon(0xE76C, 0xF0142)
+                    font { family: Theme.fontIcons; pixelSize: 11 }
                     implicitWidth: 26
                     implicitHeight: 26
+                    Accessible.name: "Next scan"
                     enabled: !!(root.ms && root.ms.hasExperiment && root.ms.activeScanIndex + 1 < root.ms.scanList.length)
                     onClicked: if (root.ms) root.ms.activeScanIndex = root.ms.activeScanIndex + 1
                     ToolTip.visible: hovered
@@ -177,7 +183,9 @@ Rectangle {
                 }
 
                 ToolButton {
-                    text: "✕"
+                    leftPadding: 0; rightPadding: 0; topPadding: 0; bottomPadding: 0
+                    text: Theme.icon(0xE8BB, 0xF0156)
+                    font { family: Theme.fontIcons; pixelSize: 10 }
                     implicitWidth: 26
                     implicitHeight: 26
                     Accessible.name: "Close Mass Spectrometry panel"
@@ -193,7 +201,9 @@ Rectangle {
             visible: hasError || hasWarnings
             Layout.fillWidth: true
             Layout.preferredHeight: bannerMsg.implicitHeight + 10
-            color: hasError ? "#FDE7E9" : "#FFF4CE"
+            color: hasError
+                   ? (Theme.isDark ? "#442226" : "#FDE7E9")
+                   : (Theme.isDark ? "#3F3518" : "#FFF4CE")
 
             Rectangle {
                 anchors.bottom: parent.bottom
@@ -233,6 +243,8 @@ Rectangle {
             ColumnLayout {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
+                Layout.minimumWidth: 320
+                Layout.preferredWidth: 760
                 spacing: 0
 
                 Rectangle {
@@ -249,7 +261,9 @@ Rectangle {
 
                         Rectangle {
                             radius: 3
-                            color: (root.ms && root.ms.activeScanSummary.isProfile) ? "#E6F2FF" : "#F3F3F3"
+                            color: (root.ms && root.ms.activeScanSummary.isProfile)
+                                   ? (Theme.isDark ? "#1E3A5F" : "#E6F2FF")
+                                   : Theme.paneBackground
                             border.color: Theme.outline
                             implicitWidth: repLabel.implicitWidth + 10
                             implicitHeight: 18
@@ -328,8 +342,10 @@ Rectangle {
 
             // Peak table column
             ColumnLayout {
+                Layout.fillWidth: false
                 Layout.preferredWidth: 320
                 Layout.minimumWidth: 260
+                Layout.maximumWidth: 350
                 Layout.fillHeight: true
                 spacing: 0
 
@@ -446,7 +462,7 @@ Rectangle {
                         width: peakListView.width
                         height: 22
                         readonly property bool isSelected: !!(root.ms && root.ms.selectedPeakId === pkRow.peakId)
-                        color: isSelected ? Theme.selected : (pkRow.index % 2 === 0 ? Theme.surface : "#FAFAFA")
+                        color: isSelected ? Theme.selected : (pkRow.index % 2 === 0 ? Theme.surface : Theme.paneBackground)
 
                         RowLayout {
                             anchors.fill: parent

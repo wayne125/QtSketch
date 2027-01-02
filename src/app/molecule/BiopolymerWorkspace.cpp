@@ -919,6 +919,7 @@ QVariantMap BiopolymerWorkspace::createChainWithSequence(const QString& name,
 
     m_document.commitPendingLiveTransform();
     EditableMolecule& mol = m_document.molecule();
+    EditableMolecule::PendingSnapshotTransaction snapTx(mol);
     auto beforeMol = std::make_shared<MoleculeSnapshot>(mol.snapshot());
     const EditableMolecule::IdCounters beforeMolCounters = mol.idCounters();
     auto beforeBio = std::make_shared<BiopolymerState>(m_document.biopolymerState());
@@ -948,6 +949,8 @@ QVariantMap BiopolymerWorkspace::createChainWithSequence(const QString& name,
     EditCommand cmd;
     cmd.affectsChemistry = true;
     cmd.biopolymerAuthoritative = true;
+    // Molecule snapshot bytes are added from the pending count in executeCommand.
+    cmd.estimatedBytes = 256 + beforeBio->estimatedBytes() + afterBio->estimatedBytes();
     DocumentState* docPtr = &m_document;
     cmd.execute = [docPtr, afterMol, afterBio]() {
         docPtr->molecule().restore(*afterMol);
@@ -957,6 +960,7 @@ QVariantMap BiopolymerWorkspace::createChainWithSequence(const QString& name,
         docPtr->molecule().restore(*beforeMol);
         docPtr->setBiopolymerStateAuthoritative(*beforeBio);
     };
+    snapTx.commit();
     m_document.executeCommand(std::move(cmd));
 
     refreshAfterWorkspaceEdit(exp.chainId, 1);

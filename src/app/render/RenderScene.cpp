@@ -93,6 +93,51 @@ namespace {
     // Theme.wavyWaveSpacing and the usual StyleSheets wavyAmplitude, in points.
     const double kWavySpacingPt = 5.0;
     const double kWavyAmplitudePt = 1.44;
+    const double kSubscriptScale = 0.74;
+    const double kSubscriptDropFactor = 0.24;
+
+    struct ChemicalLabelRun {
+        QString text;
+        bool subscript = false;
+    };
+
+    bool hasChemicalHydrogenSubscript(const AtomPrim& atom, const QString& text) {
+        if (atom.isRGroup || atom.isSgroup || atom.isAtomList || text.size() < 2) return false;
+        for (int i = 1; i < text.size(); ++i) {
+            if (text[i].isDigit() && text[i - 1] == QLatin1Char('H')) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    QList<ChemicalLabelRun> splitChemicalLabelRuns(const QString& text) {
+        QList<ChemicalLabelRun> runs;
+        bool afterH = false;
+        for (int i = 0; i < text.size(); ++i) {
+            const QChar ch = text[i];
+            const bool isSub = ch.isDigit() && afterH;
+            if (!isSub) {
+                afterH = (ch == QLatin1Char('H'));
+            }
+            if (!runs.isEmpty() && runs.last().subscript == isSub) {
+                runs.last().text.append(ch);
+            } else {
+                runs.append({QString(ch), isSub});
+            }
+        }
+        return runs;
+    }
+
+    QPointF effectiveCurvedArrowControl(const RxnArrowPrim& arrow) {
+        if (arrow.hasCurvature) {
+            return QPointF(arrow.curvatureX, arrow.curvatureY);
+        }
+        const double dx = arrow.p2x - arrow.p1x;
+        const double dy = arrow.p2y - arrow.p1y;
+        return QPointF((arrow.p1x + arrow.p2x) * 0.5 + dy * 0.38,
+                       (arrow.p1y + arrow.p2y) * 0.5 - dx * 0.38);
+    }
 
     QString effectiveAtomLabel(const AtomPrim& atom, const DrawingStyle& style) {
         if (atom.isSgroup) return {};
@@ -275,7 +320,7 @@ bool RenderScene::build(const RenderPrimitives& prims,
     for (const AtomPrim& atom : m_prims.atoms) {
         if (atom.isSgroup) continue;
         const QString visLabel = effectiveAtomLabel(atom, m_drawingStyle);
-        const QSizeF labelSz = visLabel.isEmpty() ? QSizeF() : measureText(visLabel, m_drawingStyle.atomFontBold);
+        const QSizeF labelSz = visLabel.isEmpty() ? QSizeF() : measureAtomLabel(atom, visLabel);
         const double halfLabelPt = labelSz.width() / 2;
         if (!visLabel.isEmpty())
             includeBox(atom.x, atom.y, labelSz);
@@ -376,11 +421,11 @@ bool RenderScene::build(const RenderPrimitives& prims,
         includePoint(arrow.p2x, arrow.p2y);
         const QPointF d(arrow.p2x - arrow.p1x, arrow.p2y - arrow.p1y);
         const double len = std::hypot(d.x(), d.y());
-        const bool curved = arrow.mode == QStringLiteral("curved-mechanism") && arrow.hasCurvature;
+        const bool curved = arrow.mode == QStringLiteral("curved-mechanism") && (arrow.hasCurvature || len > 1e-9);
         const bool equilibrium = isEquilibriumMode(arrow.mode);
         const QPointF p1(arrow.p1x, arrow.p1y);
         const QPointF p2(arrow.p2x, arrow.p2y);
-        const QPointF ctrl(arrow.curvatureX, arrow.curvatureY);
+        const QPointF ctrl = effectiveCurvedArrowControl(arrow);
         auto includeHead = [&](const QPointF& tipPt, const QPointF& fromPt) {
             for (const QPointF& vertex : arrowheadPolygon(tipPt, fromPt, arrowHeadLen, arrowHeadHalfW)) {
                 includeRect(vertex.x() - arrowHalfStroke, vertex.y() - arrowHalfStroke,
@@ -640,7 +685,7 @@ QColor RenderScene::primaryStrokeColor() const {
         const QColor custom(m_drawingStyle.customForegroundHex);
         if (custom.isValid()) return custom;
     }
-    return Qt::black;
+    return m_defaultForegroundColor.isValid() ? m_defaultForegroundColor : QColor(Qt::black);
 }
 
 QFont RenderScene::atomFont() const {
@@ -685,11 +730,11 @@ void RenderScene::paintAtoms(QPainter* painter, double ptToModel) const {
         if (!visLabel.isEmpty()) {
             painter->save();
             painter->setPen(QPen(atomColor, lineWidth));
-            drawLabel(painter, aFont, pos, visLabel, Qt::AlignHCenter | Qt::AlignVCenter);
+            drawAtomLabel(painter, aFont, pos, atom, visLabel);
             painter->restore();
         }
 
-        const double halfLabelPt = visLabel.isEmpty() ? 0.0 : measureText(visLabel, m_drawingStyle.atomFontBold).width() / 2;
+        const double halfLabelPt = visLabel.isEmpty() ? 0.0 : measureAtomLabel(atom, visLabel).width() / 2;
         const double superPt = -aMetrics.ascent() / 2;
 
         if (atom.charge != 0) {
@@ -796,7 +841,7 @@ QPointF RenderScene::mapNumberOffsetPt(const AtomPrim& atom) const {
     // Half size of what is drawn at the atom itself, on the side the number goes to.
     const QString label = effectiveAtomLabel(atom, m_drawingStyle);
     const QFontMetricsF& aMetrics = atomFontMetrics();
-    double halfW = label.isEmpty() ? 0.0 : measureText(label, m_drawingStyle.atomFontBold).width() / 2;
+    double halfW = label.isEmpty() ? 0.0 : measureAtomLabel(atom, label).width() / 2;
     double halfH = label.isEmpty() ? 0.0 : aMetrics.ascent() / 2;
     if (atom.charge != 0 && dir.x() > 0.0 && dir.y() < 0.3) {
         halfW += measureText(QString(std::abs(atom.charge), atom.charge > 0 ? '+' : '-'), m_drawingStyle.atomFontBold).width();
@@ -833,17 +878,20 @@ void RenderScene::paintBonds(QPainter* painter, double ptToModel) const {
     for (const BondPrim& bond : m_prims.bonds) {
         QPointF startPos, endPos;
         QString startLabel, endLabel;
+        AtomPrim startAtomPrim, endAtomPrim;
         bool startFound = false, endFound = false;
 
         for (const AtomPrim& atom : m_prims.atoms) {
             if (atom.id == bond.begin && atom.isSgroup == bond.beginIsSgroup) {
                 startPos = QPointF(atom.x, atom.y);
                 startLabel = effectiveAtomLabel(atom, m_drawingStyle);
+                startAtomPrim = atom;
                 startFound = true;
             }
             if (atom.id == bond.end && atom.isSgroup == bond.endIsSgroup) {
                 endPos = QPointF(atom.x, atom.y);
                 endLabel = effectiveAtomLabel(atom, m_drawingStyle);
+                endAtomPrim = atom;
                 endFound = true;
             }
         }
@@ -864,16 +912,22 @@ void RenderScene::paintBonds(QPainter* painter, double ptToModel) const {
         if (!startFound || !endFound) continue;
 
         const QPointF d = endPos - startPos;
-        auto hidden = [&](const QString& label) {
+        auto hidden = [&](const AtomPrim& atomPrim, const QString& label, double dirY) {
             if (label.isEmpty()) return 0.0;
-            const double hw = (measureText(label, m_drawingStyle.atomFontBold).width() / 2 + padPt) * ptToModel;
-            const double hh = (aMetrics.ascent() / 2 + padPt) * ptToModel;
+            const double hw = (measureAtomLabel(atomPrim, label).width() / 2 + padPt) * ptToModel;
+            double halfHPt = aMetrics.ascent() / 2;
+            if (dirY > 0.0 && hasChemicalHydrogenSubscript(atomPrim, label)) {
+                const double subBottomPt = (aMetrics.ascent() - aMetrics.descent()) * 0.5
+                                         + aMetrics.ascent() * kSubscriptDropFactor;
+                halfHPt = std::max(halfHPt, subBottomPt);
+            }
+            const double hh = (halfHPt + padPt) * ptToModel;
             const double tx = std::abs(d.x()) > 1e-9 ? hw / std::abs(d.x()) : 1e9;
             const double ty = std::abs(d.y()) > 1e-9 ? hh / std::abs(d.y()) : 1e9;
             return std::min(tx, ty);
         };
-        const double t0 = hidden(startLabel);
-        const double t1 = hidden(endLabel);
+        const double t0 = hidden(startAtomPrim, startLabel, d.y());
+        const double t1 = hidden(endAtomPrim, endLabel, -d.y());
         if (t0 + t1 >= 1.0) continue;
         endPos = startPos + d * (1.0 - t1);
         startPos = startPos + d * t0;
@@ -1124,8 +1178,9 @@ void RenderScene::paintRxnArrows(QPainter* painter, double ptToModel) const {
                 default: mode = QStringLiteral("filled-triangle"); break;
             }
         }
-        const bool curved = mode == QStringLiteral("curved-mechanism") && arrow.hasCurvature;
-        const QPointF ctrl(arrow.curvatureX, arrow.curvatureY);
+        const double shaftLen = std::hypot(p2.x() - p1.x(), p2.y() - p1.y());
+        const bool curved = mode == QStringLiteral("curved-mechanism") && (arrow.hasCurvature || shaftLen > 1e-9);
+        const QPointF ctrl = effectiveCurvedArrowControl(arrow);
 
         if (curved) {
             QPainterPath shaft(p1);
@@ -1332,4 +1387,70 @@ void RenderScene::drawLabel(QPainter* painter, const QFont& font, const QPointF&
 QSizeF RenderScene::measureText(const QString& text, bool bold) const {
     const QFontMetricsF& metrics = bold ? m_boldFontMetrics : m_regularFontMetrics;
     return metrics.size(Qt::TextSingleLine, text);
+}
+
+QSizeF RenderScene::measureAtomLabel(const AtomPrim& atom, const QString& text) const {
+    if (!hasChemicalHydrogenSubscript(atom, text)) {
+        return measureText(text, m_drawingStyle.atomFontBold);
+    }
+    const QFont base = atomFont();
+    const QFontMetricsF& baseFm = atomFontMetrics();
+    QFont subFont = base;
+    subFont.setPointSizeF(std::max(4.0, base.pointSizeF() * kSubscriptScale));
+    QImage pointDevice(1, 1, QImage::Format_ARGB32);
+    pointDevice.setDotsPerMeterX(qRound(kPtsPerInch / 0.0254));
+    pointDevice.setDotsPerMeterY(qRound(kPtsPerInch / 0.0254));
+    const QFontMetricsF subFm(subFont, &pointDevice);
+
+    double widthPt = 0.0;
+    const QList<ChemicalLabelRun> runs = splitChemicalLabelRuns(text);
+    for (const ChemicalLabelRun& run : runs) {
+        widthPt += run.subscript ? subFm.horizontalAdvance(run.text)
+                                 : baseFm.horizontalAdvance(run.text);
+    }
+    return QSizeF(widthPt, baseFm.height() * (1.0 + kSubscriptDropFactor * 0.6));
+}
+
+void RenderScene::drawAtomLabel(QPainter* painter, const QFont& font, const QPointF& modelPos,
+                                const AtomPrim& atom, const QString& text) const {
+    if (!hasChemicalHydrogenSubscript(atom, text)) {
+        drawLabel(painter, font, modelPos, text, Qt::AlignHCenter | Qt::AlignVCenter);
+        return;
+    }
+
+    const double ctmScale = qAbs(painter->worldTransform().m11());
+    const double unfittedCtm = m_modelToMmScale * (painter->device()->logicalDpiX() / kMmPerInch);
+    const double fitScale = (unfittedCtm > 1e-9 && ctmScale > 0.0 && ctmScale < unfittedCtm - 1e-6)
+        ? (ctmScale / unfittedCtm)
+        : 1.0;
+    const QPointF anchor = painter->worldTransform().map(modelPos);
+    const QFontMetricsF fm(font, painter->device());
+    QFont subFont = font;
+    subFont.setPointSizeF(std::max(4.0, font.pointSizeF() * kSubscriptScale));
+    const QFontMetricsF subFm(subFont, painter->device());
+
+    const QList<ChemicalLabelRun> runs = splitChemicalLabelRuns(text);
+    double totalW = 0.0;
+    for (const ChemicalLabelRun& run : runs) {
+        totalW += run.subscript ? subFm.horizontalAdvance(run.text)
+                                : fm.horizontalAdvance(run.text);
+    }
+
+    const double baseDy = (fm.ascent() - fm.descent()) * 0.5;
+    const double subDy = baseDy + fm.ascent() * kSubscriptDropFactor;
+
+    painter->save();
+    painter->resetTransform();
+    painter->translate(anchor);
+    if (fitScale < 1.0) {
+        painter->scale(fitScale, fitScale);
+    }
+    double curX = -totalW * 0.5;
+    for (const ChemicalLabelRun& run : runs) {
+        painter->setFont(run.subscript ? subFont : font);
+        painter->drawText(QPointF(curX, run.subscript ? subDy : baseDy), run.text);
+        curX += run.subscript ? subFm.horizontalAdvance(run.text)
+                              : fm.horizontalAdvance(run.text);
+    }
+    painter->restore();
 }

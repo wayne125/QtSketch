@@ -1,10 +1,10 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#202020" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-  <!-- Left strand of double helix -->
-  <path d="M9 3 C9 6.5 15 6.5 15 10 C15 13.5 9 13.5 9 17 C9 19.5 12 21 12 21"/>
-  <!-- Right strand of double helix -->
-  <path d="M15 3 C15 6.5 9 6.5 9 10 C9 13.5 15 13.5 15 17 C15 19.5 12 21 12 21"/>
-  <!-- Base pairs -->
-  <line x1="10" y1="6.8"  x2="14" y2="6.8"/>
-  <line x1="10" y1="10"   x2="14" y2="10"/>
-  <line x1="10" y1="13.2" x2="14" y2="13.2"/>
+<svg width="48" height="48" viewBox="0 0 48 48" fill="none" xmlns="http://www.w3.org/2000/svg">
+<!-- Continuous foreground helical strand -->
+  <path d="M14 7C14 15.2 34 15.8 34 24C34 32.2 14 32.8 14 41" stroke="#202020" stroke-width="3.6" stroke-linecap="round"/>
+  <!-- Background helical strand broken cleanly at crossing points for 3D depth -->
+  <path d="M34 7C34 10.6 31.0 12.8 27.6 14.1" stroke="#202020" stroke-width="3.6" stroke-linecap="round"/>
+  <path d="M20.4 17.3C16.8 18.8 14 20.9 14 24C14 27.1 16.8 29.2 20.4 30.7" stroke="#202020" stroke-width="3.6" stroke-linecap="round"/>
+  <path d="M27.6 33.9C31.0 35.2 34 37.4 34 41" stroke="#202020" stroke-width="3.6" stroke-linecap="round"/>
+  <!-- Base-pair / cross-link rungs -->
+  <path d="M17.2 10.2H30.8M17.0 21.5H31.0M17.0 26.5H31.0M17.2 37.8H30.8" stroke="#202020" stroke-width="2.8" stroke-linecap="round"/>
 </svg>

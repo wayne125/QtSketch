@@ -296,8 +296,10 @@ set(IUPAC_NAMING_SOURCES
 
 set_source_files_properties(Theme.qml PROPERTIES QT_QML_SINGLETON_TYPE TRUE)
 
-qt_add_executable(sketch src/app/main.cpp src/app/AppPreferencesService.h src/app/AppPreferencesService.cpp src/app/AppPreferencesServiceIO.cpp src/app/IndigoService.h src/app/IndigoServiceInternal.h src/app/IndigoService.cpp src/app/IndigoServiceAnalysis.cpp src/app/IndigoServiceBatch.cpp src/app/IndigoServiceScaffold.cpp src/app/IndigoServiceBio.cpp src/app/NameToStructure.h src/app/NameToStructure.cpp src/app/ImagoService.h src/app/ImagoService.cpp src/v8_process.h src/v8_process.cpp src/app/FileIO.h src/app/PlacementEngines.h src/app/PlacementEngines.cpp src/app/PlacementPreviewManager.h src/app/PlacementPreviewManager.cpp src/app/AppController.h src/app/AppController.cpp src/app/DocumentManager.h src/app/DocumentManager.cpp src/app/molecule/SettingsService.h src/app/molecule/SettingsService.cpp src/app/molecule/SettingsServicePresets.cpp src/app/molecule/ChemDrawStyleImporter.h src/app/molecule/ChemDrawStyleImporter.cpp src/app/render/ExportManager.h src/app/render/ExportManager.cpp src/app/ms/SpectrumPlotItem.h src/app/ms/SpectrumPlotItem.cpp src/app/ms/SpectrumPlotInteraction.cpp src/app/ms/MSFacade.h src/app/ms/MSFacade.cpp)
+qt_add_executable(sketch src/app/main.cpp src/app/AppPreferencesService.h src/app/AppPreferencesSnapshotsInternal.h src/app/AppPreferencesService.cpp src/app/AppPreferencesServiceIO.cpp src/app/AppPreferencesServicePhase3.cpp src/app/ShortcutRegistry.h src/app/ShortcutRegistry.cpp src/app/ShortcutRegistryProfiles.cpp src/app/ClipboardMimeBuilder.h src/app/ClipboardMimeBuilder.cpp src/app/IndigoService.h src/app/IndigoServiceInternal.h src/app/IndigoService.cpp src/app/IndigoServiceAnalysis.cpp src/app/IndigoServiceBatch.cpp src/app/IndigoServiceScaffold.cpp src/app/IndigoServiceBio.cpp src/app/NameToStructure.h src/app/NameToStructure.cpp src/app/ImagoService.h src/app/ImagoService.cpp src/v8_process.h src/v8_process.cpp src/app/FileIO.h src/app/PlacementEngines.h src/app/PlacementEngines.cpp src/app/PlacementPreviewManager.h src/app/PlacementPreviewManager.cpp src/app/AppController.h src/app/AppController.cpp src/app/DocumentManager.h src/app/DocumentManager.cpp src/app/molecule/SettingsService.h src/app/molecule/SettingsService.cpp src/app/molecule/SettingsServicePresets.cpp src/app/molecule/ChemDrawStyleImporter.h src/app/molecule/ChemDrawStyleImporter.cpp src/app/render/ChemImageProvider.h src/app/render/ChemImageDepictionInternal.h src/app/render/ChemImageProvider.cpp src/app/render/ChemImageDepiction.cpp src/app/render/ExportManager.h src/app/render/ExportManager.cpp src/app/ms/SpectrumPlotItem.h src/app/ms/SpectrumPlotItem.cpp src/app/ms/SpectrumPlotInteraction.cpp src/app/ms/MSFacade.h src/app/ms/MSFacade.cpp)
 if (WIN32)
+    set_source_files_properties(src/app/app_icon.rc PROPERTIES
+        OBJECT_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/app/app_icon.ico")
     target_sources(sketch PRIVATE src/app/app_icon.rc)
 endif()
 # FusedRingOrientation/FusedRingDirectionDetector ARE actively used by IupacNamer.cpp's
@@ -345,6 +347,7 @@ qt_add_qml_module(sketch
         dialogs/MessageDialogs.qml
         dialogs/SettingsDialogs.qml
         dialogs/AppOptionsDialog.qml
+        dialogs/TemplateBrowserDialog.qml
         ChemCanvas.qml
         MoleculeLayer.qml
         SelectionLayer.qml
@@ -381,6 +384,7 @@ qt_add_qml_module(sketch
         components/InlineTextEditor.qml
         components/TextFormatBar.qml
         components/BiopolymerImportExportDrawer.qml
+        components/ShortcutOptionsPane.qml
 
         js/Selection.js
         js/ToolLabels.js
@@ -392,10 +396,13 @@ qt_add_qml_module(sketch
         js/BiopolymerUi.js
     RESOURCES
         fonts/materialdesignicons-webfont.ttf
+        icons/app_icon.svg
         icons/app_icon.png
         icons/app_icon_16.png
         icons/app_icon_32.png
         icons/app_icon_48.png
+        icons/app_icon_64.png
+        icons/app_icon_256.png
         icons/select.svg
         icons/erase.svg
         icons/single_bond.svg
@@ -445,6 +452,7 @@ qt_add_qml_module(sketch
         icons/transform-flip-h.svg
         icons/transform-flip-v.svg
         icons/layout.svg
+        icons/settings.svg
         icons/arom.svg
         icons/dearom.svg
         icons/explicit-hydrogens.svg
@@ -602,6 +610,8 @@ add_custom_command(TARGET sketch POST_BUILD
 add_library(iupac_naming_dev STATIC
     ${IUPAC_NAMING_SOURCES}
     src/app/BondStereoPerceptionInternal.h
+    src/app/CageRingBlocks.h
+    src/app/CageRingBlocks.cpp
     src/app/BondStereoPerception.h
     src/app/BondStereoPerception.cpp
     src/app/BondStereoPerceptionGraph.cpp
@@ -787,6 +797,8 @@ add_library(molecule_model STATIC
     src/app/BondAngleSuggester.h
     src/app/BondAngleSuggester.cpp
     src/app/BondStereoPerceptionInternal.h
+    src/app/CageRingBlocks.h
+    src/app/CageRingBlocks.cpp
     src/app/BondStereoPerception.h
     src/app/BondStereoPerception.cpp
     src/app/BondStereoPerceptionGraph.cpp
@@ -867,25 +879,34 @@ target_link_libraries(chemdraw_style_importer_test PRIVATE Qt6::Core molecule_mo
 add_test(NAME chemdraw_style_importer_test COMMAND chemdraw_style_importer_test)
 
 # RenderScene test
-qt_add_executable(render_scene_test tests/render_scene_test.cpp)
+qt_add_executable(render_scene_test tests/render_scene_test.cpp src/app/render/ChemImageProvider.h src/app/render/ChemImageDepictionInternal.h src/app/render/ChemImageProvider.cpp src/app/render/ChemImageDepiction.cpp)
 target_include_directories(render_scene_test PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src
     ${CMAKE_CURRENT_SOURCE_DIR}/src/app
 )
-target_link_libraries(render_scene_test PRIVATE Qt6::Core Qt6::Gui molecule_model)
+target_link_libraries(render_scene_test PRIVATE Qt6::Core Qt6::Gui Qt6::Quick molecule_model)
 add_test(NAME render_scene_test COMMAND render_scene_test)
 
 # AppPreferencesService test
-qt_add_executable(app_preferences_service_test tests/app_preferences_service_test.cpp tests/app_preferences_service_io_test_part.cpp src/app/AppPreferencesService.h src/app/AppPreferencesService.cpp src/app/AppPreferencesServiceIO.cpp)
+qt_add_executable(app_preferences_service_test tests/app_preferences_service_test.cpp tests/app_preferences_service_io_test_part.cpp tests/app_preferences_service_phase3_test_part.cpp src/app/AppPreferencesService.h src/app/AppPreferencesSnapshotsInternal.h src/app/AppPreferencesService.cpp src/app/AppPreferencesServiceIO.cpp src/app/AppPreferencesServicePhase3.cpp src/app/ClipboardMimeBuilder.h src/app/ClipboardMimeBuilder.cpp)
 target_include_directories(app_preferences_service_test PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src
     ${CMAKE_CURRENT_SOURCE_DIR}/src/app
 )
-target_link_libraries(app_preferences_service_test PRIVATE Qt6::Core Qt6::Gui Qt6::Qml Qt6::Test molecule_model)
+target_link_libraries(app_preferences_service_test PRIVATE Qt6::Core Qt6::Gui Qt6::Qml Qt6::Svg Qt6::Test molecule_model)
 add_test(NAME app_preferences_service_test COMMAND app_preferences_service_test)
 
+# ShortcutRegistry test
+qt_add_executable(shortcut_registry_test tests/shortcut_registry_test.cpp src/app/ShortcutRegistry.h src/app/ShortcutRegistry.cpp src/app/ShortcutRegistryProfiles.cpp)
+target_include_directories(shortcut_registry_test PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/app
+)
+target_link_libraries(shortcut_registry_test PRIVATE Qt6::Core Qt6::Gui Qt6::Qml Qt6::Test)
+add_test(NAME shortcut_registry_test COMMAND shortcut_registry_test)
+
 # ExportManager test
-qt_add_executable(export_manager_test tests/export_manager_test.cpp src/app/render/ExportManager.h src/app/render/ExportManager.cpp src/app/AppPreferencesService.h src/app/AppPreferencesService.cpp src/app/AppPreferencesServiceIO.cpp)
+qt_add_executable(export_manager_test tests/export_manager_test.cpp src/app/render/ExportManager.h src/app/render/ExportManager.cpp src/app/AppPreferencesService.h src/app/AppPreferencesSnapshotsInternal.h src/app/AppPreferencesService.cpp src/app/AppPreferencesServiceIO.cpp src/app/AppPreferencesServicePhase3.cpp)
 target_include_directories(export_manager_test PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src
     ${CMAKE_CURRENT_SOURCE_DIR}/src/app
@@ -977,7 +998,7 @@ target_include_directories(imago_service_stub_test PRIVATE
 target_link_libraries(imago_service_stub_test PRIVATE Qt6::Core Qt6::Gui Qt6::Qml Qt6::Concurrent ${INDIGO_LIB})
 add_test(NAME imago_service_stub_test COMMAND imago_service_stub_test)
 
-qt_add_executable(indigo_service_test tests/indigo_service_test.cpp tests/indigo_service_tier1_test_part.cpp src/app/AppPreferencesService.h src/app/AppPreferencesService.cpp src/app/AppPreferencesServiceIO.cpp src/app/IndigoService.h src/app/IndigoServiceInternal.h src/app/IndigoService.cpp src/app/IndigoServiceAnalysis.cpp src/app/IndigoServiceBatch.cpp src/app/IndigoServiceScaffold.cpp src/app/IndigoServiceBio.cpp src/app/NameToStructure.h src/app/NameToStructure.cpp)
+qt_add_executable(indigo_service_test tests/indigo_service_test.cpp tests/indigo_service_tier1_test_part.cpp src/app/AppPreferencesService.h src/app/AppPreferencesSnapshotsInternal.h src/app/AppPreferencesService.cpp src/app/AppPreferencesServiceIO.cpp src/app/AppPreferencesServicePhase3.cpp src/app/IndigoService.h src/app/IndigoServiceInternal.h src/app/IndigoService.cpp src/app/IndigoServiceAnalysis.cpp src/app/IndigoServiceBatch.cpp src/app/IndigoServiceScaffold.cpp src/app/IndigoServiceBio.cpp src/app/NameToStructure.h src/app/NameToStructure.cpp)
 target_include_directories(indigo_service_test PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src
     ${CMAKE_CURRENT_SOURCE_DIR}/src/app

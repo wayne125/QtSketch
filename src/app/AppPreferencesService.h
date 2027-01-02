@@ -34,10 +34,22 @@ class AppPreferencesService : public QObject {
     Q_PROPERTY(QString startupBehavior READ startupBehavior WRITE setStartupBehavior NOTIFY startupBehaviorChanged)
     Q_PROPERTY(QStringList lastSessionFiles READ lastSessionFiles WRITE setLastSessionFiles NOTIFY lastSessionFilesChanged)
 
-    // Category 2: Editing & Chemistry (Phase 2 subset)
+    // Category 2: Editing & Chemistry
     Q_PROPERTY(QString defaultStylePreset READ defaultStylePreset WRITE setDefaultStylePreset NOTIFY defaultStylePresetChanged)
     Q_PROPERTY(QString newDocColorModeOverride READ newDocColorModeOverride WRITE setNewDocColorModeOverride NOTIFY newDocColorModeOverrideChanged)
     Q_PROPERTY(bool defaultFgExpanded READ defaultFgExpanded WRITE setDefaultFgExpanded NOTIFY defaultFgExpandedChanged)
+    Q_PROPERTY(int undoMaxSteps READ undoMaxSteps WRITE setUndoMaxSteps NOTIFY undoMaxStepsChanged)
+    Q_PROPERTY(int undoMaxMemoryMiB READ undoMaxMemoryMiB WRITE setUndoMaxMemoryMiB NOTIFY undoMaxMemoryMiBChanged)
+    Q_PROPERTY(QString wheelMode READ wheelMode WRITE setWheelMode NOTIFY wheelModeChanged)
+    Q_PROPERTY(double wheelZoomFactor READ wheelZoomFactor WRITE setWheelZoomFactor NOTIFY wheelZoomFactorChanged)
+    Q_PROPERTY(int atomSnapRadiusPx READ atomSnapRadiusPx WRITE setAtomSnapRadiusPx NOTIFY atomSnapRadiusPxChanged)
+    Q_PROPERTY(QString validationMode READ validationMode WRITE setValidationMode NOTIFY validationModeChanged)
+    Q_PROPERTY(bool checkValence READ checkValence WRITE setCheckValence NOTIFY checkValenceChanged)
+    Q_PROPERTY(bool checkStereo READ checkStereo WRITE setCheckStereo NOTIFY checkStereoChanged)
+    Q_PROPERTY(bool checkOverlapAtoms READ checkOverlapAtoms WRITE setCheckOverlapAtoms NOTIFY checkOverlapAtomsChanged)
+    Q_PROPERTY(bool checkOverlapBonds READ checkOverlapBonds WRITE setCheckOverlapBonds NOTIFY checkOverlapBondsChanged)
+    Q_PROPERTY(bool checkRadicals READ checkRadicals WRITE setCheckRadicals NOTIFY checkRadicalsChanged)
+    Q_PROPERTY(bool checkQueryRGroups READ checkQueryRGroups WRITE setCheckQueryRGroups NOTIFY checkQueryRGroupsChanged)
 
     // Category 3: Files & Export
     Q_PROPERTY(int crashRecoveryIntervalSec READ crashRecoveryIntervalSec WRITE setCrashRecoveryIntervalSec NOTIFY crashRecoveryIntervalSecChanged)
@@ -47,6 +59,10 @@ class AppPreferencesService : public QObject {
     Q_PROPERTY(int exportPngDpi READ exportPngDpi WRITE setExportPngDpi NOTIFY exportPngDpiChanged)
     Q_PROPERTY(QString exportPngBackground READ exportPngBackground WRITE setExportPngBackground NOTIFY exportPngBackgroundChanged)
     Q_PROPERTY(double exportCropMarginPt READ exportCropMarginPt WRITE setExportCropMarginPt NOTIFY exportCropMarginPtChanged)
+    Q_PROPERTY(bool clipboardCopyPng READ clipboardCopyPng WRITE setClipboardCopyPng NOTIFY clipboardCopyPngChanged)
+    Q_PROPERTY(bool clipboardCopySvg READ clipboardCopySvg WRITE setClipboardCopySvg NOTIFY clipboardCopySvgChanged)
+    Q_PROPERTY(bool clipboardCopyMolfile READ clipboardCopyMolfile WRITE setClipboardCopyMolfile NOTIFY clipboardCopyMolfileChanged)
+    Q_PROPERTY(bool clipboardCopySmiles READ clipboardCopySmiles WRITE setClipboardCopySmiles NOTIFY clipboardCopySmilesChanged)
 
     // Category 4: Privacy & Network
     Q_PROPERTY(bool strictOfflineMode READ strictOfflineMode WRITE setStrictOfflineMode NOTIFY strictOfflineModeChanged)
@@ -68,6 +84,21 @@ public:
     static QString defaultPreferencesFilePath();
     static void applyStartupColorScheme(const QString& prefsPath = QString());
 
+    struct ValidationRulesSnapshot {
+        bool valence = true;
+        bool stereo = true;
+        bool overlapAtoms = true;
+        bool overlapBonds = true;
+        bool radicals = true;
+        bool queryRGroups = true;
+    };
+    struct ClipboardFormatsSnapshot {
+        bool png = true;
+        bool svg = true;
+        bool molfile = true;
+        bool smiles = true;
+    };
+
     static bool isStrictOfflineModeActive();
     static void setStrictOfflineModeForTesting(bool enabled);
     static void registerStrictOfflineListener(QObject* owner, std::function<void()> onEnabled);
@@ -80,6 +111,10 @@ public:
     static QString newDocColorModeOverrideSnapshot();
     static bool defaultShowGridSnapshot();
     static bool defaultShowPageFrameSnapshot();
+    static int undoMaxStepsSnapshot();
+    static int undoMaxMemoryMiBSnapshot();
+    static ValidationRulesSnapshot validationRulesSnapshot();
+    static ClipboardFormatsSnapshot clipboardFormatsSnapshot();
 
     // Getters
     QString themeMode() const { return m_themeMode; }
@@ -98,6 +133,18 @@ public:
     QString defaultStylePreset() const { return m_defaultStylePreset; }
     QString newDocColorModeOverride() const { return m_newDocColorModeOverride; }
     bool defaultFgExpanded() const { return m_defaultFgExpanded; }
+    int undoMaxSteps() const { return m_undoMaxSteps; }
+    int undoMaxMemoryMiB() const { return m_undoMaxMemoryMiB; }
+    QString wheelMode() const { return m_wheelMode; }
+    double wheelZoomFactor() const { return m_wheelZoomFactor; }
+    int atomSnapRadiusPx() const { return m_atomSnapRadiusPx; }
+    QString validationMode() const { return m_validationMode; }
+    bool checkValence() const { return m_checkValence; }
+    bool checkStereo() const { return m_checkStereo; }
+    bool checkOverlapAtoms() const { return m_checkOverlapAtoms; }
+    bool checkOverlapBonds() const { return m_checkOverlapBonds; }
+    bool checkRadicals() const { return m_checkRadicals; }
+    bool checkQueryRGroups() const { return m_checkQueryRGroups; }
 
     int crashRecoveryIntervalSec() const { return m_crashRecoveryIntervalSec; }
     bool autoSaveSavedFilesInPlace() const { return m_autoSaveSavedFilesInPlace; }
@@ -106,6 +153,10 @@ public:
     int exportPngDpi() const { return m_exportPngDpi; }
     QString exportPngBackground() const { return m_exportPngBackground; }
     double exportCropMarginPt() const { return m_exportCropMarginPt; }
+    bool clipboardCopyPng() const { return m_clipboardCopyPng; }
+    bool clipboardCopySvg() const { return m_clipboardCopySvg; }
+    bool clipboardCopyMolfile() const { return m_clipboardCopyMolfile; }
+    bool clipboardCopySmiles() const { return m_clipboardCopySmiles; }
 
     bool strictOfflineMode() const { return m_strictOfflineMode; }
     bool allowPubChemNameLookup() const { return m_allowPubChemNameLookup; }
@@ -131,6 +182,18 @@ public:
     void setDefaultStylePreset(const QString& value);
     void setNewDocColorModeOverride(const QString& value);
     void setDefaultFgExpanded(bool value);
+    void setUndoMaxSteps(int value);
+    void setUndoMaxMemoryMiB(int value);
+    void setWheelMode(const QString& value);
+    void setWheelZoomFactor(double value);
+    void setAtomSnapRadiusPx(int value);
+    void setValidationMode(const QString& value);
+    void setCheckValence(bool value);
+    void setCheckStereo(bool value);
+    void setCheckOverlapAtoms(bool value);
+    void setCheckOverlapBonds(bool value);
+    void setCheckRadicals(bool value);
+    void setCheckQueryRGroups(bool value);
 
     void setCrashRecoveryIntervalSec(int value);
     void setAutoSaveSavedFilesInPlace(bool value);
@@ -139,6 +202,10 @@ public:
     void setExportPngDpi(int value);
     void setExportPngBackground(const QString& value);
     void setExportCropMarginPt(double value);
+    void setClipboardCopyPng(bool value);
+    void setClipboardCopySvg(bool value);
+    void setClipboardCopyMolfile(bool value);
+    void setClipboardCopySmiles(bool value);
 
     void setStrictOfflineMode(bool value);
     void setAllowPubChemNameLookup(bool value);
@@ -172,6 +239,18 @@ Q_SIGNALS:
     void defaultStylePresetChanged();
     void newDocColorModeOverrideChanged();
     void defaultFgExpandedChanged();
+    void undoMaxStepsChanged();
+    void undoMaxMemoryMiBChanged();
+    void wheelModeChanged();
+    void wheelZoomFactorChanged();
+    void atomSnapRadiusPxChanged();
+    void validationModeChanged();
+    void checkValenceChanged();
+    void checkStereoChanged();
+    void checkOverlapAtomsChanged();
+    void checkOverlapBondsChanged();
+    void checkRadicalsChanged();
+    void checkQueryRGroupsChanged();
 
     void crashRecoveryIntervalSecChanged();
     void autoSaveSavedFilesInPlaceChanged();
@@ -180,6 +259,10 @@ Q_SIGNALS:
     void exportPngDpiChanged();
     void exportPngBackgroundChanged();
     void exportCropMarginPtChanged();
+    void clipboardCopyPngChanged();
+    void clipboardCopySvgChanged();
+    void clipboardCopyMolfileChanged();
+    void clipboardCopySmilesChanged();
 
     void strictOfflineModeChanged();
     void allowPubChemNameLookupChanged();
@@ -196,11 +279,16 @@ private:
     bool saveToDisk(const QString& path, bool recordError = true);
     QJsonObject toJsonObject() const;
     void applyJsonObject(const QJsonObject& obj, bool includeMigratedFlag);
+    void applyAppearanceJson(const QJsonObject& obj);
+    void applyEditorJson(const QJsonObject& obj);
+    void applyFilesAndPrivacyJson(const QJsonObject& obj);
     void applyColorSchemeHint();
     void setEffectiveDarkMode(bool dark);
     void syncProcessSnapshots() const;
+    void syncPhase3Snapshots() const;
     void setLastError(const QString& err);
     void emitAllChanged();
+    void emitPhase3Changed();
 
     static QString normalizeThemeMode(const QString& raw);
     static QString normalizeRibbonMode(const QString& raw);
@@ -216,6 +304,12 @@ private:
 public:
     static bool isNetworkPath(const QString& path);
 private:
+    static int normalizeUndoMaxSteps(int value);
+    static int normalizeUndoMaxMemoryMiB(int value);
+    static QString normalizeWheelMode(const QString& raw);
+    static double clampWheelZoomFactor(double value);
+    static int normalizeAtomSnapRadiusPx(int value);
+    static QString normalizeValidationMode(const QString& raw);
 
     QString m_filePath;
     // Set when the existing preferences file could not be read or backed up: setters must not
@@ -240,6 +334,18 @@ private:
     QString m_defaultStylePreset = QStringLiteral("ACD/ChemSketch");
     QString m_newDocColorModeOverride;
     bool m_defaultFgExpanded = true;
+    int m_undoMaxSteps = 200;
+    int m_undoMaxMemoryMiB = 64;
+    QString m_wheelMode = QStringLiteral("zoom");
+    double m_wheelZoomFactor = 1.15;
+    int m_atomSnapRadiusPx = 14;
+    QString m_validationMode = QStringLiteral("live");
+    bool m_checkValence = true;
+    bool m_checkStereo = true;
+    bool m_checkOverlapAtoms = true;
+    bool m_checkOverlapBonds = true;
+    bool m_checkRadicals = true;
+    bool m_checkQueryRGroups = true;
 
     int m_crashRecoveryIntervalSec = 60;
     bool m_autoSaveSavedFilesInPlace = false;
@@ -248,6 +354,10 @@ private:
     int m_exportPngDpi = 600;
     QString m_exportPngBackground = QStringLiteral("white");
     double m_exportCropMarginPt = 6.0;
+    bool m_clipboardCopyPng = true;
+    bool m_clipboardCopySvg = true;
+    bool m_clipboardCopyMolfile = true;
+    bool m_clipboardCopySmiles = true;
 
     bool m_strictOfflineMode = false;
     bool m_allowPubChemNameLookup = false;

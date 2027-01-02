@@ -68,6 +68,7 @@ bool TemplateLibrary::reload(const QString& fgSdfPath, const QString& librarySdf
     loadLibraryBondIdx(m_libraryStructs, m_libraryBondIdx);
     loadGroupMeta(m_fgStructs, m_fgGroups);
     loadGroupMeta(m_libraryStructs, m_libraryGroups);
+    ++m_reloadEpoch;
     if (errorOut) *errorOut = warnings.join(QLatin1Char('\n'));
     return true;
 }

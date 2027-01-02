@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 import QtQuick.Templates as T
+import Sketch.App
 import "js/Selection.js" as Selection
 import "js/PageSizes.js" as PageSizes
 import "js/RecentFiles.js" as RecentFiles
@@ -11,6 +12,13 @@ import "components"
 Rectangle {
     id: root
     required property var win
+
+    function _sc(actionId) {
+        return ShortcutRegistry.revision >= 0 ? ShortcutRegistry.sequenceFor(actionId) : ""
+    }
+    function _scTip(label, actionId) {
+        return Theme.formatShortcutTip(label, root._sc(actionId))
+    }
     property string ribbonMode: "classic" // "classic" | "simplified" | "minimized"
     property bool flyoutOpen: false
     property string activeTab: "Home"
@@ -160,7 +168,7 @@ Rectangle {
                 spacing: 2
                 IconCell {
                     iconSource: "icons/save.svg"
-                    tip: "Save (" + Theme.formatShortcut("Ctrl+S") + ")"
+                    tip: root._scTip("Save", "app.save")
                     cellWidth: 24
                     cellHeight: 24
                     iconSize: 14
@@ -169,7 +177,7 @@ Rectangle {
                 }
                 IconCell {
                     iconSource: "icons/undo.svg"
-                    tip: "Undo (" + Theme.formatShortcut("Ctrl+Z") + ")"
+                    tip: root._scTip("Undo", "app.undo")
                     cellWidth: 24
                     cellHeight: 24
                     iconSize: 14
@@ -178,7 +186,7 @@ Rectangle {
                 }
                 IconCell {
                     iconSource: "icons/redo.svg"
-                    tip: "Redo (" + Theme.formatShortcut("Ctrl+Y") + ")"
+                    tip: root._scTip("Redo", "app.redo")
                     cellWidth: 24
                     cellHeight: 24
                     iconSize: 14
@@ -243,7 +251,9 @@ Rectangle {
                         if (items.length > 0) items[0].forceActiveFocus()
                     }
                     onClosed: {
-                        fileTabBtn.forceActiveFocus()
+                        if (root.win && root.win.activeCanvas) {
+                            root.win.activeCanvas.forceActiveFocus()
+                        }
                     }
                     background: Rectangle {
                         color: Theme.surface
@@ -267,10 +277,10 @@ Rectangle {
                         }
                         Keys.onDownPressed: _moveFocus(1)
                         Keys.onUpPressed: _moveFocus(-1)
-                        MenuItemRow { text: "New Document"; onTriggered: root.win.addDocumentFlushed() }
-                        MenuItemRow { text: "Open…"; iconSource: "open.svg"; onTriggered: root.win.openDialog.open() }
-                        MenuItemRow { text: "Save"; iconSource: "save.svg"; shortcutHint: "Ctrl+S"; onTriggered: root.win.saveActive(false) }
-                        MenuItemRow { text: "Save As…"; iconSource: "save.svg"; onTriggered: root.win.saveActive(true) }
+                        MenuItemRow { text: "New Document"; shortcutHint: root._sc("app.new_doc"); onTriggered: root.win.addDocumentFlushed() }
+                        MenuItemRow { text: "Open…"; iconSource: "open.svg"; shortcutHint: root._sc("app.open"); onTriggered: root.win.openDialog.open() }
+                        MenuItemRow { text: "Save"; iconSource: "save.svg"; shortcutHint: root._sc("app.save"); onTriggered: root.win.saveActive(false) }
+                        MenuItemRow { text: "Save As…"; iconSource: "save.svg"; shortcutHint: root._sc("app.save_as"); onTriggered: root.win.saveActive(true) }
                         Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: Theme.outline; opacity: 0.6; visible: recentRepeater.count > 0 }
                         Repeater {
                             id: recentRepeater
@@ -282,16 +292,16 @@ Rectangle {
                             }
                         }
                         Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: Theme.outline; opacity: 0.6 }
-                        MenuItemRow { text: "Load from SMILES…"; iconSource: "smiles_in.svg"; onTriggered: root.win.smilesDialog.open() }
+                        MenuItemRow { text: "Load from SMILES…"; iconSource: "smiles_in.svg"; shortcutHint: root._sc("app.load_smiles"); onTriggered: root.win.smilesDialog.open() }
                         MenuItemRow { text: "Load from InChI…"; iconSource: "smiles_in.svg"; onTriggered: root.win.inchiLoadDialog.open() }
                         MenuItemRow { text: "Name \u2192 Structure…"; iconSource: "name-to-structure.svg"; onTriggered: root.win.openNameToStructure() }
-                        MenuItemRow { text: "Biopolymer Workspace"; iconSource: "biopolymer.svg"; onTriggered: root.win.openBiopolymerWorkspace("import") }
+                        MenuItemRow { text: "Biopolymer Workspace"; iconSource: "biopolymer.svg"; shortcutHint: root._sc("app.biopolymer"); onTriggered: root.win.openBiopolymerWorkspace("import") }
                         Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: Theme.outline; opacity: 0.6 }
                         MenuItemRow { text: "Export as PDF…"; iconSource: "file-thumbnail.svg"; onTriggered: root.win.printToPdf() }
                         MenuItemRow { text: "Export Reaction Scheme (Grid)…"; iconSource: "file-thumbnail.svg"; onTriggered: root.win.gridSaveDialog.open() }
                         Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: Theme.outline; opacity: 0.6 }
                         MenuItemRow { text: "Keyboard Shortcuts"; onTriggered: root.win.taskDialogsGroup.shortcutsDialog.open() }
-                        MenuItemRow { text: "Options\u2026"; shortcutHint: "Ctrl+,"; onTriggered: root.win.openAppOptions(0) }
+                        MenuItemRow { text: "Options\u2026"; shortcutHint: root._sc("app.options"); onTriggered: root.win.openAppOptions(0) }
                         MenuItemRow { text: "Clear Canvas"; iconSource: "clear.svg"; enabled: !!(root.win && root.win.activeCanvas) && !root._isBusy; onTriggered: if (root.win.activeCanvas) root.win.activeCanvas.clearCanvas() }
                     }
                 }
@@ -398,7 +408,7 @@ Rectangle {
                 Accessible.onPressAction: if (enabled) clicked()
                 Keys.onReturnPressed: if (enabled) clicked()
                 Keys.onEnterPressed: if (enabled) clicked()
-                ToolTip.text: "Options (" + Theme.formatShortcut("Ctrl+,") + ")"
+                ToolTip.text: root._scTip("Options", "app.options")
                 ToolTip.visible: hovered
                 ToolTip.delay: 500
                 onClicked: root.win.openAppOptions(0)
@@ -448,9 +458,9 @@ Rectangle {
                     radius: Theme.radiusControl
                 }
                 contentItem: Text {
-                    text: "\u2304"
+                    text: Theme.icon(0xE70D, 0xF0140)
                     color: Theme.textSecondary
-                    font { pixelSize: 12; family: Theme.fontFamily }
+                    font { pixelSize: 10; family: Theme.fontIcons }
                     horizontalAlignment: Text.AlignHCenter
                     verticalAlignment: Text.AlignVCenter
                 }
@@ -554,7 +564,7 @@ Rectangle {
                             RibbonButton {
                                 iconSource: "icons/paste.svg"
                                 label: "Paste"
-                                tip: "Paste (" + Theme.formatShortcut("Ctrl+V") + ")"
+                                tip: root._scTip("Paste", "app.paste")
                                 compact: root.collapsed
                                 enabled: !!(root.win && root.win.activeCanvas)
                                 onClicked: {
@@ -570,7 +580,7 @@ Rectangle {
                                 RibbonButton {
                                     iconSource: "icons/cut.svg"
                                     label: "Cut"
-                                    tip: "Cut (" + Theme.formatShortcut("Ctrl+X") + ")"
+                                    tip: root._scTip("Cut", "app.cut")
                                     compact: root.collapsed
                                     horizontalInExpanded: true
                                     enabled: !!(root.win && root.win.activeCanvas)
@@ -582,7 +592,7 @@ Rectangle {
                                 RibbonButton {
                                     iconSource: "icons/copy.svg"
                                     label: "Copy"
-                                    tip: "Copy (" + Theme.formatShortcut("Ctrl+C") + ")"
+                                    tip: root._scTip("Copy", "app.copy")
                                     compact: root.collapsed
                                     horizontalInExpanded: true
                                     enabled: !!(root.win && root.win.activeCanvas)
@@ -603,7 +613,7 @@ Rectangle {
                                     onClicked: copyAsMenu.popup(copyAsBtn, 0, copyAsBtn.height)
                                     Menu {
                                         id: copyAsMenu
-                                        MenuItem { text: "Copy as Image (" + Theme.formatShortcut("Ctrl+Shift+C") + ")"; onTriggered: { if (root.win.activeCanvas) root.win.activeCanvas.copyAsImage(); root._afterCommand() } }
+                                        MenuItem { text: root._scTip("Copy as Image", "app.copy_image"); onTriggered: { if (root.win.activeCanvas) root.win.activeCanvas.copyAsImage(); root._afterCommand() } }
                                         MenuSeparator {}
                                         MenuItem { text: "Copy SMILES" + (root._hasChemSel ? " (selection)" : ""); onTriggered: { if (root.win.activeSketch) root.win.activeSketch.requestSerialize("smiles"); root._afterCommand() } }
                                         MenuItem { text: "Copy Canonical SMILES" + (root._hasChemSel ? " (selection)" : ""); onTriggered: { if (root.win.activeSketch) root.win.activeSketch.requestSerialize("canonical_smiles"); root._afterCommand() } }
@@ -627,12 +637,13 @@ Rectangle {
                             component MiniFmtBtn: T.AbstractButton {
                                 id: mfBtn
                                 property string glyph: ""
+                                property bool isIconGlyph: false
                                 property bool activeState: false
                                 property bool boldGlyph: false
                                 property bool italicGlyph: false
                                 property bool underlineGlyph: false
                                 property string tip: ""
-                                implicitWidth: glyph.length > 1 && glyph !== "X\u2082" && glyph !== "X\u00B2" ? 24 : 22
+                                implicitWidth: (!isIconGlyph && glyph.length > 1 && glyph !== "X\u2082" && glyph !== "X\u00B2") ? 24 : 22
                                 implicitHeight: 21
                                 hoverEnabled: true
                                 focusPolicy: Qt.TabFocus
@@ -651,11 +662,11 @@ Rectangle {
                                     horizontalAlignment: Text.AlignHCenter
                                     verticalAlignment: Text.AlignVCenter
                                     font {
-                                        family: Theme.fontFamily
-                                        pixelSize: 11
-                                        bold: mfBtn.boldGlyph
-                                        italic: mfBtn.italicGlyph
-                                        underline: mfBtn.underlineGlyph
+                                        family: mfBtn.isIconGlyph ? Theme.fontIcons : Theme.fontFamily
+                                        pixelSize: mfBtn.isIconGlyph ? 13 : 11
+                                        bold: !mfBtn.isIconGlyph && mfBtn.boldGlyph
+                                        italic: !mfBtn.isIconGlyph && mfBtn.italicGlyph
+                                        underline: !mfBtn.isIconGlyph && mfBtn.underlineGlyph
                                     }
                                 }
                                 FocusRing {
@@ -699,7 +710,7 @@ Rectangle {
                                     }
                                     ComboBox {
                                         id: ribbonFontSizeCombo
-                                        Layout.preferredWidth: root.collapsed ? 50 : 54
+                                        Layout.preferredWidth: root.collapsed ? 68 : 72
                                         implicitHeight: 21
                                         font { pixelSize: 11; family: Theme.fontFamily }
                                         focusPolicy: Qt.TabFocus
@@ -836,21 +847,24 @@ Rectangle {
                                         }
                                     }
                                     MiniFmtBtn {
-                                        glyph: "L"
+                                        glyph: Theme.icon(0xE8E4, 0xF0262)
+                                        isIconGlyph: true
                                         tip: "Align left"
                                         enabled: root._hasTextTarget
                                         activeState: root._hasTextTarget && root._curAlign === "left"
                                         onClicked: if (root._activeCanvas) root._activeCanvas.applyTextStylePatch({ align: "left" })
                                     }
                                     MiniFmtBtn {
-                                        glyph: "C"
+                                        glyph: Theme.icon(0xE8E3, 0xF0260)
+                                        isIconGlyph: true
                                         tip: "Align center"
                                         enabled: root._hasTextTarget
                                         activeState: root._hasTextTarget && root._curAlign === "center"
                                         onClicked: if (root._activeCanvas) root._activeCanvas.applyTextStylePatch({ align: "center" })
                                     }
                                     MiniFmtBtn {
-                                        glyph: "R"
+                                        glyph: Theme.icon(0xE8E2, 0xF0263)
+                                        isIconGlyph: true
                                         tip: "Align right"
                                         enabled: root._hasTextTarget
                                         activeState: root._hasTextTarget && root._curAlign === "right"
@@ -1053,7 +1067,7 @@ Rectangle {
                                 }
                                 ComboBox {
                                     id: drawingStyleCombo
-                                    Layout.preferredWidth: root.collapsed ? 142 : 136
+                                    Layout.preferredWidth: root.collapsed ? 168 : 172
                                     implicitHeight: root.collapsed ? 24 : 19
                                     font { pixelSize: 11; family: Theme.fontFamily }
                                     model: SettingsService.presetNames
@@ -1090,7 +1104,7 @@ Rectangle {
                                 }
                                 ComboBox {
                                     id: stereoFlagCombo
-                                    Layout.preferredWidth: root.collapsed ? 92 : 136
+                                    Layout.preferredWidth: root.collapsed ? 96 : 172
                                     implicitHeight: root.collapsed ? 24 : 19
                                     font { pixelSize: 11; family: Theme.fontFamily }
                                     model: ["Absolute", "Relative"]
@@ -1115,7 +1129,7 @@ Rectangle {
                                 }
                                 ComboBox {
                                     id: pageSizeCombo
-                                    Layout.preferredWidth: root.collapsed ? 84 : 136
+                                    Layout.preferredWidth: root.collapsed ? 90 : 172
                                     implicitHeight: root.collapsed ? 24 : 19
                                     font { pixelSize: 11; family: Theme.fontFamily }
                                     model: PageSizes.names()
@@ -1147,7 +1161,7 @@ Rectangle {
                             RibbonButton {
                                 iconSource: "icons/clean.svg"
                                 label: "Clean 2D"
-                                tip: "Clean 2D" + (root._hasChemSel ? " (selection)" : "")
+                                tip: root._scTip("Clean 2D" + (root._hasChemSel ? " (selection)" : ""), "app.clean_2d")
                                 compact: root.collapsed
                                 enabled: !root._isBusy
                                 onClicked: { root.win.executeStructureOp("clean2d"); root._afterCommand() }
@@ -1185,7 +1199,7 @@ Rectangle {
                                     MenuItem { text: "Ionize at pH…" + (root._hasChemSel ? " (selection)" : ""); onTriggered: { root.win.ionizeDialog.open(); root._afterCommand() } }
                                     MenuSeparator {}
                                     MenuItem { text: "Layout Selected"; enabled: Selection.hasAtoms(root.win.activeSketch, 1); onTriggered: { root.win.executeStructureOp("layoutSelected"); root._afterCommand() } }
-                                    MenuItem { text: "R-Groups… (" + Theme.formatShortcut("Ctrl+R") + ")"; onTriggered: { root.win.executeStructureOp("rgroups"); root._afterCommand() } }
+                                    MenuItem { text: root._scTip("R-Groups…", "app.rgroups"); onTriggered: { root.win.executeStructureOp("rgroups"); root._afterCommand() } }
                                 }
                             }
                             GridLayout {
@@ -1320,7 +1334,7 @@ Rectangle {
                                 RibbonButton {
                                     iconSource: "icons/check.svg"
                                     label: "Validate"
-                                    tip: "Validate structure" + (root._hasChemSel ? " (selection)" : "")
+                                    tip: root._scTip("Validate structure" + (root._hasChemSel ? " (selection)" : ""), "app.validate")
                                     sizeMode: "middle"
                                     compact: root.collapsed
                                     enabled: !root._isBusy
@@ -1520,7 +1534,7 @@ Rectangle {
                             RibbonButton {
                                 iconSource: "icons/analyse.svg"
                                 label: "Spectrum Viewer"
-                                tip: "Toggle Spectrum Viewer (" + Theme.formatShortcut("Ctrl+M") + ")"
+                                tip: root._scTip("Toggle Spectrum Viewer", "app.spectrum_viewer")
                                 compact: root.collapsed
                                 activeState: !!(root.win && root.win.msPanelVisible)
                                 onClicked: { root.win.msPanelVisible = !root.win.msPanelVisible; root._afterCommand() }
@@ -1572,6 +1586,7 @@ Rectangle {
                             RibbonButton {
                                 iconSource: "icons/biopolymer.svg"
                                 label: "Biopolymer"
+                                tip: root._scTip("Biopolymer Workspace", "app.biopolymer")
                                 compact: root.collapsed
                                 activeState: !!(root.win && root.win.biopolymerWorkspaceVisible)
                                 onClicked: { root.win.toggleBiopolymerWorkspace(); root._afterCommand() }
@@ -1589,9 +1604,9 @@ Rectangle {
                                 onClicked: { root.win.settingsDialogsGroup.settingsDialog.open(); root._afterCommand() }
                             }
                             RibbonButton {
-                                iconSource: "icons/layout.svg"
+                                iconSource: "icons/settings.svg"
                                 label: "Options"
-                                tip: "Application Options (" + Theme.formatShortcut("Ctrl+,") + ")"
+                                tip: root._scTip("Application Options", "app.options")
                                 compact: root.collapsed
                                 onClicked: { root.win.openAppOptions(0); root._afterCommand() }
                             }
@@ -1610,7 +1625,7 @@ Rectangle {
                             RibbonButton {
                                 iconSource: "icons/fit.svg"
                                 label: "Fit Screen"
-                                tip: "Fit to screen (" + Theme.formatShortcut("Ctrl+0") + ")"
+                                tip: root._scTip("Fit to screen", "app.fit_screen")
                                 compact: root.collapsed
                                 enabled: !!(root.win && root.win.activeCanvas)
                                 onClicked: { if (root.win.activeCanvas) root.win.activeCanvas.fitToMolecule(); root._afterCommand() }
@@ -1656,9 +1671,9 @@ Rectangle {
                                 onClicked: { root.win.uiSettings.panelState = (root.win.uiSettings.panelState === "docked" ? "collapsed" : "docked"); root._afterCommand() }
                             }
                             GridLayout {
-                                columns: root.collapsed ? 3 : 1
+                                columns: root.collapsed ? 4 : 2
                                 rowSpacing: 1
-                                columnSpacing: 2
+                                columnSpacing: 4
                                 Layout.alignment: Qt.AlignVCenter
                                 RibbonButton {
                                     iconSource: "icons/arom.svg"
@@ -1742,9 +1757,9 @@ Rectangle {
                         radius: Theme.radiusControl
                     }
                     contentItem: Text {
-                        text: "\u22EF"
+                        text: Theme.icon(0xE712, 0xF01D8)
                         color: Theme.textSecondary
-                        font { pixelSize: 13; family: Theme.fontFamily }
+                        font { pixelSize: 13; family: Theme.fontIcons }
                         horizontalAlignment: Text.AlignHCenter
                         verticalAlignment: Text.AlignVCenter
                     }
@@ -1802,9 +1817,9 @@ Rectangle {
                         radius: Theme.radiusControl
                     }
                     contentItem: Text {
-                        text: root.collapsed ? "\u2304" : "\u2303"
+                        text: root.collapsed ? Theme.icon(0xE70D, 0xF0140) : Theme.icon(0xE70E, 0xF0143)
                         color: Theme.textSecondary
-                        font { pixelSize: 13; family: Theme.fontFamily }
+                        font { pixelSize: 11; family: Theme.fontIcons }
                         horizontalAlignment: Text.AlignHCenter
                         verticalAlignment: Text.AlignVCenter
                     }

@@ -15,7 +15,9 @@ Item {
 
     function hitTestAtom(cx, cy) {
         const atoms = canvas.sketch.primitives.atoms || []
-        const radius = Math.max(Theme.selectionWidth, Theme.hoverWidth * scale)
+        const prefSnap = AppPreferencesService.atomSnapRadiusPx
+        const maxSafe = (canvas && canvas.chemScale > 0) ? Math.max(6, canvas.chemScale * 0.45) : 28
+        const radius = Math.max(6, Math.min(prefSnap, maxSafe))
         const r2 = radius * radius
         const fontSize = Math.max(12, 16 * scale)
         const padX = 5 * scale
@@ -91,11 +93,34 @@ Item {
         const arrows = canvas.sketch.primitives.rxnArrows || []
         const threshold = Math.max(8, Theme.atomRadius * scale)
         const t2 = threshold * threshold
+        const ds = (canvas && canvas.docStyle) || ({})
+        const defStyle = ds.arrowHeadStyle || "filled"
+        const defaultMode = defStyle === "filled" ? "filled-triangle" : (defStyle === "open" ? "hollow-triangle" : "open-angle")
         for (let i = 0; i < arrows.length; ++i) {
             const ar = arrows[i]
             const p1 = canvas.chemToCanvas(ar.p1.x, ar.p1.y)
             const p2 = canvas.chemToCanvas(ar.p2.x, ar.p2.y)
-            if (pointLineDistanceSq(cx, cy, p1.x, p1.y, p2.x, p2.y) < t2) {
+            const mode = ar.mode || defaultMode
+            if (mode === "curved-mechanism") {
+                const dxArc = p2.x - p1.x
+                const dyArc = p2.y - p1.y
+                const ctrl = ar.curvature
+                    ? canvas.chemToCanvas(ar.curvature.x, ar.curvature.y)
+                    : { x: (p1.x + p2.x) * 0.5 + dyArc * 0.38, y: (p1.y + p2.y) * 0.5 - dxArc * 0.38 }
+                const steps = 16
+                let prevX = p1.x, prevY = p1.y
+                for (let s = 1; s <= steps; ++s) {
+                    const t = s / steps
+                    const u = 1.0 - t
+                    const curX = u * u * p1.x + 2 * u * t * ctrl.x + t * t * p2.x
+                    const curY = u * u * p1.y + 2 * u * t * ctrl.y + t * t * p2.y
+                    if (pointLineDistanceSq(cx, cy, prevX, prevY, curX, curY) < t2) {
+                        return ar.id
+                    }
+                    prevX = curX
+                    prevY = curY
+                }
+            } else if (pointLineDistanceSq(cx, cy, p1.x, p1.y, p2.x, p2.y) < t2) {
                 return ar.id
             }
         }
@@ -190,8 +215,9 @@ Item {
                         drawRoundedRect(ctx, sp.x - pillW / 2, sp.y - pillH / 2, pillW, pillH, pillH / 2)
                         ctx.fill()
                     } else {
+                        const selRadius = Math.max(Theme.atomRadius * root.scale, Math.min(AppPreferencesService.atomSnapRadiusPx * 0.65, (canvas && canvas.chemScale > 0) ? canvas.chemScale * 0.32 : 12))
                         ctx.beginPath()
-                        ctx.arc(sp.x, sp.y, Theme.atomRadius * root.scale, 0, 2*Math.PI)
+                        ctx.arc(sp.x, sp.y, selRadius, 0, 2*Math.PI)
                         ctx.fill()
                     }
                 }

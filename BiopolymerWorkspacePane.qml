@@ -119,15 +119,15 @@ Rectangle {
                 implicitHeight: 22
                 implicitWidth: statusRow.implicitWidth + 12
                 color: {
-                    if (root.badge.tone === "success") return "#dff6dd"
-                    if (root.badge.tone === "warning") return "#fff4ce"
-                    if (root.badge.tone === "error") return "#fde7e9"
+                    if (root.badge.tone === "success") return Theme.isDark ? "#173823" : "#dff6dd"
+                    if (root.badge.tone === "warning") return Theme.isDark ? "#3d2f0b" : "#fff4ce"
+                    if (root.badge.tone === "error") return Theme.isDark ? "#44191e" : "#fde7e9"
                     return Theme.background
                 }
                 border.color: {
-                    if (root.badge.tone === "success") return "#107c10"
-                    if (root.badge.tone === "warning") return "#8a6d3b"
-                    if (root.badge.tone === "error") return "#a4262c"
+                    if (root.badge.tone === "success") return Theme.isDark ? "#2ea043" : "#107c10"
+                    if (root.badge.tone === "warning") return Theme.isDark ? "#d29922" : "#8a6d3b"
+                    if (root.badge.tone === "error") return Theme.isDark ? "#e03e2d" : "#a4262c"
                     return Theme.outline
                 }
                 RowLayout {
@@ -138,14 +138,16 @@ Rectangle {
                         font.pixelSize: 11
                         font.bold: true
                         text: root.badge.icon
-                        color: root.badge.tone === "error" ? "#a4262c"
-                             : root.badge.tone === "warning" ? "#8a6d3b"
-                             : root.badge.tone === "success" ? "#107c10" : Theme.textSecondary
+                        color: root.badge.tone === "error" ? (Theme.isDark ? "#ff8b8b" : "#a4262c")
+                             : root.badge.tone === "warning" ? (Theme.isDark ? "#f2cc60" : "#8a6d3b")
+                             : root.badge.tone === "success" ? (Theme.isDark ? "#56d364" : "#107c10") : Theme.textSecondary
                     }
                     Label {
                         font.pixelSize: 11
                         text: root.badge.text
-                        color: Theme.textPrimary
+                        color: root.badge.tone === "error" ? (Theme.isDark ? "#ffdcd7" : "#6e1418")
+                             : root.badge.tone === "warning" ? (Theme.isDark ? "#fae17d" : "#5c4813")
+                             : root.badge.tone === "success" ? (Theme.isDark ? "#aff5b4" : "#0b5310") : Theme.textPrimary
                     }
                 }
             }
@@ -395,7 +397,7 @@ Rectangle {
                     id: ioDrawer
                     visible: root.drawerOpen
                     Layout.fillWidth: true
-                    Layout.preferredHeight: root.drawerOpen ? 186 : 0
+                    Layout.preferredHeight: root.drawerOpen ? 216 : 0
                     Behavior on Layout.preferredHeight { NumberAnimation { duration: Theme.effectiveDurationFast } }
                     sketch: root.sketch
                     onCloseRequested: root.drawerOpen = false
@@ -410,7 +412,7 @@ Rectangle {
 
             // ── Right sidebar: M3 edit, inspector, validation & quarantined M6 ──
             Rectangle {
-                Layout.preferredWidth: 268
+                Layout.preferredWidth: 318
                 Layout.fillHeight: true
                 color: Theme.background
                 border.color: Theme.outline
@@ -437,6 +439,8 @@ Rectangle {
                                 model: root.bio ? root.bio.validMonomerSymbols : []
                             }
                             Button {
+                                Layout.fillWidth: true
+                                leftPadding: 8; rightPadding: 8
                                 text: "Ins <"
                                 font.pixelSize: 11
                                 enabled: !!(root.bio && root.bio.canSynchronize && root.bio.anchorPosition1Based >= 1 && monomerCombo.currentText.length > 0)
@@ -448,6 +452,8 @@ Rectangle {
                                 }
                             }
                             Button {
+                                Layout.fillWidth: true
+                                leftPadding: 8; rightPadding: 8
                                 text: "Ins >"
                                 font.pixelSize: 11
                                 enabled: !!(root.bio && root.bio.canSynchronize && root.bio.anchorPosition1Based >= 1 && monomerCombo.currentText.length > 0)
@@ -463,6 +469,8 @@ Rectangle {
                             Layout.fillWidth: true
                             spacing: 4
                             Button {
+                                Layout.fillWidth: true
+                                leftPadding: 8; rightPadding: 8
                                 text: "Append"
                                 font.pixelSize: 11
                                 enabled: !!(root.bio && root.bio.canSynchronize && monomerCombo.currentText.length > 0)
@@ -474,6 +482,8 @@ Rectangle {
                                 }
                             }
                             Button {
+                                Layout.fillWidth: true
+                                leftPadding: 8; rightPadding: 8
                                 text: "Replace"
                                 font.pixelSize: 11
                                 enabled: !!(root.bio && root.bio.canSynchronize && root.bio.selectedCount > 0 && monomerCombo.currentText.length > 0)
@@ -485,6 +495,8 @@ Rectangle {
                                 }
                             }
                             Button {
+                                Layout.fillWidth: true
+                                leftPadding: 8; rightPadding: 8
                                 text: "Delete"
                                 font.pixelSize: 11
                                 enabled: !!(root.bio && root.bio.canSynchronize && root.bio.selectedCount > 0)
@@ -560,9 +572,9 @@ Rectangle {
                         RowLayout {
                             Layout.fillWidth: true
                             spacing: 4
-                            Button { text: "Terminals"; font.pixelSize: 11; enabled: false }
-                            Button { text: "Mods"; font.pixelSize: 11; enabled: false }
-                            Button { text: "S-S"; font.pixelSize: 11; enabled: false }
+                            Button { Layout.fillWidth: true; leftPadding: 8; rightPadding: 8; text: "Terminals"; font.pixelSize: 11; enabled: false }
+                            Button { Layout.fillWidth: true; leftPadding: 8; rightPadding: 8; text: "Mods"; font.pixelSize: 11; enabled: false }
+                            Button { Layout.fillWidth: true; leftPadding: 8; rightPadding: 8; text: "S-S"; font.pixelSize: 11; enabled: false }
                         }
                     }
                 }

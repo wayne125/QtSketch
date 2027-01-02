@@ -253,7 +253,7 @@ Rectangle {
             ScrollView {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
-                Layout.minimumHeight: 72
+                Layout.minimumHeight: 48
                 TextArea {
                     id: draftArea
                     font.family: Theme.fontMono

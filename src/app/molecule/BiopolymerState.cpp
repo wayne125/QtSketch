@@ -46,6 +46,17 @@ BiopolymerState& BiopolymerState::operator=(const BiopolymerState& other) {
 
 BiopolymerState::~BiopolymerState() = default;
 
+size_t BiopolymerState::estimatedBytes() const {
+    return sizeof(BiopolymerState)
+        + static_cast<size_t>(m_chains.size()) * 128
+        + static_cast<size_t>(m_residues.size()) * 256
+        + static_cast<size_t>(m_connections.size()) * 96
+        + static_cast<size_t>(m_terminals.size()) * 128
+        + static_cast<size_t>(m_modifications.size()) * 128
+        + static_cast<size_t>(m_atomToResidue.size()) * 32
+        + (m_extConnStore ? m_extConnStore->estimatedBytes() : 0);
+}
+
 // ========== Chain Management ==========
 
 static inline int nextIdAfter(int id) {

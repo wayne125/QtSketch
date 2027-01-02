@@ -1,8 +1,9 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#202020" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-  <!-- Hexagon (chemistry symbol) -->
-  <polygon points="12 2 21 7 21 17 12 22 3 17 3 7"/>
-  <!-- I-beam text cursor inside -->
-  <line x1="12" y1="8" x2="12" y2="16"/>
-  <line x1="9.5" y1="8" x2="14.5" y2="8"/>
-  <line x1="9.5" y1="16" x2="14.5" y2="16"/>
+<svg width="48" height="48" viewBox="0 0 48 48" fill="none" xmlns="http://www.w3.org/2000/svg">
+<!-- Left SMILES / text bracket -->
+  <path d="M13 9H8.5C7.1 9 6 10.1 6 11.5V36.5C6 37.9 7.1 39 8.5 39H13" stroke="#202020" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/>
+  <!-- Import arrow -->
+  <path d="M11 24H22M17.2 19L22.2 24L17.2 29" stroke="#202020" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/>
+  <!-- Target chemical ring -->
+  <path d="M34.50 14.80L42.47 19.40L42.47 28.60L34.50 33.20L26.53 28.60L26.53 19.40Z" stroke="#202020" stroke-width="3.4" stroke-linejoin="round"/>
+  <circle cx="34.5" cy="24" r="3.8" stroke="#202020" stroke-width="2.4"/>
 </svg>

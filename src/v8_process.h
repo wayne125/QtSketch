@@ -119,6 +119,8 @@ public:
     Q_INVOKABLE void requestFunctionalGroupsList();
     Q_INVOKABLE void requestTemplateLibraryList();
     Q_INVOKABLE void requestTemplateThumbnail(const QString& name, const QString& reqId, const QString& category = QString());
+    Q_INVOKABLE QVariantMap getTemplateCatalog() const;
+    Q_INVOKABLE QString internTemplateDepiction(const QString& data, bool isFunctionalGroup = false) const;
     Q_INVOKABLE void addRxnArrow(double x, double y, const QString& mode = QString());
     Q_INVOKABLE void addRxnPlus(double x, double y);
     Q_INVOKABLE void addCurvedArrow(double x1, double y1, double ctrlX, double ctrlY, double x2, double y2);
@@ -138,6 +140,7 @@ public:
     Q_INVOKABLE void changeAtomLabel(int id, const QString& label);
     Q_INVOKABLE void setAtomMapping(int id, int mapping);
     Q_INVOKABLE void changeBondType(int id, int type, int stereo = 0);
+    Q_INVOKABLE int atomCharge(int id) const;
     Q_INVOKABLE void changeAtomCharge(int id, int charge);
     Q_INVOKABLE void setAttachmentPoint(int id, int order);
     Q_INVOKABLE void changeAtomIsotope(int id, int isotope);
@@ -254,7 +257,7 @@ private:
     // realignSdfBatch. `count` is m_sdfBatch's true,
     // uncapped record count; the `records` array itself is capped at the first 500 entries,
     // matching the real code's own Math.min(count, 500) exactly.
-    QString buildSdfBatchListJson() const;
+    QString buildSdfBatchListJson();
 
     std::unique_ptr<DocumentState> m_docState;   // always non-null; every document is C++-engine now
     TemplateLibrary* m_templateLibrary = nullptr;   // non-owning; null unless passed in at construction
@@ -266,6 +269,7 @@ private:
     SdfBatch m_sdfBatch;          // C++-engine-only staged batch, mirrors the JS worker's module-level
                                   // _sdfBatchRecords (40-serialize.js). Chemistry/Indigo work is
                                   // already fully implemented and tested in SdfBatch itself.
+    QStringList m_batchDepictionKeys;
 
     enum class PendingMode {
         WholeDoc,

@@ -14,10 +14,14 @@ function paint(ctx, width, height, thumb, strokeColor) {
     ctx.lineWidth = 1.2
     ctx.lineCap = "round"
 
+    const side = Math.max(1, Math.min(width, height))
+    const offX = (width - side) * 0.5
+    const offY = (height - side) * 0.5
+
     for (var i = 0; i < thumb.bonds.length; i++) {
         var b = thumb.bonds[i]
-        var px1 = b.x1 * width, py1 = b.y1 * height
-        var px2 = b.x2 * width, py2 = b.y2 * height
+        var px1 = offX + b.x1 * side, py1 = offY + b.y1 * side
+        var px2 = offX + b.x2 * side, py2 = offY + b.y2 * side
         var dx = px2 - px1, dy = py2 - py1
         var len = Math.sqrt(dx * dx + dy * dy)
         if (len < 0.5) continue
@@ -77,16 +81,16 @@ function paint(ctx, width, height, thumb, strokeColor) {
             if (a.label && (a.label !== "C" || isSingleAtom)) {
                 if (a.color || isSingleAtom) {
                     ctx.fillStyle = a.color || strokeColor
-                    ctx.font = (isSingleAtom ? "8px" : "7px") + " sans-serif"
+                    ctx.font = (isSingleAtom ? "10px" : "8px") + " sans-serif"
                     ctx.textAlign = "center"
                     ctx.textBaseline = "middle"
-                    ctx.fillText(a.label, a.x * width, a.y * height)
+                    ctx.fillText(a.label, offX + a.x * side, offY + a.y * side)
                 } else {
                     // JS-worker-engine thumbnails carry no color field -- keep the
                     // exact original monochrome-dot behavior, unchanged.
                     ctx.fillStyle = strokeColor
                     ctx.beginPath()
-                    ctx.arc(a.x * width, a.y * height, 1.5, 0, Math.PI * 2)
+                    ctx.arc(offX + a.x * side, offY + a.y * side, 1.5, 0, Math.PI * 2)
                     ctx.fill()
                 }
             }

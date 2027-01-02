@@ -1,6 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#202020" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-  <polyline points="15 3 21 3 21 9"/>
-  <polyline points="9 21 3 21 3 15"/>
-  <polyline points="21 3 14 10"/>
-  <polyline points="3 21 10 14"/>
+<svg width="48" height="48" viewBox="0 0 48 48" fill="none" xmlns="http://www.w3.org/2000/svg">
+<!-- Four viewfinder fit brackets -->
+  <path d="M7 16.5V11C7 8.8 8.8 7 11 7H16.5M31.5 7H37C39.2 7 41 8.8 41 11V16.5M41 31.5V37C41 39.2 39.2 41 37 41H31.5M16.5 41H11C8.8 41 7 39.2 7 37V31.5" stroke="#202020" stroke-width="3.6" stroke-linecap="round" stroke-linejoin="round"/>
+  <!-- Centered structure hexagon -->
+  <path d="M24.00 14.80L31.97 19.40L31.97 28.60L24.00 33.20L16.03 28.60L16.03 19.40Z" stroke="#202020" stroke-width="3.2" stroke-linejoin="round"/>
 </svg>

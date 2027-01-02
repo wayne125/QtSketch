@@ -55,6 +55,58 @@ function cssFontString(bold, italic, px, family) {
     return (italic ? "italic " : "") + (bold ? "bold " : "") + px + 'px "' + cleanFamily + '", sans-serif'
 }
 
+function composeProbeText(baseText, preeditText, cursorPosition) {
+    var base = String(baseText || "")
+    var pre = String(preeditText || "")
+    if (pre.length === 0) {
+        return base.length > 0 ? (base + " ") : "M"
+    }
+    var rawPos = (cursorPosition !== undefined && cursorPosition !== null) ? Number(cursorPosition) : base.length
+    var pos = isNaN(rawPos) ? base.length : Math.max(0, Math.min(base.length, Math.floor(rawPos)))
+    return base.slice(0, pos) + pre + base.slice(pos) + " "
+}
+
+function recordCheckRequest(map, id, configRev, isExplicit, explicitId, calcLatest) {
+    var cm = map || {}
+    cm[id] = { rev: configRev, explicit: !!isExplicit }
+    var cutoff = id - 64
+    var keys = Object.keys(cm)
+    for (var i = 0; i < keys.length; ++i) {
+        var num = Number(keys[i])
+        if (num <= cutoff && num !== explicitId && num !== calcLatest) {
+            delete cm[keys[i]]
+        }
+    }
+    return cm
+}
+
+function canShowCheckFinished(map, requestId, explicitId, currentConfigRev) {
+    if (requestId <= 0 || requestId !== explicitId) return false
+    var entry = map ? map[requestId] : undefined
+    return !!(entry && entry.explicit && entry.rev === currentConfigRev)
+}
+
+function consumeCheckIssuesReply(map, requestId, explicitId, currentConfigRev) {
+    if (!map || map[requestId] === undefined) {
+        return { kind: "ignore", rev: -1, clearExplicit: false, clearPending: false }
+    }
+    var entry = map[requestId]
+    delete map[requestId]
+    if (entry.explicit) {
+        if (requestId !== explicitId) {
+            return { kind: "ignore", rev: entry.rev, clearExplicit: false, clearPending: false }
+        }
+        if (entry.rev !== currentConfigRev) {
+            return { kind: "ignore", rev: entry.rev, clearExplicit: true, clearPending: true }
+        }
+        return { kind: "explicit", rev: entry.rev, clearExplicit: true, clearPending: false }
+    }
+    if (entry.rev !== currentConfigRev) {
+        return { kind: "ignore", rev: entry.rev, clearExplicit: false, clearPending: false }
+    }
+    return { kind: "live", rev: entry.rev, clearExplicit: false, clearPending: false }
+}
+
 function _toggleScript(text, selStart, selEnd, targetMap, targetReverse, otherReverse) {
     var str = String(text || "")
     var s = Math.max(0, Math.min(str.length, selStart || 0))

@@ -24,6 +24,7 @@
 #include "FileIO.h"
 #include "AppController.h"
 #include "AppPreferencesService.h"
+#include "render/ChemImageProvider.h"
 
 static QFile* g_logFile = nullptr;
 static QTextStream* g_logStream = nullptr;
@@ -124,7 +125,9 @@ int main(int argc, char *argv[])
     appIcon.addFile(":/qt/qml/Sketch/App/icons/app_icon_16.png", QSize(16, 16));
     appIcon.addFile(":/qt/qml/Sketch/App/icons/app_icon_32.png", QSize(32, 32));
     appIcon.addFile(":/qt/qml/Sketch/App/icons/app_icon_48.png", QSize(48, 48));
-    appIcon.addFile(":/qt/qml/Sketch/App/icons/app_icon.png", QSize(256, 256));
+    appIcon.addFile(":/qt/qml/Sketch/App/icons/app_icon_64.png", QSize(64, 64));
+    appIcon.addFile(":/qt/qml/Sketch/App/icons/app_icon_256.png", QSize(256, 256));
+    appIcon.addFile(":/qt/qml/Sketch/App/icons/app_icon.png", QSize(1024, 1024));
     app.setWindowIcon(appIcon);
 
     // AppDataLocation depends on organizationName/applicationName above, so this
@@ -146,46 +149,57 @@ int main(int argc, char *argv[])
     qInstallMessageHandler(myMessageOutput);
 
     QQuickWindow::setTextRenderType(QQuickWindow::NativeTextRendering);
-    QQmlApplicationEngine engine;
-    if (!macBundleQmlDir.isEmpty()) {
-        engine.addImportPath(macBundleQmlDir);
-    }
+    int rc = 0;
+    {
+        // Reverse destruction order guarantees engine teardown cancels active
+        // ChemAsyncImageResponse instances before shutdown() drains both pools
+        // while QGuiApplication is still alive.
+        struct ChemProviderShutdownGuard {
+            ~ChemProviderShutdownGuard() { ChemImageProvider::shutdown(); }
+        } providerShutdown;
 
-    engine.loadFromModule("Sketch.App", "MainWindow");
-    if (engine.rootObjects().isEmpty()) {
-        qWarning() << "Error: rootObjects is empty! Failed to load QML.";
-        return -1;
-    }
-
-    const QString qaScriptPath = qEnvironmentVariable("QTSKETCH_QA_SCRIPT");
-    if (!qaScriptPath.isEmpty()) {
-        QFile qaFile(qaScriptPath);
-        if (!QFileInfo(qaFile).isFile() || qaFile.size() > 1024 * 1024 ||
-            !qaFile.open(QIODevice::ReadOnly | QIODevice::Text)) {
-            qWarning() << "Failed to open QTSKETCH_QA_SCRIPT:" << qaScriptPath;
-            qInstallMessageHandler(nullptr);
-            std::lock_guard<std::mutex> lock(g_logMutex);
-            delete g_logStream; g_logStream = nullptr;
-            delete g_logFile; g_logFile = nullptr;
-            return 2;
+        QQmlApplicationEngine engine;
+        engine.addImageProvider(QStringLiteral("chem"), new ChemImageProvider());
+        if (!macBundleQmlDir.isEmpty()) {
+            engine.addImportPath(macBundleQmlDir);
         }
-        auto *grabber = new QaGrabber(&engine);
-        engine.rootContext()->setContextProperty(QStringLiteral("qaGrabber"), grabber);
-        const QString script = QString::fromUtf8(qaFile.readAll());
-        QObject *rootObj = engine.rootObjects().constFirst();
-        QTimer::singleShot(600, rootObj, [&engine, rootObj, script, qaScriptPath]() {
-            QQmlExpression expr(engine.rootContext(), rootObj, script);
-            expr.setSourceLocation(qaScriptPath, 1);
-            bool valueIsUndefined = false;
-            expr.evaluate(&valueIsUndefined);
-            if (expr.hasError()) {
-                qWarning() << "QA script error:" << expr.error().toString();
-                QCoreApplication::exit(2);
-            }
-        });
-    }
 
-    const int rc = app.exec();
+        engine.loadFromModule("Sketch.App", "MainWindow");
+        if (engine.rootObjects().isEmpty()) {
+            qWarning() << "Error: rootObjects is empty! Failed to load QML.";
+            rc = -1;
+        } else {
+            const QString qaScriptPath = qEnvironmentVariable("QTSKETCH_QA_SCRIPT");
+            bool qaFailed = false;
+            if (!qaScriptPath.isEmpty()) {
+                QFile qaFile(qaScriptPath);
+                if (!QFileInfo(qaFile).isFile() || qaFile.size() > 1024 * 1024 ||
+                    !qaFile.open(QIODevice::ReadOnly | QIODevice::Text)) {
+                    qWarning() << "Failed to open QTSKETCH_QA_SCRIPT:" << qaScriptPath;
+                    rc = 2;
+                    qaFailed = true;
+                } else {
+                    auto *grabber = new QaGrabber(&engine);
+                    engine.rootContext()->setContextProperty(QStringLiteral("qaGrabber"), grabber);
+                    const QString script = QString::fromUtf8(qaFile.readAll());
+                    QObject *rootObj = engine.rootObjects().constFirst();
+                    QTimer::singleShot(600, rootObj, [&engine, rootObj, script, qaScriptPath]() {
+                        QQmlExpression expr(engine.rootContext(), rootObj, script);
+                        expr.setSourceLocation(qaScriptPath, 1);
+                        bool valueIsUndefined = false;
+                        expr.evaluate(&valueIsUndefined);
+                        if (expr.hasError()) {
+                            qWarning() << "QA script error:" << expr.error().toString();
+                            QCoreApplication::exit(2);
+                        }
+                    });
+                }
+            }
+            if (!qaFailed) {
+                rc = app.exec();
+            }
+        }
+    }
     qInstallMessageHandler(nullptr);
     {
         std::lock_guard<std::mutex> lock(g_logMutex);

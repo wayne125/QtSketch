@@ -1,5 +1,6 @@
 #include "BondStereoPerception.h"
 #include "BondStereoPerceptionInternal.h"
+#include "CageRingBlocks.h"
 #include "indigo.h"
 #include <QByteArray>
 #include <QJsonArray>
@@ -92,27 +93,16 @@ bool extractCipMolGraph(int mol, CipMolGraph &out) {
         }
     }
 
-    int rIter = indigoIterateSSSR(mol);
-    if (rIter >= 0) {
-        for (int r = indigoNext(rIter); r > 0; r = indigoNext(rIter)) {
-            std::set<int> rSet;
-            int raIter = indigoIterateAtoms(r);
-            if (raIter >= 0) {
-                for (int a = indigoNext(raIter); a > 0; a = indigoNext(raIter)) {
-                    const int idx = indigoIndex(a);
-                    if (out.indigoToDense.count(idx)) {
-                        rSet.insert(out.indigoToDense[idx]);
-                    }
-                    indigoFree(a);
-                }
-                indigoFree(raIter);
-            }
-            indigoFree(r);
-            if (rSet.size() < 8) {
-                out.smallRings.push_back(std::move(rSet));
-            }
+    const auto smallRingsIndigo = cage_ring_blocks::collectRingsPerBlock(mol, 3, 7, 8);
+    for (const auto &rInd : smallRingsIndigo) {
+        std::set<int> rSet;
+        for (int idx : rInd) {
+            auto it = out.indigoToDense.find(idx);
+            if (it != out.indigoToDense.end()) rSet.insert(it->second);
         }
-        indigoFree(rIter);
+        if (rSet.size() == rInd.size() && rSet.size() < 8) {
+            out.smallRings.push_back(std::move(rSet));
+        }
     }
 
     return true;
@@ -319,27 +309,16 @@ std::map<std::pair<int,int>, QChar> computeIndigoBondCIP(int mol) {
         std::set<std::pair<int, int>> indigoOverrideBonds;
         if (extractCipMolGraph(sub, subGraph)) {
             std::set<std::pair<int, int>> allRingEdges;
-            const int rIt = indigoIterateSSSR(sub);
-            if (rIt >= 0) {
-                for (int r = indigoNext(rIt); r > 0; r = indigoNext(rIt)) {
-                    std::set<int> rDense;
-                    const int raIt = indigoIterateAtoms(r);
-                    if (raIt >= 0) {
-                        for (int a = indigoNext(raIt); a > 0; a = indigoNext(raIt)) {
-                            const int idx = indigoIndex(a);
-                            if (subGraph.indigoToDense.count(idx)) rDense.insert(subGraph.indigoToDense[idx]);
-                            indigoFree(a);
-                        }
-                        indigoFree(raIt);
-                    }
-                    indigoFree(r);
-                    for (int u : rDense) {
-                        for (int v : subGraph.atoms[u].neighbors) {
-                            if (u < v && rDense.count(v)) allRingEdges.insert({u, v});
-                        }
+            const auto bg = cage_ring_blocks::decomposeVertexBiconnectedBlocks(sub);
+            for (const auto &blk : bg.blocks) {
+                for (int eIdx : blk.edges) {
+                    const auto &e = bg.edges[eIdx];
+                    const auto itU = subGraph.indigoToDense.find(bg.denseToIndigoIdx[e.u]);
+                    const auto itV = subGraph.indigoToDense.find(bg.denseToIndigoIdx[e.v]);
+                    if (itU != subGraph.indigoToDense.end() && itV != subGraph.indigoToDense.end()) {
+                        allRingEdges.insert({std::min(itU->second, itV->second), std::max(itU->second, itV->second)});
                     }
                 }
-                indigoFree(rIt);
             }
             auto isAromAtom = [&](int d) {
                 int aromCnt = 0;

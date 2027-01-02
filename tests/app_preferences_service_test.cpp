@@ -10,8 +10,11 @@
 #include <QSignalSpy>
 #include <QTemporaryDir>
 #include "app/AppPreferencesService.h"
+#include "app/molecule/EditableMolecule.h"
 
 void runAppPreferencesIoTests(const QTemporaryDir& dir, int& passCount, int& failCount);
+
+void runAppPreferencesPhase3Tests(int& pass, int& fail);
 
 static int g_pass = 0, g_fail = 0;
 #define CHECK(cond, name) do { \
@@ -302,6 +305,68 @@ int main(int argc, char** argv) {
     }
 
     runAppPreferencesIoTests(dir, g_pass, g_fail);
+
+    // 17. Phase 3 preferences, clamping, snapshots, JSON round-trip
+    {
+        const QString p3Path = dir.filePath("phase3/preferences.json");
+        {
+            AppPreferencesService prefs(p3Path, false);
+            CHECK(prefs.undoMaxSteps() == 200, "phase3 default undoMaxSteps == 200");
+            CHECK(prefs.undoMaxMemoryMiB() == 64, "phase3 default undoMaxMemoryMiB == 64");
+            CHECK(prefs.wheelMode() == "zoom", "phase3 default wheelMode == zoom");
+            CHECK(std::abs(prefs.wheelZoomFactor() - 1.15) < 1e-6, "phase3 default wheelZoomFactor == 1.15");
+            CHECK(prefs.atomSnapRadiusPx() == 14, "phase3 default atomSnapRadiusPx == 14");
+            CHECK(prefs.validationMode() == "live", "phase3 default validationMode == live");
+            CHECK(prefs.checkValence() && prefs.checkStereo() && prefs.checkOverlapAtoms() &&
+                      prefs.checkOverlapBonds() && prefs.checkRadicals() && prefs.checkQueryRGroups(),
+                  "phase3 all 6 validation rules default true");
+            CHECK(prefs.clipboardCopyPng() && prefs.clipboardCopySvg() &&
+                      prefs.clipboardCopyMolfile() && prefs.clipboardCopySmiles(),
+                  "phase3 all 4 clipboard formats default true");
+
+            prefs.setUndoMaxSteps(9999);
+            CHECK(prefs.undoMaxSteps() == 500, "undoMaxSteps clamped high to 500");
+            prefs.setUndoMaxSteps(1);
+            CHECK(prefs.undoMaxSteps() == 25, "undoMaxSteps clamped low to 25");
+            prefs.setUndoMaxMemoryMiB(1024);
+            CHECK(prefs.undoMaxMemoryMiB() == 256, "undoMaxMemoryMiB clamped high to 256");
+            prefs.setUndoMaxMemoryMiB(2);
+            CHECK(prefs.undoMaxMemoryMiB() == 16, "undoMaxMemoryMiB clamped low to 16");
+            prefs.setWheelMode("PAN");
+            prefs.setWheelZoomFactor(2.5);
+            CHECK(std::abs(prefs.wheelZoomFactor() - 1.35) < 1e-6, "wheelZoomFactor clamped high to 1.35");
+            prefs.setWheelZoomFactor(std::numeric_limits<double>::quiet_NaN());
+            CHECK(std::abs(prefs.wheelZoomFactor() - 1.15) < 1e-6, "wheelZoomFactor NaN falls back to 1.15");
+            prefs.setWheelZoomFactor(1.22);
+            prefs.setAtomSnapRadiusPx(99);
+            CHECK(prefs.atomSnapRadiusPx() == 28, "atomSnapRadiusPx clamped high to 28");
+            prefs.setAtomSnapRadiusPx(1);
+            CHECK(prefs.atomSnapRadiusPx() == 6, "atomSnapRadiusPx clamped low to 6");
+            prefs.setAtomSnapRadiusPx(18);
+            prefs.setValidationMode("ON_DEMAND");
+            prefs.setCheckRadicals(false);
+            prefs.setCheckStereo(false);
+            prefs.setClipboardCopySvg(false);
+            prefs.setClipboardCopySmiles(false);
+
+            CHECK(AppPreferencesService::undoMaxStepsSnapshot() == 25, "undoMaxStepsSnapshot synced");
+            CHECK(AppPreferencesService::undoMaxMemoryMiBSnapshot() == 16, "undoMaxMemoryMiBSnapshot synced");
+            const auto vr = AppPreferencesService::validationRulesSnapshot();
+            CHECK(vr.valence && !vr.stereo && !vr.radicals && vr.overlapAtoms && vr.overlapBonds && vr.queryRGroups,
+                  "validationRulesSnapshot synced");
+            const auto cf = AppPreferencesService::clipboardFormatsSnapshot();
+            CHECK(cf.png && !cf.svg && cf.molfile && !cf.smiles, "clipboardFormatsSnapshot synced");
+        }
+        AppPreferencesService reloaded(p3Path, false);
+        CHECK(reloaded.undoMaxSteps() == 25 && reloaded.undoMaxMemoryMiB() == 16 &&
+                  reloaded.wheelMode() == "pan" && std::abs(reloaded.wheelZoomFactor() - 1.22) < 1e-6 &&
+                  reloaded.atomSnapRadiusPx() == 18 && reloaded.validationMode() == "on_demand" &&
+                  !reloaded.checkStereo() && !reloaded.checkRadicals() &&
+                  !reloaded.clipboardCopySvg() && !reloaded.clipboardCopySmiles(),
+              "phase3 preferences round-trip cleanly from disk");
+    }
+
+    runAppPreferencesPhase3Tests(g_pass, g_fail);
 
     std::printf("\nSummary: %d passed, %d failed.\n", g_pass, g_fail);
     return g_fail == 0 ? 0 : 1;

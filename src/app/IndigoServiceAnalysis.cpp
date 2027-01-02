@@ -1,4 +1,5 @@
 #include "IndigoServiceInternal.h"
+#include "AppPreferencesService.h"
 #include "IupacNamer.h"
 #include "BondStereoPerception.h"
 #include "indigo-inchi.h"
@@ -174,8 +175,9 @@ static QJsonArray parseCheckReport(const QString &rawReport) {
     QJsonDocument doc = QJsonDocument::fromJson(rawReport.toUtf8(), &parseErr);
     if (parseErr.error != QJsonParseError::NoError || !doc.isObject()) return issuesArray;
     static const QSet<QString> atomChecks = {
-        "valence", "radical", "pseudoatom", "stereo",
-        "ambiguous_h", "3d_coord", "overlap_atom"
+        "valence", "radicals", "radical", "pseudoatoms", "pseudoatom",
+        "stereo", "ambiguous_h", "3d", "3d_coord",
+        "overlapping_atoms", "overlap_atom", "query"
     };
     static const QRegularExpression idRe("\\((\\d+(?:,\\d+)*)\\)\\s*$");
     // doc.object() must be held in a named variable — QJsonObject::const_iterator
@@ -195,7 +197,7 @@ static QJsonArray parseCheckReport(const QString &rawReport) {
             for (const QString& s : idStrs) {
                 bool ok = false;
                 int idx = s.trimmed().toInt(&ok);
-                if (ok && idx >= 1) ids.append(idx - 1); // normalize 1-based to 0-based
+                if (ok && idx >= 0) ids.append(idx); // Indigo 1.45.0 emits 0-based vertex/edge indices
             }
             if (!ids.isEmpty()) {
                 QJsonObject issue;
@@ -209,11 +211,47 @@ static QJsonArray parseCheckReport(const QString &rawReport) {
     return issuesArray;
 }
 
+static void filterCheckReportObject(QJsonObject &obj,
+                                    const AppPreferencesService::ValidationRulesSnapshot &rules) {
+    if (!rules.valence) {
+        obj.remove(QStringLiteral("valence"));
+        obj.remove(QStringLiteral("ambiguous_h"));
+    }
+    if (!rules.stereo) {
+        obj.remove(QStringLiteral("stereo"));
+        obj.remove(QStringLiteral("3d"));
+        obj.remove(QStringLiteral("3d_coord"));
+        obj.remove(QStringLiteral("chiral"));
+        obj.remove(QStringLiteral("chiral_flag"));
+    }
+    if (!rules.overlapAtoms) {
+        obj.remove(QStringLiteral("overlapping_atoms"));
+        obj.remove(QStringLiteral("overlap_atom"));
+    }
+    if (!rules.overlapBonds) {
+        obj.remove(QStringLiteral("overlapping_bonds"));
+        obj.remove(QStringLiteral("overlap_bond"));
+    }
+    if (!rules.radicals) {
+        obj.remove(QStringLiteral("radicals"));
+        obj.remove(QStringLiteral("radical"));
+    }
+    if (!rules.queryRGroups) {
+        obj.remove(QStringLiteral("pseudoatoms"));
+        obj.remove(QStringLiteral("pseudoatom"));
+        obj.remove(QStringLiteral("rgroups"));
+        obj.remove(QStringLiteral("sgroups"));
+        obj.remove(QStringLiteral("tgroups"));
+        obj.remove(QStringLiteral("query"));
+    }
+}
+
 void IndigoService::checkStructure(const QString &molfile, int requestId) {
     if (molfile.isEmpty()) { emit checkFinished(requestId, "No structure to check."); emit checkIssuesReady(requestId, QStringLiteral("{\"failed\":true,\"issues\":[]}")); return; }
     bool isRxn = isReactionFormat(molfile);
+    const AppPreferencesService::ValidationRulesSnapshot rules = AppPreferencesService::validationRulesSnapshot();
     QPointer<IndigoService> self = this;
-    (void)QtConcurrent::run([self, molfile, isRxn, requestId]() {
+    (void)QtConcurrent::run([self, molfile, isRxn, requestId, rules]() {
         QString report;
         QString structured;
         unsigned long long sid = indigoAllocSessionId();
@@ -265,8 +303,13 @@ void IndigoService::checkStructure(const QString &molfile, int requestId) {
                                         ? QStringLiteral("Empty structure check response.")
                                         : perr.errorString();
                                 }
-                            } else if (!doc.object().isEmpty()) {
-                                lines << QString("%1 %2: %3").arg(label).arg(idx).arg(rawIssue);
+                            } else {
+                                QJsonObject compObj = doc.object();
+                                filterCheckReportObject(compObj, rules);
+                                if (!compObj.isEmpty()) {
+                                    lines << QString("%1 %2: %3").arg(label).arg(idx).arg(
+                                        QString::fromUtf8(QJsonDocument(compObj).toJson(QJsonDocument::Compact)));
+                                }
                             }
                             indigoFree(comp);
                         }
@@ -297,8 +340,8 @@ void IndigoService::checkStructure(const QString &molfile, int requestId) {
                     QJsonParseError perr;
                     const QJsonDocument reportDoc = QJsonDocument::fromJson(rawReport.toUtf8(), &perr);
                     // indigoCheckChirality returns 0 when inconsistent (on error), 1 when consistent (or unset), <0 on Indigo error
-                    const int chir = indigoCheckChirality(mol);
-                    const int ster = indigoCheckStereo(mol);
+                    const int chir = rules.stereo ? indigoCheckChirality(mol) : 1;
+                    const int ster = rules.stereo ? indigoCheckStereo(mol) : 0;
                     if (!res || rawReport.isEmpty() || perr.error != QJsonParseError::NoError ||
                         !reportDoc.isObject() || chir < 0 || ster < 0) {
                         const QString err = QString::fromUtf8(indigoGetLastError());
@@ -307,16 +350,17 @@ void IndigoService::checkStructure(const QString &molfile, int requestId) {
                             : QStringLiteral("Check error: %1").arg(err);
                     } else {
                         QJsonObject reportObj = reportDoc.object();
-                        if (chir == 0) {
+                        if (rules.stereo && chir == 0) {
                             reportObj["chirality"] = "Chiral flag is inconsistent with the drawn stereocenters -- "
                                 "either the structure is marked chiral with no stereocenters defined, or the chiral "
                                 "flag itself is unset/ambiguous. Check the CHIRAL setting and any wedge/hash bonds.";
                         }
-                        if (ster > 0) {
+                        if (rules.stereo && ster > 0) {
                             reportObj["stereocenters"] = "One or more marked stereocenters are inconsistent with the "
                                 "molecule's own symmetry (invalid or redundant stereo descriptor) -- re-check the "
                                 "wedge/hash bonds around them.";
                         }
+                        filterCheckReportObject(reportObj, rules);
                         report = QString::fromUtf8(QJsonDocument(reportObj).toJson(QJsonDocument::Compact));
                         QJsonObject structuredObj;
                         const QJsonArray parsedIssues = parseCheckReport(report);

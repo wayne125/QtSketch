@@ -13,9 +13,18 @@ TaskDialog {
     property int currentCategory: 0
 
     title: "Application Options"
-    width: 720
-    height: 560
+    width: 840
+    height: 600
     standardButtons: Dialog.NoButton
+
+    function resetCategoryScroll() {
+        if (optScroll && optScroll.contentItem) {
+            optScroll.contentItem.contentY = 0
+            optScroll.contentItem.contentX = 0
+        }
+    }
+
+    onCurrentCategoryChanged: resetCategoryScroll()
 
     function syncControlsFromService() {
         themeModeCombo.currentIndex = _indexOf(themeModeCombo.values, AppPreferencesService.themeMode)
@@ -33,6 +42,18 @@ TaskDialog {
         const pIdx = names.indexOf(SettingsService.defaultNewDocumentPreset)
         defaultPresetCombo.currentIndex = pIdx >= 0 ? pIdx : 0
         fgPlacementCombo.currentIndex = AppPreferencesService.defaultFgExpanded ? 0 : 1
+        undoStepsSpin.value = AppPreferencesService.undoMaxSteps
+        undoMemorySpin.value = AppPreferencesService.undoMaxMemoryMiB
+        wheelModeCombo.currentIndex = _indexOf(wheelModeCombo.values, AppPreferencesService.wheelMode)
+        wheelZoomSlider.value = AppPreferencesService.wheelZoomFactor
+        snapRadiusSpin.value = AppPreferencesService.atomSnapRadiusPx
+        validationModeCombo.currentIndex = _indexOf(validationModeCombo.values, AppPreferencesService.validationMode)
+        checkValenceBox.checked = AppPreferencesService.checkValence
+        checkStereoBox.checked = AppPreferencesService.checkStereo
+        checkOverlapAtomsBox.checked = AppPreferencesService.checkOverlapAtoms
+        checkOverlapBondsBox.checked = AppPreferencesService.checkOverlapBonds
+        checkRadicalsBox.checked = AppPreferencesService.checkRadicals
+        checkQueryRGroupsBox.checked = AppPreferencesService.checkQueryRGroups
 
         autosaveCombo.currentIndex = _indexOf(autosaveCombo.values, AppPreferencesService.crashRecoveryIntervalSec)
         autoSaveInPlaceCheck.checked = AppPreferencesService.autoSaveSavedFilesInPlace
@@ -41,12 +62,20 @@ TaskDialog {
         pngDpiCombo.currentIndex = _indexOf(pngDpiCombo.values, AppPreferencesService.exportPngDpi)
         pngBgCombo.currentIndex = _indexOf(pngBgCombo.values, AppPreferencesService.exportPngBackground)
         cropMarginSpin.value = Math.round(AppPreferencesService.exportCropMarginPt)
+        clipPngCheck.checked = AppPreferencesService.clipboardCopyPng
+        clipSvgCheck.checked = AppPreferencesService.clipboardCopySvg
+        clipMolCheck.checked = AppPreferencesService.clipboardCopyMolfile
+        clipSmilesCheck.checked = AppPreferencesService.clipboardCopySmiles
 
         strictOfflineCheck.checked = AppPreferencesService.strictOfflineMode
         allowPubChemCheck.checked = !AppPreferencesService.strictOfflineMode && AppPreferencesService.allowPubChemNameLookup
     }
 
-    onOpened: root.syncControlsFromService()
+    onOpened: {
+        root.syncControlsFromService()
+        root.resetCategoryScroll()
+    }
+    onClosed: shortcutOptionsPane.cancelRecording()
 
     Connections {
         target: AppPreferencesService
@@ -76,7 +105,7 @@ TaskDialog {
     }
 
     function openCategory(idx) {
-        currentCategory = Math.max(0, Math.min(3, idx !== undefined ? idx : 0))
+        currentCategory = Math.max(0, Math.min(4, idx !== undefined ? idx : 0))
         open()
     }
 
@@ -84,7 +113,8 @@ TaskDialog {
         { label: "General & Appearance", glyph: Theme.icon(0xE771, 0xF03D8) },
         { label: "Editing & Chemistry", glyph: Theme.icon(0xE70F, 0xF03EB) },
         { label: "Files & Export", glyph: Theme.icon(0xE8B7, 0xF024B) },
-        { label: "Privacy & Network", glyph: Theme.icon(0xE72E, 0xF033E) }
+        { label: "Privacy & Network", glyph: Theme.icon(0xE72E, 0xF033E) },
+        { label: "Keyboard Shortcuts", glyph: Theme.icon(0xE765, 0xF030C) }
     ]
 
     function _indexOf(arr, value) {
@@ -92,6 +122,34 @@ TaskDialog {
             if (arr[i] === value) return i
         }
         return 0
+    }
+
+    // Writes the staged undo limits. When they would drop undo steps from open documents, asks first.
+    function applyUndoLimits(confirmed) {
+        const steps = undoStepsSpin.value
+        const mib = undoMemorySpin.value
+        if (!confirmed) {
+            const lost = DocumentManager.undoEntriesLostWithLimits(steps, mib)
+            if (lost > 0) {
+                undoTrimConfirmDialog.lostEntries = lost
+                undoTrimConfirmDialog.open()
+                return
+            }
+        }
+        AppPreferencesService.undoMaxSteps = steps
+        AppPreferencesService.undoMaxMemoryMiB = mib
+    }
+
+    MessageDialog {
+        id: undoTrimConfirmDialog
+        property int lostEntries: 0
+        title: "Lower Undo Limits"
+        text: "The new undo limits drop " + lostEntries + " undo/redo step"
+              + (lostEntries === 1 ? "" : "s") + " from open documents. This cannot be undone. Apply them?"
+        buttons: MessageDialog.Yes | MessageDialog.Cancel
+        onButtonClicked: (button) => {
+            if (button === MessageDialog.Yes) root.applyUndoLimits(true)
+        }
     }
 
     function _showError(msg) {
@@ -150,11 +208,14 @@ TaskDialog {
     MessageDialog {
         id: resetConfirmDialog
         title: "Reset Application Options"
-        text: "Reset all application preferences (appearance, startup, autosave, export defaults, library paths, and privacy) back to factory defaults?"
+        text: "Reset all application preferences (appearance, startup, autosave, export defaults, library paths, privacy, and keyboard shortcuts) back to factory defaults? Open documents' undo histories may also be trimmed to the default limits (200 steps / 64 MiB)."
         buttons: MessageDialog.Yes | MessageDialog.Cancel
         onButtonClicked: (button) => {
             if (button === MessageDialog.Yes) {
                 AppPreferencesService.resetToFactoryDefaults()
+                if (!ShortcutRegistry.resetAllToDefaultProfile()) {
+                    root._showError(ShortcutRegistry.lastError || "Could not reset keyboard shortcuts.")
+                }
                 SettingsService.defaultNewDocumentPreset = "ACD/ChemSketch"
                 if (root.win && root.win.uiSettings) {
                     root.win.uiSettings.allowPubChemNameLookup = false
@@ -275,8 +336,12 @@ TaskDialog {
                 contentWidth: availableWidth
 
                 StackLayout {
+                    id: optStack
                     width: optScroll.availableWidth
                     currentIndex: root.currentCategory
+                    implicitHeight: (currentIndex >= 0 && currentIndex < children.length && children[currentIndex])
+                        ? children[currentIndex].implicitHeight
+                        : 0
 
                     // ── Category 0: General & Appearance ─────────────────────
                     ColumnLayout {
@@ -473,6 +538,187 @@ TaskDialog {
                             font { family: Theme.fontFamily; pixelSize: Theme.fontSizeCaption }
                         }
 
+                        Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: Theme.outline }
+
+                        Text {
+                            text: "Undo History Budget"
+                            color: Theme.textPrimary
+                            font { family: Theme.fontDisplay; pixelSize: Theme.fontSizeBody; bold: true }
+                        }
+
+                        GridLayout {
+                            Layout.fillWidth: true
+                            columns: 2
+                            rowSpacing: 8
+                            columnSpacing: 14
+
+                            // Staged: lowering a limit trims every open document's undo history for
+                            // good, so the values apply only on Apply (with a confirmation when they trim).
+                            Label { text: "Max Undo Steps (25\u2013500):" }
+                            SpinBox {
+                                id: undoStepsSpin
+                                from: 25
+                                to: 500
+                                stepSize: 25
+                                value: AppPreferencesService.undoMaxSteps
+                            }
+
+                            Label { text: "Memory Budget (MiB, 16\u2013256):" }
+                            SpinBox {
+                                id: undoMemorySpin
+                                from: 16
+                                to: 256
+                                stepSize: 16
+                                value: AppPreferencesService.undoMaxMemoryMiB
+                            }
+
+                            Item { Layout.preferredWidth: 1 }
+                            RowLayout {
+                                spacing: 8
+                                Button {
+                                    id: applyUndoLimitsButton
+                                    text: "Apply Undo Limits"
+                                    enabled: undoStepsSpin.value !== AppPreferencesService.undoMaxSteps
+                                             || undoMemorySpin.value !== AppPreferencesService.undoMaxMemoryMiB
+                                    onClicked: root.applyUndoLimits(false)
+                                }
+                                Button {
+                                    text: "Revert"
+                                    enabled: applyUndoLimitsButton.enabled
+                                    onClicked: {
+                                        undoStepsSpin.value = AppPreferencesService.undoMaxSteps
+                                        undoMemorySpin.value = AppPreferencesService.undoMaxMemoryMiB
+                                    }
+                                }
+                            }
+                        }
+
+                        Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: Theme.outline }
+
+                        Text {
+                            text: "Canvas Navigation & Snapping"
+                            color: Theme.textPrimary
+                            font { family: Theme.fontDisplay; pixelSize: Theme.fontSizeBody; bold: true }
+                        }
+
+                        GridLayout {
+                            Layout.fillWidth: true
+                            columns: 2
+                            rowSpacing: 8
+                            columnSpacing: 14
+
+                            Label { text: "Mouse Wheel Mode:" }
+                            ComboBox {
+                                id: wheelModeCombo
+                                Layout.fillWidth: true
+                                readonly property var values: ["zoom", "pan"]
+                                model: ["Wheel zooms at cursor", "Ctrl+Wheel zooms, Wheel pans"]
+                                currentIndex: root._indexOf(values, AppPreferencesService.wheelMode)
+                                onActivated: AppPreferencesService.wheelMode = values[currentIndex]
+                            }
+
+                            Label { text: "Zoom Speed Factor:" }
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: 8
+                                Slider {
+                                    id: wheelZoomSlider
+                                    Layout.fillWidth: true
+                                    from: 1.05
+                                    to: 1.35
+                                    stepSize: 0.01
+                                    value: AppPreferencesService.wheelZoomFactor
+                                    onMoved: AppPreferencesService.wheelZoomFactor = value
+                                }
+                                Text {
+                                    textFormat: Text.PlainText
+                                    Layout.preferredWidth: 46
+                                    text: wheelZoomSlider.value.toFixed(2) + "\u00D7"
+                                    color: Theme.textSecondary
+                                    font { family: Theme.fontMono; pixelSize: Theme.fontSizeCaption }
+                                }
+                            }
+
+                            Label { text: "Magnetic Atom-Snap Radius (px):" }
+                            SpinBox {
+                                id: snapRadiusSpin
+                                from: 6
+                                to: 28
+                                stepSize: 1
+                                value: AppPreferencesService.atomSnapRadiusPx
+                                onValueModified: AppPreferencesService.atomSnapRadiusPx = value
+                            }
+                        }
+
+                        Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: Theme.outline }
+
+                        Text {
+                            text: "Chemical Validation"
+                            color: Theme.textPrimary
+                            font { family: Theme.fontDisplay; pixelSize: Theme.fontSizeBody; bold: true }
+                        }
+
+                        GridLayout {
+                            Layout.fillWidth: true
+                            columns: 2
+                            rowSpacing: 8
+                            columnSpacing: 14
+
+                            Label { text: "Validation Mode:" }
+                            ComboBox {
+                                id: validationModeCombo
+                                Layout.fillWidth: true
+                                readonly property var values: ["live", "on_demand"]
+                                model: ["Live While Drawing", "On Validate Click Only"]
+                                currentIndex: root._indexOf(values, AppPreferencesService.validationMode)
+                                onActivated: AppPreferencesService.validationMode = values[currentIndex]
+                            }
+                        }
+
+                        GridLayout {
+                            Layout.fillWidth: true
+                            columns: 2
+                            rowSpacing: 4
+                            columnSpacing: 16
+
+                            CheckBox {
+                                id: checkValenceBox
+                                text: "Valence"
+                                checked: AppPreferencesService.checkValence
+                                onToggled: AppPreferencesService.checkValence = checked
+                            }
+                            CheckBox {
+                                id: checkStereoBox
+                                text: "Stereo / Chirality"
+                                checked: AppPreferencesService.checkStereo
+                                onToggled: AppPreferencesService.checkStereo = checked
+                            }
+                            CheckBox {
+                                id: checkOverlapAtomsBox
+                                text: "Overlapping Atoms"
+                                checked: AppPreferencesService.checkOverlapAtoms
+                                onToggled: AppPreferencesService.checkOverlapAtoms = checked
+                            }
+                            CheckBox {
+                                id: checkOverlapBondsBox
+                                text: "Overlapping Bonds"
+                                checked: AppPreferencesService.checkOverlapBonds
+                                onToggled: AppPreferencesService.checkOverlapBonds = checked
+                            }
+                            CheckBox {
+                                id: checkRadicalsBox
+                                text: "Radicals"
+                                checked: AppPreferencesService.checkRadicals
+                                onToggled: AppPreferencesService.checkRadicals = checked
+                            }
+                            CheckBox {
+                                id: checkQueryRGroupsBox
+                                text: "Query / Pseudoatoms / R-Groups"
+                                checked: AppPreferencesService.checkQueryRGroups
+                                onToggled: AppPreferencesService.checkQueryRGroups = checked
+                            }
+                        }
+
                         Item { Layout.fillHeight: true }
                     }
 
@@ -596,6 +842,55 @@ TaskDialog {
                             }
                         }
 
+                        Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: Theme.outline }
+
+                        Text {
+                            text: "Clipboard Copy Formats (Ctrl+C)"
+                            color: Theme.textPrimary
+                            font { family: Theme.fontDisplay; pixelSize: Theme.fontSizeBody; bold: true }
+                        }
+
+                        GridLayout {
+                            Layout.fillWidth: true
+                            columns: 2
+                            rowSpacing: 4
+                            columnSpacing: 16
+
+                            CheckBox {
+                                id: clipPngCheck
+                                text: "PNG (high-DPI image)"
+                                checked: AppPreferencesService.clipboardCopyPng
+                                onToggled: AppPreferencesService.clipboardCopyPng = checked
+                            }
+                            CheckBox {
+                                id: clipSvgCheck
+                                text: "SVG (vector graphic)"
+                                checked: AppPreferencesService.clipboardCopySvg
+                                onToggled: AppPreferencesService.clipboardCopySvg = checked
+                            }
+                            CheckBox {
+                                id: clipMolCheck
+                                text: "Molfile (V2000/V3000)"
+                                checked: AppPreferencesService.clipboardCopyMolfile
+                                onToggled: AppPreferencesService.clipboardCopyMolfile = checked
+                            }
+                            CheckBox {
+                                id: clipSmilesCheck
+                                text: "SMILES (plain text)"
+                                checked: AppPreferencesService.clipboardCopySmiles
+                                onToggled: AppPreferencesService.clipboardCopySmiles = checked
+                            }
+                        }
+
+                        Text {
+                            Layout.fillWidth: true
+                            wrapMode: Text.WordWrap
+                            textFormat: Text.PlainText
+                            text: "Internal lossless QtSketch data is always included so pasting back into QtSketch preserves exact coordinates, S-groups, and annotations."
+                            color: Theme.textSecondary
+                            font { family: Theme.fontFamily; pixelSize: Theme.fontSizeCaption }
+                        }
+
                         Item { Layout.fillHeight: true }
                     }
 
@@ -663,6 +958,12 @@ TaskDialog {
                         }
 
                         Item { Layout.fillHeight: true }
+                    }
+
+                    // ── Category 4: Keyboard Shortcuts ───────────────────────
+                    ShortcutOptionsPane {
+                        id: shortcutOptionsPane
+                        win: root.win
                     }
                 }
             }

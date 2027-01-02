@@ -156,6 +156,18 @@ void AppPreferencesService::applyDefaults() {
     m_defaultStylePreset = QStringLiteral("ACD/ChemSketch");
     m_newDocColorModeOverride.clear();
     m_defaultFgExpanded = true;
+    m_undoMaxSteps = 200;
+    m_undoMaxMemoryMiB = 64;
+    m_wheelMode = QStringLiteral("zoom");
+    m_wheelZoomFactor = 1.15;
+    m_atomSnapRadiusPx = 14;
+    m_validationMode = QStringLiteral("live");
+    m_checkValence = true;
+    m_checkStereo = true;
+    m_checkOverlapAtoms = true;
+    m_checkOverlapBonds = true;
+    m_checkRadicals = true;
+    m_checkQueryRGroups = true;
 
     m_crashRecoveryIntervalSec = 60;
     m_autoSaveSavedFilesInPlace = false;
@@ -164,6 +176,10 @@ void AppPreferencesService::applyDefaults() {
     m_exportPngDpi = 600;
     m_exportPngBackground = QStringLiteral("white");
     m_exportCropMarginPt = 6.0;
+    m_clipboardCopyPng = true;
+    m_clipboardCopySvg = true;
+    m_clipboardCopyMolfile = true;
+    m_clipboardCopySmiles = true;
 
     m_strictOfflineMode = false;
     m_allowPubChemNameLookup = false;
@@ -191,6 +207,18 @@ QJsonObject AppPreferencesService::toJsonObject() const {
     obj.insert(QStringLiteral("defaultStylePreset"), m_defaultStylePreset);
     obj.insert(QStringLiteral("newDocColorModeOverride"), m_newDocColorModeOverride);
     obj.insert(QStringLiteral("defaultFgExpanded"), m_defaultFgExpanded);
+    obj.insert(QStringLiteral("undoMaxSteps"), m_undoMaxSteps);
+    obj.insert(QStringLiteral("undoMaxMemoryMiB"), m_undoMaxMemoryMiB);
+    obj.insert(QStringLiteral("wheelMode"), m_wheelMode);
+    obj.insert(QStringLiteral("wheelZoomFactor"), m_wheelZoomFactor);
+    obj.insert(QStringLiteral("atomSnapRadiusPx"), m_atomSnapRadiusPx);
+    obj.insert(QStringLiteral("validationMode"), m_validationMode);
+    obj.insert(QStringLiteral("checkValence"), m_checkValence);
+    obj.insert(QStringLiteral("checkStereo"), m_checkStereo);
+    obj.insert(QStringLiteral("checkOverlapAtoms"), m_checkOverlapAtoms);
+    obj.insert(QStringLiteral("checkOverlapBonds"), m_checkOverlapBonds);
+    obj.insert(QStringLiteral("checkRadicals"), m_checkRadicals);
+    obj.insert(QStringLiteral("checkQueryRGroups"), m_checkQueryRGroups);
 
     obj.insert(QStringLiteral("crashRecoveryIntervalSec"), m_crashRecoveryIntervalSec);
     obj.insert(QStringLiteral("autoSaveSavedFilesInPlace"), m_autoSaveSavedFilesInPlace);
@@ -199,16 +227,17 @@ QJsonObject AppPreferencesService::toJsonObject() const {
     obj.insert(QStringLiteral("exportPngDpi"), m_exportPngDpi);
     obj.insert(QStringLiteral("exportPngBackground"), m_exportPngBackground);
     obj.insert(QStringLiteral("exportCropMarginPt"), m_exportCropMarginPt);
+    obj.insert(QStringLiteral("clipboardCopyPng"), m_clipboardCopyPng);
+    obj.insert(QStringLiteral("clipboardCopySvg"), m_clipboardCopySvg);
+    obj.insert(QStringLiteral("clipboardCopyMolfile"), m_clipboardCopyMolfile);
+    obj.insert(QStringLiteral("clipboardCopySmiles"), m_clipboardCopySmiles);
 
     obj.insert(QStringLiteral("strictOfflineMode"), m_strictOfflineMode);
     obj.insert(QStringLiteral("allowPubChemNameLookup"), m_allowPubChemNameLookup);
     return obj;
 }
 
-void AppPreferencesService::applyJsonObject(const QJsonObject& obj, bool includeMigratedFlag) {
-    if (includeMigratedFlag && obj.contains(QLatin1String("migratedFromQtSettings"))) {
-        m_migratedFromQtSettings = obj.value(QLatin1String("migratedFromQtSettings")).toBool();
-    }
+void AppPreferencesService::applyAppearanceJson(const QJsonObject& obj) {
     if (obj.contains(QLatin1String("themeMode"))) m_themeMode = normalizeThemeMode(obj.value(QLatin1String("themeMode")).toString());
     if (obj.contains(QLatin1String("keepCanvasPaperWhiteInDarkMode"))) m_keepCanvasPaperWhiteInDarkMode = obj.value(QLatin1String("keepCanvasPaperWhiteInDarkMode")).toBool();
     if (obj.contains(QLatin1String("compactDensity"))) m_compactDensity = obj.value(QLatin1String("compactDensity")).toBool();
@@ -227,16 +256,9 @@ void AppPreferencesService::applyJsonObject(const QJsonObject& obj, bool include
         }
         m_lastSessionFiles = files;
     }
+}
 
-    if (obj.contains(QLatin1String("defaultStylePreset"))) {
-        const QString preset = obj.value(QLatin1String("defaultStylePreset")).toString().trimmed();
-        if (!preset.isEmpty()) m_defaultStylePreset = preset;
-    }
-    if (obj.contains(QLatin1String("newDocColorModeOverride"))) {
-        m_newDocColorModeOverride = normalizeColorModeOverride(obj.value(QLatin1String("newDocColorModeOverride")).toString());
-    }
-    if (obj.contains(QLatin1String("defaultFgExpanded"))) m_defaultFgExpanded = obj.value(QLatin1String("defaultFgExpanded")).toBool();
-
+void AppPreferencesService::applyFilesAndPrivacyJson(const QJsonObject& obj) {
     if (obj.contains(QLatin1String("crashRecoveryIntervalSec"))) m_crashRecoveryIntervalSec = normalizeAutosaveSec(obj.value(QLatin1String("crashRecoveryIntervalSec")).toInt(60));
     if (obj.contains(QLatin1String("autoSaveSavedFilesInPlace"))) m_autoSaveSavedFilesInPlace = obj.value(QLatin1String("autoSaveSavedFilesInPlace")).toBool();
     // Preserve stored UNC paths across restarts/rollbacks even when Strict Offline is on;
@@ -253,9 +275,21 @@ void AppPreferencesService::applyJsonObject(const QJsonObject& obj, bool include
     if (obj.contains(QLatin1String("exportPngDpi"))) m_exportPngDpi = normalizePngDpi(obj.value(QLatin1String("exportPngDpi")).toInt(600));
     if (obj.contains(QLatin1String("exportPngBackground"))) m_exportPngBackground = normalizePngBackground(obj.value(QLatin1String("exportPngBackground")).toString());
     if (obj.contains(QLatin1String("exportCropMarginPt"))) m_exportCropMarginPt = clampCropMarginPt(obj.value(QLatin1String("exportCropMarginPt")).toDouble(6.0));
-
+    if (obj.contains(QLatin1String("clipboardCopyPng"))) m_clipboardCopyPng = obj.value(QLatin1String("clipboardCopyPng")).toBool(true);
+    if (obj.contains(QLatin1String("clipboardCopySvg"))) m_clipboardCopySvg = obj.value(QLatin1String("clipboardCopySvg")).toBool(true);
+    if (obj.contains(QLatin1String("clipboardCopyMolfile"))) m_clipboardCopyMolfile = obj.value(QLatin1String("clipboardCopyMolfile")).toBool(true);
+    if (obj.contains(QLatin1String("clipboardCopySmiles"))) m_clipboardCopySmiles = obj.value(QLatin1String("clipboardCopySmiles")).toBool(true);
     if (obj.contains(QLatin1String("strictOfflineMode"))) m_strictOfflineMode = obj.value(QLatin1String("strictOfflineMode")).toBool();
     if (obj.contains(QLatin1String("allowPubChemNameLookup"))) m_allowPubChemNameLookup = obj.value(QLatin1String("allowPubChemNameLookup")).toBool();
+}
+
+void AppPreferencesService::applyJsonObject(const QJsonObject& obj, bool includeMigratedFlag) {
+    if (includeMigratedFlag && obj.contains(QLatin1String("migratedFromQtSettings"))) {
+        m_migratedFromQtSettings = obj.value(QLatin1String("migratedFromQtSettings")).toBool();
+    }
+    applyAppearanceJson(obj);
+    applyEditorJson(obj);
+    applyFilesAndPrivacyJson(obj);
 }
 
 void AppPreferencesService::loadFromDisk(bool migrateLegacySettings) {

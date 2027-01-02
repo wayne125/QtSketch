@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Controls
+import QtQuick.Templates as T
 import Sketch.App
 import "../js/TextFormatting.js" as TextFormatting
 
@@ -40,11 +41,16 @@ Rectangle {
     readonly property var targetBBox: {
         if (!canvas || !hasTarget) return null
         if (editing) {
+            const w = inlineEditor.width
+            const h = inlineEditor.height
+            const pt = inlineEditor.anchorCanvas
+            const ex = Math.max(4, Math.min(Math.max(4, canvas.width - w - 4), pt.x - 6))
+            const ey = Math.max(4, Math.min(Math.max(4, canvas.height - h - 4), pt.y - 4))
             return {
-                minX: inlineEditor.x,
-                minY: inlineEditor.y,
-                maxX: inlineEditor.x + inlineEditor.width,
-                maxY: inlineEditor.y + inlineEditor.height
+                minX: ex,
+                minY: ey,
+                maxX: ex + w,
+                maxY: ey + h
             }
         }
         return canvas.textBBoxCanvas(targetPrim)
@@ -110,11 +116,14 @@ Rectangle {
     component BarButton: Button {
         id: bb
         property bool activeState: false
+        property bool isIconGlyph: false
         focusPolicy: Qt.NoFocus
         implicitWidth: 26
         implicitHeight: 24
         padding: 2
-        font.pixelSize: Theme.fontSizeCaption
+        Accessible.name: bb.ToolTip.text !== "" ? bb.ToolTip.text : bb.text
+        font.family: bb.isIconGlyph ? Theme.fontIcons : Theme.fontFamily
+        font.pixelSize: bb.isIconGlyph ? 13 : Theme.fontSizeCaption
         background: Rectangle {
             radius: 3
             color: bb.activeState ? Theme.accentLight : (bb.hovered ? Theme.hover : "transparent")
@@ -337,21 +346,24 @@ Rectangle {
         Rectangle { width: 1; height: 18; color: Theme.outline; anchors.verticalCenter: parent.verticalCenter }
 
         BarButton {
-            text: "L"
+            text: Theme.icon(0xE8E4, 0xF0262)
+            isIconGlyph: true
             activeState: root.curAlign === "left"
             ToolTip.visible: hovered
             ToolTip.text: "Align left"
             onClicked: root._setAlign("left")
         }
         BarButton {
-            text: "C"
+            text: Theme.icon(0xE8E3, 0xF0260)
+            isIconGlyph: true
             activeState: root.curAlign === "center"
             ToolTip.visible: hovered
             ToolTip.text: "Align center"
             onClicked: root._setAlign("center")
         }
         BarButton {
-            text: "R"
+            text: Theme.icon(0xE8E2, 0xF0263)
+            isIconGlyph: true
             activeState: root.curAlign === "right"
             ToolTip.visible: hovered
             ToolTip.text: "Align right"
@@ -360,12 +372,12 @@ Rectangle {
 
         Rectangle { width: 1; height: 18; color: Theme.outline; anchors.verticalCenter: parent.verticalCenter }
 
-        Button {
+        T.AbstractButton {
             id: colorBtn
             focusPolicy: Qt.NoFocus
-            implicitWidth: 28
+            hoverEnabled: true
+            implicitWidth: 26
             implicitHeight: 24
-            padding: 2
             ToolTip.visible: hovered
             ToolTip.text: "Text color"
             onClicked: colorPopup.opened ? colorPopup.close() : colorPopup.open()
@@ -439,7 +451,8 @@ Rectangle {
         Rectangle { width: 1; height: 18; color: Theme.outline; anchors.verticalCenter: parent.verticalCenter }
 
         BarButton {
-            text: "\u2398"
+            text: Theme.icon(0xE8C8, 0xF018F)
+            isIconGlyph: true
             ToolTip.visible: hovered
             ToolTip.text: "Copy text"
             onClicked: {
@@ -456,7 +469,8 @@ Rectangle {
             }
         }
         BarButton {
-            text: "\u2715"
+            text: Theme.icon(0xE74D, 0xF01B4)
+            isIconGlyph: true
             ToolTip.visible: hovered
             ToolTip.text: "Delete text"
             onClicked: {

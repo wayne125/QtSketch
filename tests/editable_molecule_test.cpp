@@ -12,6 +12,9 @@
 #include <QJsonObject>
 #include <functional>
 #include "app/molecule/EditableMolecule.h"
+#include "app/BondStereoPerception.h"
+#include "app/CageRingBlocks.h"
+#include <QFile>
 #include "app/molecule/TemplateLibrary.h"
 #include "indigo.h"
 
@@ -2675,6 +2678,224 @@ static void test_namingMolfileOfLargeStructure() {
     CHECK(!big.molfileForNaming().isEmpty(), "a 1000-atom structure still gives a naming molfile");
 }
 
+static void test_cageVertexBiconnectedSpiroAndProjection() {
+    std::printf("--- Test: vertex-biconnected spiro macrocycles, 1D cage projection rejection, and per-block 1,4-cyclohexane CIP ---\n");
+    const unsigned long long localSid = indigoAllocSessionId();
+    indigoSetSessionId(localSid);
+    QString c20Mol;
+    {
+        QFile lf(QStringLiteral(SKETCH_SOURCE_DIR "/templates/library.sdf"));
+        if (lf.open(QIODevice::ReadOnly)) {
+            QString all = QString::fromUtf8(lf.readAll());
+            lf.close();
+            all.replace(QLatin1String("\r\n"), QLatin1String("\n"));
+            all.replace(QLatin1Char('\r'), QLatin1Char('\n'));
+            const int pos = all.indexOf(QLatin1String("\nC20H20\n"));
+            if (pos >= 0) {
+                const int endPos = all.indexOf(QLatin1String("M  END"), pos);
+                if (endPos > pos) {
+                    c20Mol = all.mid(pos + 1, endPos - (pos + 1) + 6) + QLatin1Char('\n');
+                }
+            }
+        }
+    }
+    CHECK(!c20Mol.isEmpty(), "loaded C20H20 record from templates/library.sdf");
+    QString dodecahedrane;
+    {
+        indigoSetSessionId(localSid);
+        int rawC20 = indigoLoadMoleculeFromString(c20Mol.toUtf8().constData());
+        if (rawC20 >= 0) {
+            indigoClearStereocenters(rawC20);
+            indigoFoldHydrogens(rawC20);
+            const char* smi = indigoSmiles(rawC20);
+            if (smi) dodecahedrane = QString::fromUtf8(smi);
+            indigoFree(rawC20);
+        }
+    }
+    CHECK(!dodecahedrane.isEmpty(), "derived heavy-atom C20H20 SMILES from library.sdf");
+
+    // 1. Degenerate 3D cage with collinear diagonal XY coordinates (x == y, z != 0) must be laid out in 2D
+    {
+        indigoSetSessionId(localSid);
+        int raw = indigoLoadMoleculeFromString(c20Mol.toUtf8().constData());
+        CHECK(raw >= 0, "dodecahedrane molfile parsed via Indigo");
+        if (raw >= 0) {
+            int it = indigoIterateAtoms(raw);
+            int idx = 0;
+            for (int a = indigoNext(it); a > 0; a = indigoNext(it)) {
+                const float c = static_cast<float>(idx) * 0.5f;
+                const float z = (idx % 2 == 0) ? 1.0f : -1.0f;
+                indigoSetXYZ(a, c, c, z);
+                indigoFree(a);
+                ++idx;
+            }
+            indigoFree(it);
+        }
+        const QString collinear3dMol = (raw >= 0) ? QString::fromUtf8(indigoMolfile(raw)) : QString();
+        if (raw >= 0) indigoFree(raw);
+
+        EditableMolecule cage(collinear3dMol);
+        CHECK(cage.isValid() && cage.atomCount() == 40 && cage.bondCount() == 50 && cage.hasHighCyclomaticCage(8),
+              "collinear 3D C20H20 library fixture loads with 40 atoms, 50 bonds, rank > 8");
+        CHECK(cage.ensure2dCoordinates(), "ensure2dCoordinates succeeds on collinear diagonal 3D cage");
+        std::vector<std::pair<double, double>> pts;
+        for (AtomId id : cage.atomIds()) {
+            double x = 0.0, y = 0.0;
+            if (cage.atomPos(id, x, y)) pts.emplace_back(x, y);
+        }
+        CHECK(cage_ring_blocks::isNonDegenerate2dProjection(pts),
+              "collinear diagonal 3D cage projection is rejected and laid out into real 2D");
+    }
+
+    // 2. Nine 13-membered rings linked via spiro vertices split into 9 rank-1 biconnected blocks -> exact SSSR
+    {
+        EditableMolecule spiro;
+        AtomId prevSpiro = spiro.addAtom(QStringLiteral("C"), 0.0, 0.0);
+        for (int r = 0; r < 9; ++r) {
+            AtomId prev = prevSpiro;
+            AtomId nextSpiro = -1;
+            for (int k = 1; k < 13; ++k) {
+                const double ang = 6.283185307179586 * static_cast<double>(k) / 13.0;
+                AtomId cur = spiro.addAtom(QStringLiteral("C"), r * 6.0 + std::cos(ang), std::sin(ang));
+                spiro.addBond(prev, cur, 1);
+                if (k == 6) nextSpiro = cur;
+                prev = cur;
+            }
+            spiro.addBond(prev, prevSpiro, 1);
+            prevSpiro = nextSpiro;
+        }
+        CHECK(!spiro.hasHighCyclomaticCage(8),
+              "9 spiro-connected 13-membered rings decompose into rank-1 blocks (not a cage)");
+        const QList<EditableMolecule::RingMembership> rings = spiro.ringMembership();
+        bool all13 = (rings.size() == 9);
+        for (const auto& rm : rings) {
+            if (rm.atoms.size() != 13 || rm.bonds.size() != 13) all13 = false;
+        }
+        CHECK(all13, "ringMembership returns all 9 13-membered spiro macrocycles via exact SSSR");
+    }
+
+    // 3. Symmetric 1,4-disubstituted cyclohexane preserves lowercase r/s alongside a C20H20 cage
+    //    (both disconnected and linked by a single bond) via per-block SSSR in computeAtomCIP.
+    {
+        indigoSetSessionId(localSid);
+        auto countLowerRS = [](const std::map<int, QChar>& m) {
+            int count = 0;
+            for (const auto& [idx, ch] : m) {
+                Q_UNUSED(idx);
+                if (ch == QLatin1Char('r') || ch == QLatin1Char('s')) ++count;
+            }
+            return count;
+        };
+
+        const QString cyc = QStringLiteral("O[C@H]1CC[C@H](C)CC1");
+        int soloRaw = indigoLoadMoleculeFromString(cyc.toUtf8().constData());
+        bool soloRefused = false;
+        const auto soloCip = (soloRaw >= 0) ? computeAtomCIP(soloRaw, &soloRefused) : std::map<int, QChar>{};
+        if (soloRaw >= 0) indigoFree(soloRaw);
+        CHECK(!soloRefused && countLowerRS(soloCip) == 2,
+              "standalone 1,4-disubstituted cyclohexane has 2 lowercase r/s descriptors");
+
+        const QByteArray disconnSmi = (cyc + QLatin1Char('.') + dodecahedrane).toUtf8();
+        int disconnRaw = indigoLoadMoleculeFromString(disconnSmi.constData());
+        CHECK(disconnRaw >= 0 && indigoCountAtoms(disconnRaw) == 28 &&
+                  cage_ring_blocks::hasHighRankVertexBlock(disconnRaw, 8),
+              "disconnected cyclohexane + C20H20 contains a high-rank cage");
+        bool disconnRefused = false;
+        const auto disconnCip = (disconnRaw >= 0) ? computeAtomCIP(disconnRaw, &disconnRefused) : std::map<int, QChar>{};
+        if (disconnRaw >= 0) indigoFree(disconnRaw);
+        CHECK(!disconnRefused && countLowerRS(disconnCip) == 2,
+              "disconnected C20H20 cage does not suppress lowercase r/s on 1,4-disubstituted cyclohexane");
+
+        // Single-bond linked: bond the methyl carbon (index 5) of cyclohexane to a C20H20 vertex (index 8)
+        int linkedRaw = indigoLoadMoleculeFromString(disconnSmi.constData());
+        bool linkedBuilt = false;
+        if (linkedRaw >= 0 && indigoCountAtoms(linkedRaw) == 28) {
+            int aMethyl = indigoGetAtom(linkedRaw, 5);
+            int aCage = indigoGetAtom(linkedRaw, 8);
+            if (aMethyl >= 0 && aCage >= 0) {
+                int b = indigoAddBond(aMethyl, aCage, 1);
+                linkedBuilt = (b >= 0);
+                if (b >= 0) indigoFree(b);
+            }
+            if (aMethyl >= 0) indigoFree(aMethyl);
+            if (aCage >= 0) indigoFree(aCage);
+        }
+        CHECK(linkedBuilt && cage_ring_blocks::hasHighRankVertexBlock(linkedRaw, 8),
+              "linked cyclohexane-CH2-C20H20 fixture constructed with high-rank cage block");
+        bool linkedRefused = false;
+        const auto linkedCip = (linkedRaw >= 0) ? computeAtomCIP(linkedRaw, &linkedRefused) : std::map<int, QChar>{};
+        if (linkedRaw >= 0) indigoFree(linkedRaw);
+        CHECK(!linkedRefused && countLowerRS(linkedCip) == 2,
+              "single-bond-linked C20H20 cage does not suppress lowercase r/s on 1,4-disubstituted cyclohexane");
+    }
+
+    // 4. Scale-invariant 2D projection test (tiny triangle passes; collapsed & collinear fail)
+    {
+        CHECK(cage_ring_blocks::isNonDegenerate2dProjection({{0.0, 0.0}, {0.001, 0.0}, {0.0, 0.001}}),
+              "isNonDegenerate2dProjection accepts nondegenerate triangle scaled by 0.001");
+        CHECK(!cage_ring_blocks::isNonDegenerate2dProjection({{5.0, 5.0}, {5.0, 5.0}, {5.0, 5.0}}),
+              "isNonDegenerate2dProjection rejects collapsed identical points");
+        CHECK(!cage_ring_blocks::isNonDegenerate2dProjection({{0.0, 0.0}, {0.001, 0.001}, {0.002, 0.002}}),
+              "isNonDegenerate2dProjection rejects collinear tiny points");
+    }
+
+    // 5. High-rank block with >12-bond fused macrocycle keeps all macrocycle atoms in ringMembership()
+    {
+        EditableMolecule cageMacro(dodecahedrane);
+        const QList<AtomId> baseIds = cageMacro.atomIds();
+        CHECK(baseIds.size() == 20 && cageMacro.hasHighCyclomaticCage(8),
+              "base dodecahedrane loaded for >12-bond macrocycle test");
+        QList<AtomId> bridgeAtoms;
+        AtomId prev = baseIds[0];
+        for (int k = 0; k < 14; ++k) {
+            AtomId cur = cageMacro.addAtom(QStringLiteral("C"), 10.0 + k * 0.5, 2.0);
+            bridgeAtoms.append(cur);
+            cageMacro.addBond(prev, cur, 1);
+            prev = cur;
+        }
+        cageMacro.addBond(prev, baseIds[1], 1);
+        const QList<EditableMolecule::RingMembership> rings = cageMacro.ringMembership();
+        QSet<AtomId> covered;
+        for (const auto& rm : rings) {
+            for (AtomId aid : rm.atoms) covered.insert(aid);
+        }
+        bool allBridgeCovered = !bridgeAtoms.isEmpty();
+        for (AtomId aid : bridgeAtoms) {
+            if (!covered.contains(aid)) allBridgeCovered = false;
+        }
+        CHECK(allBridgeCovered,
+              "ringMembership preserves ring protection for >12-bond cycle attached to a high-rank cage");
+    }
+
+    // 6. Rank-9 hexagonal prism with two triangular ears preserves hexagonal 6-membered rings
+    {
+        indigoSetSessionId(localSid);
+        int prism = indigoCreateMolecule();
+        std::vector<int> v(14, -1);
+        for (int i = 0; i < 14; ++i) v[i] = indigoAddAtom(prism, "C");
+        auto link = [&](int a, int b) {
+            int bh = indigoAddBond(v[a], v[b], 1);
+            if (bh >= 0) indigoFree(bh);
+        };
+        for (int i = 0; i < 6; ++i) {
+            link(i, (i + 1) % 6);
+            link(6 + i, 6 + ((i + 1) % 6));
+            link(i, 6 + i);
+        }
+        // Two triangular ears on rung edges (0-6) and (3-9) push single-block rank from 7 to 9
+        link(12, 0); link(12, 6);
+        link(13, 3); link(13, 9);
+        const bool isRank9 = cage_ring_blocks::hasHighRankVertexBlock(prism, 8);
+        const auto rings6 = cage_ring_blocks::collectRingsPerBlock(prism, 6, 6, 8);
+        for (int ah : v) { if (ah >= 0) indigoFree(ah); }
+        indigoFree(prism);
+        CHECK(isRank9 && rings6.size() >= 2,
+              "collectRingsPerBlock preserves hexagonal 6-rings inside rank-9 prism with triangular ears");
+    }
+    indigoSetSessionId(localSid);
+    indigoReleaseSessionId(localSid);
+}
+
 int main() {
     unsigned long long session = indigoAllocSessionId();
     indigoSetSessionId(session);
@@ -2740,6 +2961,7 @@ int main() {
     test_scaleAllCoordinatesWithCentroid();
     test_disjointSGroupAndAtomIdsAndReactionRxn();
     test_round3SweepRegressions();
+    test_cageVertexBiconnectedSpiroAndProjection();
 
     indigoReleaseSessionId(session);
     std::printf("Summary: %d passed, %d failed.\n", g_pass, g_fail);

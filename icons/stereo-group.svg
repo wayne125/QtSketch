@@ -1,8 +1,10 @@
 <svg width="48" height="48" viewBox="0 0 48 48" fill="none" xmlns="http://www.w3.org/2000/svg">
-<path d="M14 9H9V39H14" stroke="#1B1B1B" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
-<path d="M34 9H39V39H34" stroke="#1B1B1B" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
-<circle cx="24" cy="24" r="3.5" fill="#1B1B1B"/>
-<path d="M24 24L24 14" stroke="#1B1B1B" stroke-width="2.6" stroke-linecap="round"/>
-<path d="M24 24L15.5 31L18.5 34L24 24Z" fill="#1B1B1B"/>
-<path d="M27.5 27.5L32.5 32.5M29.8 29.8L31.4 31.4" stroke="#1B1B1B" stroke-width="2.6" stroke-linecap="round" stroke-dasharray="1.5 3"/>
+<!-- Rounded V3000 stereo group brackets -->
+  <path d="M13 8H9.5C8.1 8 7 9.1 7 10.5V37.5C7 38.9 8.1 40 9.5 40H13" stroke="#202020" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M35 8H38.5C39.9 8 41 9.1 41 10.5V37.5C41 38.9 39.9 40 38.5 40H35" stroke="#202020" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/>
+  <!-- Chiral center tripod -->
+  <path d="M24 23V12" stroke="#202020" stroke-width="3.4" stroke-linecap="round"/>
+  <circle cx="24" cy="23" r="2.6" fill="#202020"/>
+  <path d="M24.00 23.00L17.32 37.16L11.08 31.84Z" fill="#202020"/>
+  <path d="M29.09 26.20L26.35 28.54M32.75 28.64L28.18 32.54M36.41 31.09L30.02 36.53" stroke="#202020" stroke-width="2.8" stroke-linecap="round"/>
 </svg>

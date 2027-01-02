@@ -339,9 +339,13 @@ Rectangle {
                 Rectangle {
                     radius: 4
                     color: !root.analysis.valid ? Theme.surface
-                           : (root.analysis.balanced ? "#E6F4EA" : "#FCE8E6")
+                           : (root.analysis.balanced
+                              ? (Theme.isDark ? "#1B3B24" : "#E6F4EA")
+                              : (Theme.isDark ? "#442226" : "#FCE8E6"))
                     border.color: !root.analysis.valid ? Theme.outline
-                                  : (root.analysis.balanced ? "#107C10" : Theme.error)
+                                  : (root.analysis.balanced
+                                     ? (Theme.isDark ? "#6CCB5F" : "#107C10")
+                                     : Theme.error)
                     border.width: 1
                     Layout.maximumWidth: 460
                     implicitWidth: Math.min(460, statusBadgeText.implicitWidth + 16)
@@ -360,7 +364,9 @@ Rectangle {
                               : ((root.analysis.balanced ? "\u2713 " : "\u26A0 ") + root.analysis.summary)
                         font { family: Theme.fontFamily; pixelSize: Theme.fontSizeCaption }
                         color: !root.analysis.valid ? Theme.textSecondary
-                               : (root.analysis.balanced ? "#107C10" : Theme.error)
+                               : (root.analysis.balanced
+                                  ? (Theme.isDark ? "#6CCB5F" : "#107C10")
+                                  : Theme.error)
                     }
                 }
 
@@ -390,7 +396,9 @@ Rectangle {
                 }
 
                 ToolButton {
-                    text: "\u2715"
+                    leftPadding: 0; rightPadding: 0; topPadding: 0; bottomPadding: 0
+                    text: Theme.icon(0xE8BB, 0xF0156)
+                    font { family: Theme.fontIcons; pixelSize: 10 }
                     implicitWidth: 26
                     implicitHeight: 26
                     Accessible.name: "Close stoichiometry panel"
@@ -556,8 +564,11 @@ Rectangle {
                                         Layout.preferredWidth: 74
                                         implicitHeight: 20
                                         radius: 3
-                                        color: rowRect.role === "Product" ? "#E8F0FE"
-                                               : (rowRect.role === "Catalyst" ? "#FFF4CE" : Theme.background)
+                                        color: rowRect.role === "Product"
+                                               ? (Theme.isDark ? "#1E3A5F" : "#E8F0FE")
+                                               : (rowRect.role === "Catalyst"
+                                                  ? (Theme.isDark ? "#3F3518" : "#FFF4CE")
+                                                  : Theme.background)
                                         border.color: Theme.outline
                                         border.width: 1
                                         Text {

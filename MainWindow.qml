@@ -17,9 +17,33 @@ ApplicationWindow {
     property alias messageDialogsGroup: messageDialogsGroup
     property alias settingsDialogsGroup: settingsDialogsGroup
 
+    function _sc(actionId) {
+        return ShortcutRegistry.revision >= 0 ? ShortcutRegistry.sequenceFor(actionId) : ""
+    }
+    function _scTip(label, actionId) {
+        return Theme.formatShortcutTip(label, window._sc(actionId))
+    }
+
     // Windows uses a custom frameless Fluent caption bar; macOS and Linux use
     // native OS window decorations (macOS traffic-light buttons, desktop WM chrome).
     flags: Theme.isWindows ? (Qt.Window | Qt.FramelessWindowHint) : Qt.Window
+
+    // Keep stock FluentWinUI3 controls (Label, Button, ComboBox, CheckBox, TabButton)
+    // synchronized when Theme.isDark toggles live at runtime without requiring restart.
+    palette.window: Theme.background
+    palette.windowText: Theme.textPrimary
+    palette.base: Theme.surface
+    palette.alternateBase: Theme.paneBackground
+    palette.text: Theme.textPrimary
+    palette.button: Theme.paneBackground
+    palette.buttonText: Theme.textPrimary
+    palette.brightText: Theme.textPrimary
+    palette.placeholderText: Theme.textTertiary
+    palette.light: Theme.hover
+    palette.mid: Theme.outline
+    palette.dark: Theme.outline
+    palette.highlight: Theme.accent
+    palette.highlightedText: "#FFFFFF"
 
     // Fluent's SmokeFillColorDefault: the scrim behind a modal content dialog.
     Overlay.modal: Rectangle { color: Theme.smokeFill }
@@ -65,11 +89,13 @@ ApplicationWindow {
             anchors.fill: parent
             spacing: 0
             Image {
-                source: "icons/app_icon_32.png"
+                source: "icons/app_icon.svg"
                 Layout.leftMargin: 10
                 Layout.preferredWidth: 18
                 Layout.preferredHeight: 18
-                sourceSize: Qt.size(36, 36)
+                sourceSize: Qt.size(72, 72)
+                smooth: true
+                mipmap: true
                 Layout.alignment: Qt.AlignVCenter
             }
             // Quick Access Toolbar (Save / Undo / Redo)
@@ -79,7 +105,7 @@ ApplicationWindow {
                 spacing: 2
                 IconCell {
                     iconSource: "icons/save.svg"
-                    tip: "Save (Ctrl+S)"
+                    tip: window._scTip("Save", "app.save")
                     cellWidth: 28
                     cellHeight: 28
                     iconSize: 15
@@ -88,7 +114,7 @@ ApplicationWindow {
                 }
                 IconCell {
                     iconSource: "icons/undo.svg"
-                    tip: "Undo (Ctrl+Z)"
+                    tip: window._scTip("Undo", "app.undo")
                     cellWidth: 28
                     cellHeight: 28
                     iconSize: 15
@@ -97,7 +123,7 @@ ApplicationWindow {
                 }
                 IconCell {
                     iconSource: "icons/redo.svg"
-                    tip: "Redo (Ctrl+Y)"
+                    tip: window._scTip("Redo", "app.redo")
                     cellWidth: 28
                     cellHeight: 28
                     iconSize: 15
@@ -138,7 +164,7 @@ ApplicationWindow {
             CaptionButton {
                 glyph: Theme.icon(0xE713, 0xF0493)                       // Settings gear
                 Accessible.name: "Application Options"
-                ToolTip.text: "Options (Ctrl+,)"
+                ToolTip.text: window._scTip("Options", "app.options")
                 ToolTip.visible: hovered
                 ToolTip.delay: 500
                 onClicked: window.openAppOptions(0)
@@ -520,9 +546,12 @@ ApplicationWindow {
     // does not supersede a calculation.
     property int _calcSeq: 0
     property int _calcLatest: 0
+    property int _validationConfigRev: 0
+    property var _checkConfigRevByReq: ({})
     property int _propsRequest: 0
     property int _checkedDocId: -1
     property int _checkedRev: -1
+    property int _checkedConfigRev: -1
     property bool _checkedValid: false
     property int _activeEditRev: -1
     property var _propsScopeByReq: ({})
@@ -693,6 +722,15 @@ ApplicationWindow {
         }
         _calcTags = t
         return id
+    }
+    function _recordCheckConfigRev(id, isExplicit) {
+        window._checkConfigRevByReq = TextFormatting.recordCheckRequest(
+            window._checkConfigRevByReq,
+            id,
+            window._validationConfigRev,
+            !!isExplicit,
+            window._explicitCheckReqId,
+            window._calcLatest)
     }
     // Canvas for a calc reply, or null when the reply is stale or its document changed.
     function calcTarget(id, isCalc) {
@@ -1362,6 +1400,7 @@ ApplicationWindow {
         }
         Theme.cpkColorsEnabled = activeSketch ? !activeSketch.docMonochrome : uiSettings.cpkColorsEnabled
         AppController.fgFullStructure = AppPreferencesService.defaultFgExpanded
+        DocumentManager.applyUndoLimits(AppPreferencesService.undoMaxSteps, AppPreferencesService.undoMaxMemoryMiB)
         
         loadUserTemplates()
         const appData = StandardPaths.writableLocation(StandardPaths.AppDataLocation)
@@ -1518,6 +1557,30 @@ ApplicationWindow {
                 AppController.fgFullStructure = AppPreferencesService.defaultFgExpanded
             }
         }
+        function onUndoMaxStepsChanged() {
+            DocumentManager.applyUndoLimits(AppPreferencesService.undoMaxSteps, AppPreferencesService.undoMaxMemoryMiB)
+        }
+        function onUndoMaxMemoryMiBChanged() {
+            DocumentManager.applyUndoLimits(AppPreferencesService.undoMaxSteps, AppPreferencesService.undoMaxMemoryMiB)
+        }
+        function _handleValidationRuleChanged() {
+            window._validationConfigRev++
+            if (AppPreferencesService.validationMode === "on_demand") {
+                for (let i = 0; i < DocumentManager.docIds.length; ++i) {
+                    const sk = DocumentManager.documentFor(DocumentManager.docIds[i])
+                    if (sk) sk.setCheckIssues("{}")
+                }
+            } else if (activeSketch) {
+                activeSketch.requestSerialize("calc_props")
+            }
+        }
+        function onValidationModeChanged() { _handleValidationRuleChanged() }
+        function onCheckValenceChanged() { _handleValidationRuleChanged() }
+        function onCheckStereoChanged() { _handleValidationRuleChanged() }
+        function onCheckOverlapAtomsChanged() { _handleValidationRuleChanged() }
+        function onCheckOverlapBondsChanged() { _handleValidationRuleChanged() }
+        function onCheckRadicalsChanged() { _handleValidationRuleChanged() }
+        function onCheckQueryRGroupsChanged() { _handleValidationRuleChanged() }
     }
 
     visible: true
@@ -1633,13 +1696,38 @@ ApplicationWindow {
             }
         }
 
-        // Global Shortcuts — single-key tool switches only fire when the canvas holds focus
-        Shortcut { sequence: "S"; enabled: !!(activeCanvas && activeCanvas.activeFocus); onActivated: if (activeCanvas) activeCanvas.currentTool = "SELECT" }
-        Shortcut { sequence: "E"; enabled: !!(activeCanvas && activeCanvas.activeFocus); onActivated: if (activeCanvas) activeCanvas.currentTool = "ERASE" }
-        Shortcut { sequence: "B"; enabled: !!(activeCanvas && activeCanvas.activeFocus); onActivated: if (activeCanvas) activeCanvas.currentTool = "BOND_1" }
-        Shortcut { sequence: "R"; enabled: !!(activeCanvas && activeCanvas.activeFocus); onActivated: if (activeCanvas) activeCanvas.currentTool = "TEMPLATE_BENZENE" }
-        Shortcut { sequence: "Ctrl+R"; onActivated: rgroupPanel.open() }
-        Shortcut { sequence: "Ctrl+K"; onActivated: commandPalette.open() }
+        // Global Shortcuts — bare-letter tool keys live in ChemCanvas Keys.onPressed
+        // (via ShortcutRegistry) so hover-atom/hover-bond hotkeys win over tool switches.
+        Shortcut {
+            readonly property string _seq: ShortcutRegistry.revision >= 0 ? ShortcutRegistry.sequenceFor("app.rgroups") : ""
+            sequence: _seq
+            enabled: _seq !== ""
+            onActivated: rgroupPanel.open()
+        }
+        Shortcut {
+            readonly property string _seq: ShortcutRegistry.revision >= 0 ? ShortcutRegistry.sequenceFor("app.command_palette") : ""
+            sequence: _seq
+            enabled: _seq !== "" && !appOptionsDialog.opened && !settingsDialogsGroup.settingsDialog.opened && !templateBrowserDialog.opened && !userTemplateDialog.opened
+            onActivated: commandPalette.open()
+        }
+        Shortcut {
+            readonly property string _seq: ShortcutRegistry.revision >= 0 ? ShortcutRegistry.sequenceFor("app.copy_image") : ""
+            sequence: _seq
+            enabled: _seq !== "" && !!activeCanvas
+            onActivated: if (activeCanvas) activeCanvas.copyAsImage()
+        }
+        Shortcut {
+            readonly property string _seq: ShortcutRegistry.revision >= 0 ? ShortcutRegistry.sequenceFor("app.clean_2d") : ""
+            sequence: _seq
+            enabled: _seq !== "" && !window.isProcessing
+            onActivated: window.executeStructureOp("clean2d")
+        }
+        Shortcut {
+            readonly property string _seq: ShortcutRegistry.revision >= 0 ? ShortcutRegistry.sequenceFor("app.validate") : ""
+            sequence: _seq
+            enabled: _seq !== "" && !window.isProcessing
+            onActivated: window.executeStructureOp("check")
+        }
 
         CommandPalette {
             id: commandPalette
@@ -1972,10 +2060,25 @@ ApplicationWindow {
                     checkFailed = true
                     checkValid = false
                 }
-                if (requestId > 0 && requestId === window._explicitCheckReqId) {
-                    window._explicitCheckReqId = 0
+                const decision = TextFormatting.consumeCheckIssuesReply(
+                    window._checkConfigRevByReq,
+                    requestId,
+                    window._explicitCheckReqId,
+                    window._validationConfigRev)
+                if (decision.clearExplicit) window._explicitCheckReqId = 0
+                if (decision.kind === "ignore") {
+                    if (decision.clearPending) {
+                        const target = window.calcTarget(requestId, false)
+                        if (target && target.sketch) target.sketch.clearPendingJob("check")
+                    }
+                    return
+                }
+                if (decision.kind === "explicit") {
                     const target = window.calcTarget(requestId, false)
-                    if (!activeCanvas || target !== activeCanvas || !activeSketch) return
+                    if (!activeCanvas || target !== activeCanvas || !activeSketch) {
+                        if (target && target.sketch) target.sketch.clearPendingJob("check")
+                        return
+                    }
                     if (checkFailed) {
                         activeSketch.clearPendingJob("check")
                         return
@@ -1985,12 +2088,14 @@ ApplicationWindow {
                         activeSketch.setCheckIssues(structuredJson)
                         window._checkedDocId = DocumentManager.activeDocId
                         window._checkedRev = activeSketch.editRevision()
+                        window._checkedConfigRev = decision.rev
                         window._checkedValid = checkValid
                         window._activeEditRev = window._checkedRev
                     }
                     return
                 }
-                if (!activeCanvas || window.calcTarget(requestId, requestId === window._calcLatest) !== activeCanvas) return
+                if (!activeCanvas || window.calcTarget(requestId, true) !== activeCanvas) return
+                if (AppPreferencesService.validationMode !== "live") return
                 if (DocumentManager.activeDocId === window._lastExplicitCheckDocId &&
                     activeSketch && activeSketch.editRevision() === window._lastExplicitCheckRev &&
                     requestId < window._lastExplicitCheckReqId) return
@@ -1999,6 +2104,7 @@ ApplicationWindow {
                     activeSketch.setCheckIssues(structuredJson)
                     window._checkedDocId = DocumentManager.activeDocId
                     window._checkedRev = activeSketch.editRevision()
+                    window._checkedConfigRev = decision.rev
                     window._checkedValid = checkValid
                     window._activeEditRev = window._checkedRev
                 }
@@ -2018,8 +2124,12 @@ ApplicationWindow {
             function onCheckFinished(requestId, report) {
                 // Inline check warnings (badges, red bonds) are driven by checkIssuesReady,
                 // which fires AFTER checkFinished (IndigoServiceAnalysis.cpp:213, 300-301),
-                // so _explicitCheckReqId is cleared in onCheckIssuesReady, not here.
-                if (requestId <= 0 || requestId !== window._explicitCheckReqId) return
+                // so _explicitCheckReqId and the tracked entry are cleaned up in onCheckIssuesReady.
+                if (!TextFormatting.canShowCheckFinished(
+                        window._checkConfigRevByReq,
+                        requestId,
+                        window._explicitCheckReqId,
+                        window._validationConfigRev)) return
                 const target = window.calcTarget(requestId, false)
                 if (!target || target !== activeCanvas) return
                 taskDialogsGroup.checkResultDialog.reportText = report
@@ -2198,12 +2308,16 @@ ApplicationWindow {
                     window._lastExplicitCheckReqId = reqId;
                     window._lastExplicitCheckDocId = DocumentManager.activeDocId;
                     window._lastExplicitCheckRev = activeSketch ? activeSketch.editRevision() : -1;
+                    window._recordCheckConfigRev(reqId, true);
                     indigoSvc.checkStructure(data, reqId);
                 },
                 calc_props: (data) => {
                     const calcId = window.newCalcRequest(true);
                     indigoSvc.calcStereoDescriptors(data, calcId);
-                    indigoSvc.checkStructure(data, calcId);
+                    if (AppPreferencesService.validationMode === "live") {
+                        window._recordCheckConfigRev(calcId, false);
+                        indigoSvc.checkStructure(data, calcId);
+                    }
                     if (activeSketch) {
                         activeSketch.sendCommand("getMoleculeName", []);
                         activeSketch.sendCommand("getSdfProps", []);
@@ -2516,10 +2630,11 @@ ApplicationWindow {
                 Layout.alignment: Qt.AlignVCenter
                 implicitWidth: Theme.controlHeight
                 implicitHeight: Theme.controlHeight
+                leftPadding: 0; rightPadding: 0; topPadding: 0; bottomPadding: 0
                 text: Theme.icon(0xE710, 0xF0415)
                 font { family: Theme.fontIcons; pixelSize: Theme.iconSize }
                 Accessible.name: "New document"
-                ToolTip.text: "New document"
+                ToolTip.text: window._scTip("New document", "app.new_doc")
                 ToolTip.visible: hovered
                 ToolTip.delay: 500
                 onClicked: window.addDocumentFlushed()
@@ -3331,8 +3446,8 @@ ApplicationWindow {
 
                 Text {
                     anchors.centerIn: parent
-                    text: "◀"
-                    font.pixelSize: Theme.fontSizeCaption
+                    text: Theme.icon(0xE76B, 0xF0141)
+                    font { family: Theme.fontIcons; pixelSize: 11 }
                     color: Theme.textSecondary
                 }
 
@@ -3377,6 +3492,7 @@ ApplicationWindow {
         StoichiometryPanel {
             id: stoichiometryPanel
             visible: window.stoichiometryPanelVisible
+            onVisibleChanged: if (visible) { window.msPanelVisible = false; window.biopolymerWorkspaceVisible = false }
             Layout.fillWidth: true
             Layout.preferredHeight: window.stoichiometryPanelVisible ? window.stoichiometryPanelHeight : 0
             sketch: window.activeSketch
@@ -3417,6 +3533,7 @@ ApplicationWindow {
         MSPanel {
             id: msPanel
             visible: window.msPanelVisible
+            onVisibleChanged: if (visible) { window.stoichiometryPanelVisible = false; window.biopolymerWorkspaceVisible = false }
             Layout.fillWidth: true
             Layout.preferredHeight: window.msPanelVisible ? window.msPanelHeight : 0
             sketch: window.activeSketch
@@ -3458,8 +3575,11 @@ ApplicationWindow {
         BiopolymerWorkspacePane {
             id: biopolymerWorkspacePane
             visible: window.biopolymerWorkspaceVisible
+            onVisibleChanged: if (visible) { window.stoichiometryPanelVisible = false; window.msPanelVisible = false }
             Layout.fillWidth: true
-            Layout.preferredHeight: window.biopolymerWorkspaceVisible ? window.biopolymerWorkspaceHeight : 0
+            Layout.preferredHeight: window.biopolymerWorkspaceVisible
+                ? (biopolymerWorkspacePane.drawerOpen ? Math.max(330, window.biopolymerWorkspaceHeight) : window.biopolymerWorkspaceHeight)
+                : 0
             sketch: window.activeSketch
             win: window
             onCloseRequested: window.biopolymerWorkspaceVisible = false
@@ -3566,7 +3686,7 @@ ApplicationWindow {
                 }
 
                 Rectangle {
-                    visible: !!(activeSketch && activeSketch.primitives && activeSketch.primitives.atoms && activeSketch.primitives.atoms.length > 0 && statusIssueBadge.issueCount === 0 && !propUpdateTimer.running && window._checkedDocId === DocumentManager.activeDocId && window._checkedRev === window._activeEditRev && window._checkedValid)
+                    visible: !!(activeSketch && activeSketch.primitives && activeSketch.primitives.atoms && activeSketch.primitives.atoms.length > 0 && statusIssueBadge.issueCount === 0 && !propUpdateTimer.running && window._checkedDocId === DocumentManager.activeDocId && window._checkedRev === window._activeEditRev && window._checkedConfigRev === window._validationConfigRev && window._checkedValid)
                     Layout.preferredWidth: validRow.implicitWidth + 8
                     Layout.preferredHeight: 20
                     Layout.alignment: Qt.AlignVCenter
@@ -3592,6 +3712,7 @@ ApplicationWindow {
                 Rectangle {
                     id: statusIssueBadge
                     property int issueCount: {
+                        const checkStereoOn = AppPreferencesService.checkStereo;
                         if (!activeSketch || !activeSketch.primitives) return 0;
                         let count = 0;
                         if (activeSketch.primitives.atoms) {
@@ -3601,7 +3722,8 @@ ApplicationWindow {
                         }
                         if (activeSketch.primitives.bonds) {
                             for (let j = 0; j < activeSketch.primitives.bonds.length; j++) {
-                                if (activeSketch.primitives.bonds[j].checkWarning || activeSketch.primitives.bonds[j].invalidStereo) count++;
+                                if (activeSketch.primitives.bonds[j].checkWarning ||
+                                    (checkStereoOn && activeSketch.primitives.bonds[j].invalidStereo)) count++;
                             }
                         }
                         return count;
@@ -3712,6 +3834,7 @@ ApplicationWindow {
                     // ViewAll (large cells) when compact is active, GridView
                     // (dense cells) when comfortable is — the icon shows the
                     // layout the click switches TO, matching the tooltip.
+                    leftPadding: 0; rightPadding: 0; topPadding: 0; bottomPadding: 0
                     text: Theme.icon(Theme.compactDensity ? 0xE8A9 : 0xF0E2, Theme.compactDensity ? 0xF0573 : 0xF0E6A)
                     font { family: Theme.fontIcons; pixelSize: Theme.iconSize }
                     implicitWidth: Theme.controlHeight
@@ -3740,10 +3863,10 @@ ApplicationWindow {
                 }
 
                 ToolButton {
-                    // Segoe Fluent Icons ZoomOut (U+E71F). The SVG version drew
-                    // nothing under the Fluent style even though it reserved its
-                    // space, so the glyph font is used here as it is for the
-                    // density toggle beside it.
+                    // Segoe Fluent Icons ZoomOut (U+E71F). Explicit side paddings = 0 prevent
+                    // FluentWinUI3's default 11px horizontal ToolButton padding from
+                    // shrinking contentItem below the 16px glyph width and eliding it.
+                    leftPadding: 0; rightPadding: 0; topPadding: 0; bottomPadding: 0
                     text: Theme.icon(0xE71F, 0xF06EC)
                     font { family: Theme.fontIcons; pixelSize: Theme.iconSize }
                     implicitWidth: Theme.controlHeight
@@ -3767,6 +3890,7 @@ ApplicationWindow {
 
                 ToolButton {
                     // Segoe Fluent Icons ZoomIn (U+E8A3)
+                    leftPadding: 0; rightPadding: 0; topPadding: 0; bottomPadding: 0
                     text: Theme.icon(0xE8A3, 0xF06ED)
                     font { family: Theme.fontIcons; pixelSize: Theme.iconSize }
                     implicitWidth: Theme.controlHeight
@@ -3830,7 +3954,7 @@ ApplicationWindow {
     property bool stoichiometryPanelVisible: false
     property real stoichiometryPanelHeight: 230
     property bool biopolymerWorkspaceVisible: false
-    property real biopolymerWorkspaceHeight: 260
+    property real biopolymerWorkspaceHeight: 280
 
     function toggleBiopolymerWorkspace() {
         biopolymerWorkspaceVisible = !biopolymerWorkspaceVisible
@@ -4333,55 +4457,75 @@ ApplicationWindow {
         }
     }
 
+    // Default Options shortcut: "Ctrl+,"
     Shortcut {
-        sequence: "Ctrl+,"
+        readonly property string _seq: ShortcutRegistry.revision >= 0 ? ShortcutRegistry.sequenceFor("app.options") : ""
+        sequence: _seq
+        enabled: _seq !== ""
         onActivated: window.openAppOptions(0)
     }
 
     Shortcut {
-        sequence: "Ctrl+I"
-        enabled: !(window.activeCanvas && (window.activeCanvas.isEditingText || window.activeCanvas.selectedTextId >= 0))
+        readonly property string _seq: ShortcutRegistry.revision >= 0 ? ShortcutRegistry.sequenceFor("app.load_smiles") : ""
+        sequence: _seq
+        enabled: _seq !== "" && !(window.activeCanvas && (window.activeCanvas.isEditingText ||
+                 (window.activeCanvas.selectedTextId >= 0 && _seq.toLowerCase() === "ctrl+i")))
         onActivated: taskDialogsGroup.smilesDialog.open()
     }
 
     Shortcut {
-        sequence: "Ctrl+B"
-        enabled: !(window.activeCanvas && (window.activeCanvas.isEditingText || window.activeCanvas.selectedTextId >= 0))
+        readonly property string _seq: ShortcutRegistry.revision >= 0 ? ShortcutRegistry.sequenceFor("app.biopolymer") : ""
+        sequence: _seq
+        enabled: _seq !== "" && !(window.activeCanvas && (window.activeCanvas.isEditingText ||
+                 (window.activeCanvas.selectedTextId >= 0 && _seq.toLowerCase() === "ctrl+b")))
         onActivated: window.toggleBiopolymerWorkspace()
     }
 
     Shortcut {
-        sequence: "Ctrl+M"
+        readonly property string _seq: ShortcutRegistry.revision >= 0 ? ShortcutRegistry.sequenceFor("app.spectrum_viewer") : ""
+        sequence: _seq
+        enabled: _seq !== ""
         onActivated: window.msPanelVisible = !window.msPanelVisible
     }
 
     Shortcut {
-        sequence: "Ctrl+N"
+        readonly property string _seq: ShortcutRegistry.revision >= 0 ? ShortcutRegistry.sequenceFor("app.new_doc") : ""
+        sequence: _seq
+        enabled: _seq !== ""
         onActivated: window.addDocumentFlushed()
     }
 
     Shortcut {
-        sequence: "Ctrl+S"
+        readonly property string _seq: ShortcutRegistry.revision >= 0 ? ShortcutRegistry.sequenceFor("app.save") : ""
+        sequence: _seq
+        enabled: _seq !== ""
         onActivated: window.saveActive(false)
     }
 
     Shortcut {
-        sequence: "Ctrl+Shift+S"
+        readonly property string _seq: ShortcutRegistry.revision >= 0 ? ShortcutRegistry.sequenceFor("app.save_as") : ""
+        sequence: _seq
+        enabled: _seq !== ""
         onActivated: window.saveActive(true)  // Save As: always prompt
     }
 
     Shortcut {
-        sequence: "Ctrl+O"
+        readonly property string _seq: ShortcutRegistry.revision >= 0 ? ShortcutRegistry.sequenceFor("app.open") : ""
+        sequence: _seq
+        enabled: _seq !== ""
         onActivated: fileDialogsGroup.openDialog.open()
     }
 
     Shortcut {
         sequence: "Ctrl+Shift+Z"
+        enabled: !(ShortcutRegistry.revision >= 0 && ShortcutRegistry.checkConflict("app.redo", "Ctrl+Shift+Z").hasConflict)
         onActivated: if (activeCanvas) activeCanvas.redo()
     }
 
     Shortcut {
-        sequence: "Ctrl+W"
+        readonly property string _seq: ShortcutRegistry.revision >= 0 ? ShortcutRegistry.sequenceFor("app.close_tab") : ""
+        sequence: _seq
+        enabled: _seq !== ""
         onActivated: {
             if (DocumentManager.docIds.length > 1) {
                 window.flushPendingCanvasEdits(DocumentManager.activeDocId)
@@ -4523,6 +4667,18 @@ ApplicationWindow {
         win: window
     }
 
+    TemplateBrowserDialog {
+        id: templateBrowserDialog
+        win: window
+        sketch: window.activeSketch
+        currentTool: activeCanvas ? activeCanvas.currentTool : "SELECT"
+        onTemplateSelected: (toolId) => window.selectTool(toolId)
+    }
+
+    function openTemplateBrowser(categoryName) {
+        templateBrowserDialog.openCategory(categoryName || "")
+    }
+
     // TaskDialog rather than a raw Dialog: TaskDialog already supplies
     // modal:true + anchors.centerIn:parent (components/TaskDialog.qml), which
     // this dialog was re-deriving by hand via explicit x/y bindings on
@@ -4575,9 +4731,10 @@ ApplicationWindow {
 
     Popup {
         id: imageConfirmBanner
-        x: (window.width - width) / 2
-        y: window.height - height - 30
-        width: Math.min(window.width - 40,
+        parent: Overlay.overlay
+        x: parent ? Math.round((parent.width - width) / 2) : 0
+        y: parent ? (parent.height - height - 38) : 0
+        width: Math.min((parent ? parent.width : window.width) - 40,
                         bannerLabelMetrics.advanceWidth + keepBannerBtn.implicitWidth + undoBannerBtn.implicitWidth + 110)
         height: 52
         padding: 0

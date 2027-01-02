@@ -48,8 +48,18 @@ Item {
 
     x: canvas ? Math.max(4, Math.min(Math.max(4, canvas.width - width - 4), anchorCanvas.x - 6)) : 0
     y: canvas ? Math.max(4, Math.min(Math.max(4, canvas.height - height - 4), anchorCanvas.y - 4)) : 0
-    width: Math.min(maxEditorWidth, Math.max(140, editorArea.contentWidth + 24))
-    height: Math.min(maxEditorHeight, Math.max(pixelFontSize * 1.5 + 12, editorArea.contentHeight + 14))
+    width: Math.min(maxEditorWidth, Math.max(140, Math.ceil(sizeProbe.implicitWidth) + 28))
+    height: Math.min(maxEditorHeight, Math.max(Math.ceil(pixelFontSize * 1.5 + 12), Math.ceil(sizeProbe.implicitHeight) + 18))
+
+    Text {
+        id: sizeProbe
+        visible: false
+        textFormat: Text.PlainText
+        font: editorArea.font
+        text: (editorArea.preeditText && editorArea.preeditText.length > 0)
+            ? TextFormatting.composeProbeText(editorArea.text, editorArea.preeditText, editorArea.cursorPosition)
+            : (editorArea.text.length > 0 ? (editorArea.text + " ") : "M")
+    }
 
     function setFontFamily(fam) {
         explicitFontFamily = String(fam || "")

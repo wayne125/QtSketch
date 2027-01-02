@@ -1,5 +1,6 @@
 // src/app/AppPreferencesService.cpp
 #include "AppPreferencesService.h"
+#include "AppPreferencesSnapshotsInternal.h"
 #include <QGuiApplication>
 #include <QMutex>
 #include <QMutexLocker>
@@ -11,31 +12,17 @@
 #include <vector>
 
 namespace {
-struct ProcessSnapshots {
-    int exportPngDpi = 600;
-    QString exportPngBackground = QStringLiteral("white");
-    double exportCropMarginPt = 6.0;
-    QString customTemplatesDir;
-    QString customMonomerKetPath;
-    QString defaultStylePreset = QStringLiteral("ACD/ChemSketch");
-    QString newDocColorModeOverride;
-    bool defaultShowGrid = false;
-    bool defaultShowPageFrame = true;
-};
-
 struct StrictOfflineListener {
     QPointer<QObject> owner;
     std::function<void()> onEnabled;
 };
 
 std::atomic<bool> g_strictOfflineMode{false};
-QMutex& snapshotMutex() { static QMutex m; return m; }
 QMutex& listenerMutex() { static QMutex m; return m; }
 std::vector<StrictOfflineListener>& strictOfflineListeners() {
     static std::vector<StrictOfflineListener> listeners;
     return listeners;
 }
-ProcessSnapshots& processSnapshots() { static ProcessSnapshots s; return s; }
 
 void updateStrictOfflineFlag(bool enabled) {
     const bool prev = g_strictOfflineMode.exchange(enabled, std::memory_order_acq_rel);
@@ -54,6 +41,11 @@ void updateStrictOfflineFlag(bool enabled) {
     }
 }
 } // namespace
+
+namespace AppPrefsInternal {
+QMutex& snapshotMutex() { static QMutex m; return m; }
+ProcessSnapshots& processSnapshots() { static ProcessSnapshots s; return s; }
+} // namespace AppPrefsInternal
 
 AppPreferencesService::AppPreferencesService(QObject* parent)
     : AppPreferencesService(defaultPreferencesFilePath(), true, parent) {}
@@ -86,48 +78,48 @@ void AppPreferencesService::registerStrictOfflineListener(QObject* owner, std::f
 }
 
 int AppPreferencesService::exportPngDpiSnapshot() {
-    QMutexLocker lock(&snapshotMutex());
-    return processSnapshots().exportPngDpi;
+    QMutexLocker lock(&AppPrefsInternal::snapshotMutex());
+    return AppPrefsInternal::processSnapshots().exportPngDpi;
 }
 
 QString AppPreferencesService::exportPngBackgroundSnapshot() {
-    QMutexLocker lock(&snapshotMutex());
-    return processSnapshots().exportPngBackground;
+    QMutexLocker lock(&AppPrefsInternal::snapshotMutex());
+    return AppPrefsInternal::processSnapshots().exportPngBackground;
 }
 
 double AppPreferencesService::exportCropMarginPtSnapshot() {
-    QMutexLocker lock(&snapshotMutex());
-    return processSnapshots().exportCropMarginPt;
+    QMutexLocker lock(&AppPrefsInternal::snapshotMutex());
+    return AppPrefsInternal::processSnapshots().exportCropMarginPt;
 }
 
 QString AppPreferencesService::customTemplatesDirSnapshot() {
-    QMutexLocker lock(&snapshotMutex());
-    return processSnapshots().customTemplatesDir;
+    QMutexLocker lock(&AppPrefsInternal::snapshotMutex());
+    return AppPrefsInternal::processSnapshots().customTemplatesDir;
 }
 
 QString AppPreferencesService::customMonomerKetPathSnapshot() {
-    QMutexLocker lock(&snapshotMutex());
-    return processSnapshots().customMonomerKetPath;
+    QMutexLocker lock(&AppPrefsInternal::snapshotMutex());
+    return AppPrefsInternal::processSnapshots().customMonomerKetPath;
 }
 
 QString AppPreferencesService::defaultStylePresetSnapshot() {
-    QMutexLocker lock(&snapshotMutex());
-    return processSnapshots().defaultStylePreset;
+    QMutexLocker lock(&AppPrefsInternal::snapshotMutex());
+    return AppPrefsInternal::processSnapshots().defaultStylePreset;
 }
 
 QString AppPreferencesService::newDocColorModeOverrideSnapshot() {
-    QMutexLocker lock(&snapshotMutex());
-    return processSnapshots().newDocColorModeOverride;
+    QMutexLocker lock(&AppPrefsInternal::snapshotMutex());
+    return AppPrefsInternal::processSnapshots().newDocColorModeOverride;
 }
 
 bool AppPreferencesService::defaultShowGridSnapshot() {
-    QMutexLocker lock(&snapshotMutex());
-    return processSnapshots().defaultShowGrid;
+    QMutexLocker lock(&AppPrefsInternal::snapshotMutex());
+    return AppPrefsInternal::processSnapshots().defaultShowGrid;
 }
 
 bool AppPreferencesService::defaultShowPageFrameSnapshot() {
-    QMutexLocker lock(&snapshotMutex());
-    return processSnapshots().defaultShowPageFrame;
+    QMutexLocker lock(&AppPrefsInternal::snapshotMutex());
+    return AppPrefsInternal::processSnapshots().defaultShowPageFrame;
 }
 
 void AppPreferencesService::initAndLoad(bool migrateLegacySettings) {
@@ -159,8 +151,8 @@ void AppPreferencesService::setEffectiveDarkMode(bool dark) {
 
 void AppPreferencesService::syncProcessSnapshots() const {
     updateStrictOfflineFlag(m_strictOfflineMode);
-    QMutexLocker lock(&snapshotMutex());
-    auto& s = processSnapshots();
+    QMutexLocker lock(&AppPrefsInternal::snapshotMutex());
+    auto& s = AppPrefsInternal::processSnapshots();
     s.exportPngDpi = m_exportPngDpi;
     s.exportPngBackground = m_exportPngBackground;
     s.exportCropMarginPt = m_exportCropMarginPt;
@@ -171,6 +163,7 @@ void AppPreferencesService::syncProcessSnapshots() const {
     s.newDocColorModeOverride = m_newDocColorModeOverride;
     s.defaultShowGrid = m_defaultShowGrid;
     s.defaultShowPageFrame = m_defaultShowPageFrame;
+    syncPhase3Snapshots();
 }
 
 void AppPreferencesService::setLastError(const QString& err) {
@@ -205,6 +198,7 @@ void AppPreferencesService::emitAllChanged() {
     emit strictOfflineModeChanged();
     emit allowPubChemNameLookupChanged();
     emit effectiveOnlineLookupAllowedChanged();
+    emitPhase3Changed();
     emit preferencesReloaded();
 }
 
