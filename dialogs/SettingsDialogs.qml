@@ -1091,6 +1091,10 @@ Item {
                             onClicked: importStyleDialog.open()
                         }
                         Button {
+                            text: "Import ChemDraw Style…"
+                            onClicked: importChemDrawStyleDialog.open()
+                        }
+                        Button {
                             text: "Export .qtsstyle.json…"
                             onClicked: {
                                 if (!settingsDialog._flushingFields) settingsDialog._flushPendingFields()
@@ -1114,6 +1118,14 @@ Item {
         nameFilters: ["QtSketch Style (*.qtsstyle.json *.json)"]
         fileMode: FileDialog.OpenFile
         onAccepted: SettingsService.importStyleFromFile(selectedFile, true)
+    }
+
+    FileDialog {
+        id: importChemDrawStyleDialog
+        title: "Import ChemDraw Style"
+        nameFilters: ["ChemDraw Style (*.cdxml *.cds *.cdx)", "All Files (*)"]
+        fileMode: FileDialog.OpenFile
+        onAccepted: SettingsService.importChemDrawStyleFromFile(selectedFile, true)
     }
 
     FileDialog {
@@ -1151,6 +1163,8 @@ Item {
     Connections {
         target: SettingsService
         function onDraftChanged() {
+            const u = SettingsService.draftStyleMap ? SettingsService.draftStyleMap.preferredLengthUnit : ""
+            if (u) settingsDialog.activeUnit = u
             if (!settingsDialog._flushingFields) {
                 settingsDialog._resetEditedFlags()
             }

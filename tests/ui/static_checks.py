@@ -360,6 +360,13 @@ def pr32_settings_review_fixes():
             "ChemCanvas bond drag must treat a grid-snapped zero-length drag as a click")
 
 
+@rule
+def phase1b_chemdraw_style_import_wired():
+    sd = read("dialogs/SettingsDialogs.qml")
+    for token in ("importChemDrawStyleFromFile", "importChemDrawStyleDialog", "*.cdxml *.cds *.cdx"):
+        require(token in sd, f"missing {token} in dialogs/SettingsDialogs.qml")
+
+
 def main():
     failed = 0
     for fn in RULES:

@@ -254,9 +254,12 @@ int SettingsService::findPresetIndex(const QString& name) const {
 bool SettingsService::loadPreset(int index) {
     if (index < 0 || index >= m_presets.size()) return false;
     const StylePreset& preset = m_presets[index];
-    // Presets carry their own modelToMmScale; keep the physical bond length when the
-    // document's fixed scale differs.
-    m_draftDrawingStyle = preset.drawingStyle.rebasedToScale(m_originalDrawingStyle.modelToMmScale);
+    DrawingStyle adapted = preset.drawingStyle;
+    if (!adapted.adaptToModelToMmScale(m_originalDrawingStyle.modelToMmScale)) {
+        emit presetError(QStringLiteral("Invalid document scale while loading preset '%1'").arg(preset.name));
+        return false;
+    }
+    m_draftDrawingStyle = adapted;
     m_draftPageSettings = preset.pageSettings;
     emit draftChanged();
     return true;
@@ -267,6 +270,27 @@ bool SettingsService::loadPresetByName(const QString& name) {
 }
 
 bool SettingsService::savePreset(const QString& name, bool allowOverwrite) {
+    QString provenance;
+    const QString trimmed = name.trimmed();
+    if (allowOverwrite && !m_pendingImportName.isEmpty() &&
+        m_pendingImportName.compare(trimmed, Qt::CaseInsensitive) == 0) {
+        provenance = m_pendingImportProvenance;
+        m_pendingImportName.clear();
+        m_pendingImportProvenance.clear();
+        if (m_pendingImportStyle) {
+            m_draftDrawingStyle = *m_pendingImportStyle;
+            m_pendingImportStyle.reset();
+            emit draftChanged();
+        }
+    } else {
+        m_pendingImportStyle.reset();
+    }
+    return savePresetWithProvenance(trimmed, provenance, allowOverwrite);
+}
+
+bool SettingsService::savePresetWithProvenance(const QString& name,
+                                               const QString& provenance,
+                                               bool allowOverwrite) {
     const QString trimmed = name.trimmed();
     if (trimmed.isEmpty()) return false;
 
@@ -277,11 +301,15 @@ bool SettingsService::savePreset(const QString& name, bool allowOverwrite) {
             return false;
         }
         if (!allowOverwrite) {
+            m_pendingImportName = provenance.isEmpty() ? QString() : m_presets[existingIdx].name;
+            m_pendingImportProvenance = provenance;
+            m_pendingImportStyle.reset();
             emit presetOverwritePrompt(m_presets[existingIdx].name);
             return false;
         }
         m_presets[existingIdx].drawingStyle = m_draftDrawingStyle;
         m_presets[existingIdx].pageSettings = m_draftPageSettings;
+        if (!provenance.isEmpty()) m_presets[existingIdx].provenance = provenance;
         m_presetsDirty = !savePresetsToStorage();
         if (m_presetsDirty) emit presetError(QStringLiteral("Could not save preset '%1' to disk").arg(trimmed));
         emit presetsChanged();
@@ -290,7 +318,7 @@ bool SettingsService::savePreset(const QString& name, bool allowOverwrite) {
 
     StylePreset preset;
     preset.name = trimmed;
-    preset.provenance = QStringLiteral("Custom user preset");
+    preset.provenance = provenance.isEmpty() ? QStringLiteral("Custom user preset") : provenance;
     preset.isBuiltIn = false;
     preset.drawingStyle = m_draftDrawingStyle;
     preset.pageSettings = m_draftPageSettings;

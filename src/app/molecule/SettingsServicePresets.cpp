@@ -1,5 +1,6 @@
 // src/app/molecule/SettingsServicePresets.cpp
 #include "SettingsService.h"
+#include "ChemDrawStyleImporter.h"
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -324,10 +325,11 @@ bool SettingsService::importStyleFromFile(const QUrl& fileUrl, bool saveAsCustom
         return false;
     }
 
-    // The file's bondLength is in its own modelToMmScale (default scale when absent);
-    // re-express it under the document's scale so the physical bond length survives.
-    const DrawingStyle ds = DrawingStyle::fromJson(root[QLatin1String("drawingStyle")].toObject(), DrawingStyle::defaults())
-        .rebasedToScale(m_originalDrawingStyle.modelToMmScale);
+    DrawingStyle ds = DrawingStyle::fromJson(root[QLatin1String("drawingStyle")].toObject(), DrawingStyle::defaults());
+    if (!ds.adaptToModelToMmScale(m_originalDrawingStyle.modelToMmScale)) {
+        emit presetError(QStringLiteral("Invalid document scale while importing style file"));
+        return false;
+    }
     const PageSettings ps = root.contains(QLatin1String("pageSettings")) && root[QLatin1String("pageSettings")].isObject()
         ? PageSettings::fromJson(root[QLatin1String("pageSettings")].toObject(), PageSettings::defaults())
         : m_draftPageSettings;
@@ -353,6 +355,50 @@ bool SettingsService::importStyleFromFile(const QUrl& fileUrl, bool saveAsCustom
         }
         return savePreset(name, false);
     }
+    return true;
+}
+
+bool SettingsService::importChemDrawStyleFromFile(const QUrl& fileUrl, bool saveAsCustomPreset) {
+    const QString path = fileUrl.isLocalFile() ? fileUrl.toLocalFile() : fileUrl.toString();
+    const ChemDrawStyleImporter::ImportResult imported =
+        ChemDrawStyleImporter::importFromFile(path, DrawingStyle::defaults());
+    if (!imported.ok) {
+        emit presetError(imported.errorMessage);
+        return false;
+    }
+
+    DrawingStyle ds = imported.drawingStyle;
+    if (!ds.adaptToModelToMmScale(m_originalDrawingStyle.modelToMmScale)) {
+        emit presetError(QStringLiteral("Invalid document scale while importing ChemDraw style"));
+        return false;
+    }
+    if (saveAsCustomPreset) {
+        QString name = imported.name.trimmed();
+        if (name.isEmpty()) name = QStringLiteral("Imported ChemDraw Style");
+        const int firstIdx = findPresetIndex(name);
+        if (firstIdx >= 0 && m_presets[firstIdx].isBuiltIn) {
+            const QString baseName = name + QStringLiteral(" (ChemDraw)");
+            name = baseName;
+            int suffix = 2;
+            while (findPresetIndex(name) >= 0 && m_presets[findPresetIndex(name)].isBuiltIn) {
+                name = QStringLiteral("%1 %2").arg(baseName).arg(suffix++);
+            }
+        }
+        const int existingIdx = findPresetIndex(name);
+        if (existingIdx >= 0) {
+            // Defer the draft change until the user accepts the overwrite; declining leaves the draft intact.
+            m_pendingImportName = m_presets[existingIdx].name;
+            m_pendingImportProvenance = imported.provenance;
+            m_pendingImportStyle = ds;
+            emit presetOverwritePrompt(m_presets[existingIdx].name);
+            return false;
+        }
+        m_draftDrawingStyle = ds;
+        emit draftChanged();
+        return savePresetWithProvenance(name, imported.provenance, false);
+    }
+    m_draftDrawingStyle = ds;
+    emit draftChanged();
     return true;
 }
 
