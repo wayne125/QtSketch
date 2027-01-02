@@ -92,13 +92,17 @@ FormulaResolution validateSingleAtom(const SingleAtomSpec& spec, const FormulaCo
     const bool hasValErr = !initialValErr.isEmpty();
     SingleAtomSpec validated = spec;
 
-    if (spec.explicitTypedH >= 0) {
-        if (hasValErr || autoH != spec.explicitTypedH) {
-            const int reqVal = ctx.incomingBondOrderSum + spec.explicitTypedH;
+    const int desiredH = (spec.symbol == QLatin1String("H") && spec.explicitTypedH < 0)
+        ? 0
+        : spec.explicitTypedH;
+
+    if (desiredH >= 0) {
+        if (hasValErr || autoH != desiredH) {
+            const int reqVal = ctx.incomingBondOrderSum + desiredH;
             indigoSetExplicitValence(a, reqVal);
             indigoCountHydrogens(a, &autoH);
             const QString retryValErr = badValenceMessage(m);
-            if (!retryValErr.isEmpty() || autoH != spec.explicitTypedH) {
+            if (!retryValErr.isEmpty() || autoH != desiredH) {
                 indigoFree(a);
                 indigoFree(m);
                 res.error = QStringLiteral("Incompatible valence for %1 with %2 bond(s).")
@@ -120,9 +124,7 @@ FormulaResolution validateSingleAtom(const SingleAtomSpec& spec, const FormulaCo
 
     res.kind = FormulaKind::SingleAtom;
     res.singleAtom = validated;
-    const int shownH = (spec.symbol == QLatin1String("H"))
-        ? 0
-        : ((spec.explicitTypedH >= 0) ? spec.explicitTypedH : std::max(0, autoH));
+    const int shownH = (desiredH >= 0) ? desiredH : std::max(0, autoH);
     res.molecularWeight = baseMass + shownH * 1.00794;
     res.molecularFormula = spec.symbol;
     if (shownH == 1) res.molecularFormula += QStringLiteral(" H");

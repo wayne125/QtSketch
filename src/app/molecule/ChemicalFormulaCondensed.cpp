@@ -249,6 +249,8 @@ FormulaResolution tryParseCondensedFormula(const QString& normalized,
 
     SubFrag frag = parseSegment(core, 0);
     if (!frag.valid || frag.graph.atoms.size() < 2) return res;
+    if (leadDash && frag.leadingBondOrder > 0) return res;
+    const int explicitLeadOrd = leadDash ? 1 : frag.leadingBondOrder;
 
     for (int pass = 0; pass < 2; ++pass) {
         for (CBond& b : frag.graph.bonds) {
@@ -263,14 +265,25 @@ FormulaResolution tryParseCondensedFormula(const QString& normalized,
 
     int attachIdx = -1;
     if (standalone || ctx.incomingBondCount == 0) {
-        if (frag.graph.totalFreeVal() != 0) return res;
+        if (explicitLeadOrd > 0 || trailDash || frag.graph.totalFreeVal() != 0) return res;
     } else {
         const int needed = ctx.incomingBondOrderSum;
-        if (leadDash) attachIdx = frag.head;
-        else if (trailDash) attachIdx = frag.tail;
-        else if (frag.graph.freeVal(frag.head) == needed && frag.graph.totalFreeVal() == needed) attachIdx = frag.head;
-        else if (frag.graph.freeVal(frag.tail) == needed && frag.graph.totalFreeVal() == needed) attachIdx = frag.tail;
-        else return res;
+        if (explicitLeadOrd > 0 && trailDash) {
+            if (ctx.incomingBondCount != 2 || explicitLeadOrd != 1 || needed != 2) return res;
+            attachIdx = frag.head;
+        } else if (explicitLeadOrd > 0) {
+            if (ctx.incomingBondCount != 1 || explicitLeadOrd != needed) return res;
+            attachIdx = frag.head;
+        } else if (trailDash) {
+            if (ctx.incomingBondCount != 1 || needed != 1) return res;
+            attachIdx = frag.tail;
+        } else if (frag.graph.freeVal(frag.head) == needed && frag.graph.totalFreeVal() == needed) {
+            attachIdx = frag.head;
+        } else if (frag.graph.freeVal(frag.tail) == needed && frag.graph.totalFreeVal() == needed) {
+            attachIdx = frag.tail;
+        } else {
+            return res;
+        }
 
         if (attachIdx < 0 || frag.graph.freeVal(attachIdx) < needed || frag.graph.totalFreeVal() != needed) return res;
         if (ctx.incomingBondCount > 1 && !(ctx.incomingBondCount == 2 && needed == 2)) return res;

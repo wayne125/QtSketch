@@ -244,6 +244,16 @@ void test_textFormulaIdentificationAndExpansion(const TemplateLibrary& lib) {
                   condCasing[1].hillFormula == QLatin1String("Ir") &&
                   condCasing[2].hillFormula == QLatin1String("C4H8O"),
               "extractConditionFormulas extracts PbS, Ir, and THF cleanly");
+        const auto condTemp = extractConditionFormulas(
+            QString::fromUtf8("H2 (-20 \xC2\xB0""C), n-BuLi (\xE2\x88\x92""78 \xC2\xB0""C), "
+                              "THF (-78 to 0 \xC2\xB0""C), PdCl2(cod)"),
+            &lib);
+        CHECK(condTemp.size() == 4 &&
+                  condTemp[0].hillFormula == QLatin1String("H2") &&
+                  condTemp[1].hillFormula == QLatin1String("C4H9Li") &&
+                  condTemp[2].hillFormula == QLatin1String("C4H8O") &&
+                  condTemp[3].hillFormula == QLatin1String("C8H12Cl2Pd"),
+              "extractConditionFormulas strips signed and ranged parenthesized temperatures without corrupting ligand groups");
 
         // Standalone dual-mode preview exposes distinct hydrogen-free Text metrics alongside 2D metrics.
         const QVariantMap prevC13 = doc.previewTypedFormula(lib, -1, QStringLiteral("[13C]+"));

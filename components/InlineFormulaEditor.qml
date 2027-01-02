@@ -75,22 +75,33 @@ Item {
     width: cardWidth
     height: cardCol.implicitHeight + 16
 
-    function _targetExists() {
-        if (targetId < 0) return true
+    function _targetPrim() {
+        if (targetId < 0) return null
         if (!canvas || !canvas.sketch || !canvas.sketch.primitives || !canvas.sketch.primitives.atomsById) {
-            return false
+            return null
         }
-        return !!canvas.sketch.primitives.atomsById[String(targetId)]
+        return canvas.sketch.primitives.atomsById[String(targetId)] || null
+    }
+
+    function _targetExists() {
+        return targetId < 0 || !!_targetPrim()
     }
 
     Connections {
         target: root.canvas
         enabled: root.active && root.targetId >= 0
         function on_RenderVersionChanged() {
-            if (root.active && root.targetId >= 0 && !root._targetExists()) {
+            if (!root.active || root.targetId < 0) return
+            const prim = root._targetPrim()
+            if (!prim) {
                 root.close()
                 root.cancelled()
+                return
             }
+            root.chemX = prim.x
+            root.chemY = prim.y
+            root.initialText = String(TextFormatting.formatInitialAtomFormula(prim) || "").trim()
+            root._refreshEvaluation()
         }
     }
 

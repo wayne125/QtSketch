@@ -33,7 +33,7 @@ Item {
     property string textColor: ""
     property string textAlign: "left"
     property bool autoFormatFormula: true
-    property var _toggleSnap: ({ active: false, preText: "", preAuto: true, postText: "", postAuto: true })
+    property var _toggleSnap: ({ active: false, preText: "", preAuto: true, postText: "", postAuto: true, steps: [], cursor: 0, lastText: "" })
     property bool _inProgrammaticToggle: false
     property alias text: editorArea.text
     readonly property string currentText: editorArea.text
@@ -114,7 +114,7 @@ Item {
             : null
         autoFormatFormula = !(fInfo && fInfo.valid &&
                               existingContent.trim() !== fInfo.formattedDisplay)
-        _toggleSnap = ({ active: false, preText: "", preAuto: autoFormatFormula, postText: "", postAuto: autoFormatFormula })
+        _toggleSnap = _idleToggleSnap(existingContent, autoFormatFormula)
         _inProgrammaticToggle = false
         editorArea.text = existingContent
         editorFlick.contentX = 0
@@ -143,9 +143,10 @@ Item {
         textColor = ""
         textAlign = "left"
         autoFormatFormula = true
-        _toggleSnap = ({ active: false, preText: "", preAuto: true, postText: "", postAuto: true })
+        const initStr = String(initialText || "")
+        _toggleSnap = _idleToggleSnap(initStr, true)
         _inProgrammaticToggle = false
-        editorArea.text = String(initialText || "")
+        editorArea.text = initStr
         editorFlick.contentX = 0
         editorFlick.contentY = 0
         active = true
@@ -175,12 +176,38 @@ Item {
         if (replacement.length > 0) editorArea.insert(s, replacement)
     }
 
-    function effectiveAutoFormatForCommit(trimmedText) {
-        if (_toggleSnap && _toggleSnap.active) {
-            const trimmed = String(trimmedText || "")
-            if (trimmed === String(_toggleSnap.preText || "").trim()) return !!_toggleSnap.preAuto
-            if (trimmed === String(_toggleSnap.postText || "").trim()) return !!_toggleSnap.postAuto
+    function _idleToggleSnap(text, autoVal) {
+        return {
+            active: false,
+            preText: "",
+            preAuto: !!autoVal,
+            postText: "",
+            postAuto: !!autoVal,
+            steps: [],
+            cursor: 0,
+            lastText: String(text || ""),
+            autoFormat: !!autoVal
         }
+    }
+
+    function _preserveToggleSnap(text, autoVal) {
+        if (_toggleSnap && _toggleSnap.active) {
+            return {
+                active: true,
+                preText: _toggleSnap.preText,
+                preAuto: _toggleSnap.preAuto,
+                postText: _toggleSnap.postText,
+                postAuto: _toggleSnap.postAuto,
+                steps: _toggleSnap.steps || [],
+                cursor: (_toggleSnap.cursor !== undefined && _toggleSnap.cursor !== null) ? _toggleSnap.cursor : (_toggleSnap.steps ? _toggleSnap.steps.length : 1),
+                lastText: String(text || ""),
+                autoFormat: !!autoVal
+            }
+        }
+        return _idleToggleSnap(text, autoVal)
+    }
+
+    function effectiveAutoFormatForCommit() {
         return autoFormatFormula
     }
 
@@ -205,19 +232,13 @@ Item {
             : String(info.rawNormalized || "")
         autoFormatFormula = nextAuto
         if (targetText.length > 0 && targetText !== beforeText) {
-            _toggleSnap = ({
-                active: true,
-                preText: beforeText,
-                preAuto: prevAuto,
-                postText: targetText,
-                postAuto: nextAuto
-            })
+            _toggleSnap = TextFormatting.recordFormulaToggleState(_toggleSnap, beforeText, prevAuto, targetText, nextAuto)
             _inProgrammaticToggle = true
             _replaceRange(0, beforeText.length, targetText)
             _inProgrammaticToggle = false
             editorArea.cursorPosition = targetText.length
         } else {
-            _toggleSnap = ({ active: false, preText: "", preAuto: nextAuto, postText: "", postAuto: nextAuto })
+            _toggleSnap = _preserveToggleSnap(beforeText, nextAuto)
         }
         editorArea.forceActiveFocus()
     }
@@ -250,22 +271,16 @@ Item {
             const inserted = res.text.slice(res.selStart, res.selEnd)
             if (isPartial) {
                 autoFormatFormula = false
-                if (res.text !== beforeText) {
-                    _toggleSnap = ({
-                        active: true,
-                        preText: beforeText,
-                        preAuto: prevAuto,
-                        postText: res.text,
-                        postAuto: false
-                    })
-                } else {
-                    _toggleSnap = ({ active: false, preText: "", preAuto: false, postText: "", postAuto: false })
-                }
+                _toggleSnap = (res.text !== beforeText)
+                    ? TextFormatting.recordFormulaToggleState(_toggleSnap, beforeText, prevAuto, res.text, false)
+                    : _preserveToggleSnap(beforeText, false)
             }
-            _inProgrammaticToggle = isPartial
-            _replaceRange(s, e, inserted)
-            _inProgrammaticToggle = false
-            editorArea.select(res.selStart, res.selEnd)
+            if (res.text !== beforeText) {
+                _inProgrammaticToggle = isPartial
+                _replaceRange(s, e, inserted)
+                _inProgrammaticToggle = false
+                editorArea.select(res.selStart, res.selEnd)
+            }
         }
         editorArea.forceActiveFocus()
     }
@@ -281,19 +296,13 @@ Item {
         const inserted = res.text.slice(res.selStart, res.selEnd)
         autoFormatFormula = false
         if (res.text !== beforeText) {
-            _toggleSnap = ({
-                active: true,
-                preText: beforeText,
-                preAuto: prevAuto,
-                postText: res.text,
-                postAuto: false
-            })
+            _toggleSnap = TextFormatting.recordFormulaToggleState(_toggleSnap, beforeText, prevAuto, res.text, false)
             _inProgrammaticToggle = true
             _replaceRange(s, e, inserted)
             _inProgrammaticToggle = false
             editorArea.select(res.selStart, res.selEnd)
         } else {
-            _toggleSnap = ({ active: false, preText: "", preAuto: false, postText: "", postAuto: false })
+            _toggleSnap = _preserveToggleSnap(beforeText, false)
         }
         editorArea.forceActiveFocus()
     }
@@ -327,7 +336,7 @@ Item {
         explicitFontSizePt = 0
         fontFamilyTouched = false
         fontSizeTouched = false
-        _toggleSnap = ({ active: false, preText: "", preAuto: true, postText: "", postAuto: true })
+        _toggleSnap = _idleToggleSnap("", true)
         _inProgrammaticToggle = false
         editorArea.text = ""
         editorFlick.contentX = 0

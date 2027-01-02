@@ -314,15 +314,32 @@ static void test_textFormatting() {
               "  var snap = { active: true, preText: 'H2O', preAuto: false, postText: 'H\\u2082O', postAuto: true };"
               "  var undone = syncFormulaToggleState(snap, 'H2O', true);"
               "  var redone = syncFormulaToggleState(undone, 'H\\u2082O', false);"
-              "  var edited = syncFormulaToggleState(redone, 'H2O2', true);"
+              "  var s1 = recordFormulaToggleState(null, 'H2O', false, 'H\\u2082O', true);"
+              "  var sEdit = syncFormulaToggleState(s1, 'H\\u2082O2', true);"
+              "  var sUndo1 = syncFormulaToggleState(sEdit, 'H\\u2082O', true);"
+              "  var sUndo2 = syncFormulaToggleState(sUndo1, 'H2O', true);"
+              "  var sRedo = syncFormulaToggleState(sUndo2, 'H\\u2082O', false);"
+              "  var m1 = syncFormulaToggleState(s1, 'H', true);"
+              "  var m2 = syncFormulaToggleState(m1, 'H2', true);"
+              "  var m3 = syncFormulaToggleState(m2, 'H2O', true);"
+              "  var c1 = recordFormulaToggleState(null, 'H2O', true, 'H\\u2082O', false);"
+              "  var c2 = recordFormulaToggleState(c1, 'H\\u2082O', false, 'H2O', false);"
+              "  var cu1 = syncFormulaToggleState(c2, 'H\\u2082O', false);"
+              "  var cu2 = syncFormulaToggleState(cu1, 'H2O', false);"
               "  var revSnap = { active: true, preText: 'H\\u2082O', preAuto: true, postText: 'H2O', postAuto: false };"
               "  var revUndone = syncFormulaToggleState(revSnap, 'H\\u2082O', false);"
               "  return undone.active && undone.autoFormat === false &&"
               "         redone.active && redone.autoFormat === true &&"
-              "         !edited.active && edited.autoFormat === true &&"
+              "         sEdit.active && sEdit.autoFormat === true &&"
+              "         sUndo1.active && sUndo1.autoFormat === true &&"
+              "         sUndo2.active && sUndo2.autoFormat === false &&"
+              "         sRedo.active && sRedo.autoFormat === true &&"
+              "         m3.active && m3.autoFormat === true &&"
+              "         cu1.autoFormat === false && cu1.cursor === 1 &&"
+              "         cu2.autoFormat === true && cu2.cursor === 0 &&"
               "         revUndone.active && revUndone.autoFormat === true;"
               "})()") == QLatin1String("true"),
-          "syncFormulaToggleState restores autoFormat on Ctrl+Z undo and Ctrl+Y redo in both directions");
+          "syncFormulaToggleState restores autoFormat across direct/intervening/chained Ctrl+Z and Ctrl+Y without false flips");
 }
 
 // A CIP descriptor beside a labelled atom (e.g. the "H" of a CH stereocentre, which

@@ -46,6 +46,8 @@ def chemical_formula_typing_wired():
                   "effectivePreviewSummary", "effectivePreviewMw",
                   'Accessible.name: "Toggle expanded or abbreviated chemical group"'):
         require(token in ife, f"missing {token} in components/InlineFormulaEditor.qml")
+    require("root._refreshEvaluation()" in qml_block(ife, "        function on_RenderVersionChanged()"),
+            "InlineFormulaEditor.on_RenderVersionChanged must refresh evaluation when surviving atom changes")
     ntsd = read("dialogs/NameToStructureDialog.qml")
     for token in ("identifyNameOrFormula(", "layoutCandidateSmiles(", "classifyNameOrFormulaInput(",
                   "retainTransientDepiction(", "releaseTransientDepictions("):

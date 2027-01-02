@@ -379,6 +379,16 @@ void test_pr37ReviewChemistryRegressions(const TemplateLibrary& lib) {
                   resolveStandalone(QStringLiteral("CH#CH"), &lib).isValid() &&
                   resolveStandalone(QStringLiteral("CH3-CH3"), &lib).isValid(),
               "condensed parser accepts compatible explicit bonds CH2=CH2, CH#CH, and CH3-CH3");
+        const ChemicalFormulaParser::FormulaContext deg1{1, 1, {1}};
+        const ChemicalFormulaParser::FormulaContext deg1Dbl{1, 2, {2}};
+        CHECK(!resolveStandalone(QStringLiteral("=CH3CH3"), &lib).isValid() &&
+                  !resolveStandalone(QStringLiteral("#CH3CH3"), &lib).isValid() &&
+                  !resolveStandalone(QStringLiteral("-CH3CH3"), &lib).isValid() &&
+                  !resolveStandalone(QStringLiteral("CH3CH3-"), &lib).isValid() &&
+                  !resolveForTarget(QStringLiteral("--CH2CH3"), deg1, &lib).isValid() &&
+                  !resolveForTarget(QStringLiteral("=CH2CH3"), deg1, &lib).isValid() &&
+                  resolveForTarget(QStringLiteral("=CHCH3"), deg1Dbl, &lib).isValid(),
+              "condensed parser rejects standalone/mismatched leading or trailing bond markers while accepting =CHCH3 on double bond");
 
         const auto hRes = resolveForTarget(QStringLiteral("H"), deg0, &lib);
         const auto dRes = resolveForTarget(QStringLiteral("D"), deg0, &lib);
@@ -397,6 +407,27 @@ void test_pr37ReviewChemistryRegressions(const TemplateLibrary& lib) {
                   std::abs(hPlusRes.molecularWeight - 1.008) < 0.01 &&
                   h2Txt.valid && std::abs(h2Txt.molecularWeight - 2.016) < 0.02 && !hhRes.isValid(),
               "H+ keeps monoatomic 1.008 Da mass, text H2 reports ~2.016 Da, and malformed HH is rejected");
+        const QString hIsos[] = {QStringLiteral("H"), QStringLiteral("D"), QStringLiteral("T")};
+        for (const QString& iso : hIsos) {
+            DocumentState hDoc;
+            QString hErr;
+            const bool ok = hDoc.applyTypedFormula(lib, -1, iso, 0.0, 0.0, true, &hErr);
+            const QList<AtomId> ids = hDoc.molecule().atomIds();
+            CHECK(ok && ids.size() == 1 && hDoc.molecule().atomExplicitValence(ids.first()) == 0 &&
+                      hDoc.molecule().implicitHydrogenCount(ids.first()) == 0 &&
+                      docGrossFormula(hDoc) == QLatin1String("H"),
+                  "standalone H/D/T places monoatomic atom with explicitValence=0 and 0 implicit H");
+        }
+        DocumentState ethDoc;
+        const AtomId eA = ethDoc.molecule().addAtom(QStringLiteral("C"), 0.0, 0.0);
+        const AtomId eB = ethDoc.molecule().addAtom(QStringLiteral("C"), 1.5, 0.0);
+        ethDoc.molecule().addBond(eA, eB, 1);
+        QString dErr;
+        CHECK(ethDoc.applyTypedFormula(lib, eB, QStringLiteral("D"), 0.0, 0.0, true, &dErr) &&
+                  ethDoc.molecule().atomExplicitValence(eB) == -1 &&
+                  ethDoc.molecule().implicitHydrogenCount(eB) == 0 &&
+                  docGrossFormula(ethDoc) == QLatin1String("CH4"),
+              "bonded D replacement leaves explicitValence=-1 with 0 implicit H");
 
         // Cyclopropane A-B-C-A with SUP group {B, C} has two external bonds to the same atom A.
         DocumentState cycDoc;

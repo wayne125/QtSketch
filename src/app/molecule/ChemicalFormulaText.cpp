@@ -74,10 +74,15 @@ QStringList splitConditionLineTokens(const QString& line) {
 QString stripConditionSuffixes(QString tok) {
     static const QRegularExpression kStepPrefix(QStringLiteral("^\\s*(?:[0-9]+[.)]|i{1,3}[.)])\\s+"));
     static const QRegularExpression kTrailingParenNumericQty(QStringLiteral(
-        "\\s*\\(\\s*[~\u2248<>\\x{00B1}]?\\s*\\d+(?:\\.\\d+)?(?:\\s*[-\u2013]\\s*\\d+(?:\\.\\d+)?)?\\s*"
+        "\\s*\\(\\s*(?:"
+        "[~\u2248<>\\x{00B1}]?\\s*\\d+(?:\\.\\d+)?(?:\\s*[-\u2013]\\s*\\d+(?:\\.\\d+)?)?\\s*"
         "(?:(?i:mol\\s*%|wt\\s*%|vol\\s*%|v/v|w/w|w/v|eq\\.?|equiv\\.?|mmol|\u00B5mol|umol|mol|"
         "mg|\u00B5g|ug|kg|g|mL|\u00B5L|uL|L|ppm|ppb|atm|bar|psi|Pa|kPa|MPa|min|hr|hrs)|"
-        "%|M|N|K|h|d|\u00B0\\s*[CF])\\s*\\)\\s*$"));
+        "%|M|N|K|h|d)"
+        "|"
+        "[~\u2248<>\\x{00B1}]?\\s*[-+\u2212\u2013]?\\s*\\d+(?:\\.\\d+)?"
+        "(?:(?:\\s*\u00B0\\s*[CF]?)?\\s*(?:[-\u2013\u2212]|(?i:to))\\s*[-+\u2212\u2013]?\\s*\\d+(?:\\.\\d+)?)?\\s*\u00B0\\s*[CF]"
+        ")\\s*\\)\\s*$"));
     static const QRegularExpression kTrailingParenCond(QStringLiteral(
         "\\s*\\(\\s*(?:(?i:aq\\.?|sat\\.?(?:\\s+aq\\.?)?|conc\\.?|anhyd\\.?|anhydrous|"
         "dry|neat|xs|excess|cat\\.))\\s*\\)\\s*$"));
@@ -85,7 +90,7 @@ QString stripConditionSuffixes(QString tok) {
         "\\s+(?:[~\u2248<>\\x{00B1}]?\\s*\\d+(?:\\.\\d+)?\\s*"
         "(?:(?i:mol\\s*%|wt\\s*%|vol\\s*%|eq\\.?|equiv\\.?|mmol|\u00B5mol|umol|mol|"
         "mg|g|mL|\u00B5L|uL|L|atm|bar|psi|min|hr|hrs)|%|M|N|K|h|d)|"
-        "[-+]?\\d+(?:\\.\\d+)?\\s*\u00B0\\s*[CF]|(?i:rt|r\\.t\\.|reflux|neat|xs|excess|cat\\.))\\s*$"));
+        "[-+\u2212\u2013]?\\d+(?:\\.\\d+)?\\s*\u00B0\\s*[CF]|(?i:rt|r\\.t\\.|reflux|neat|xs|excess|cat\\.))\\s*$"));
 
     tok = tok.trimmed();
     tok.remove(kStepPrefix);

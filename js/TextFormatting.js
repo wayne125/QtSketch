@@ -327,31 +327,89 @@ function isNoOpAtomFormulaCommit(targetId, initialText, submittedText, explicitO
     return String(submittedText || "").trim() === String(initialText || "").trim()
 }
 
+function recordFormulaToggleState(prevSnap, preText, preAuto, postText, postAuto) {
+    var steps = []
+    if (prevSnap && prevSnap.active) {
+        if (prevSnap.steps && prevSnap.steps.length > 0) {
+            var limit = (prevSnap.cursor !== undefined && prevSnap.cursor !== null)
+                ? Math.max(0, Math.min(Number(prevSnap.cursor), prevSnap.steps.length))
+                : prevSnap.steps.length
+            var startIdx = Math.max(0, limit - 31)
+            for (var i = startIdx; i < limit; ++i) {
+                steps.push(prevSnap.steps[i])
+            }
+        } else {
+            steps.push({
+                preText: String(prevSnap.preText || ""),
+                preAuto: !!prevSnap.preAuto,
+                postText: String(prevSnap.postText || ""),
+                postAuto: !!prevSnap.postAuto
+            })
+        }
+    }
+    var pre = String(preText || "")
+    var post = String(postText || "")
+    steps.push({ preText: pre, preAuto: !!preAuto, postText: post, postAuto: !!postAuto })
+    return {
+        active: true,
+        preText: pre,
+        preAuto: !!preAuto,
+        postText: post,
+        postAuto: !!postAuto,
+        steps: steps,
+        cursor: steps.length,
+        lastText: post,
+        autoFormat: !!postAuto
+    }
+}
+
 function syncFormulaToggleState(toggleSnap, currentText, currentAutoFormat) {
     var autoFmt = !!currentAutoFormat
-    if (!toggleSnap || !toggleSnap.active) {
-        return { active: false, preText: "", preAuto: autoFmt, postText: "", postAuto: autoFmt, autoFormat: autoFmt }
-    }
     var cur = String(currentText || "")
-    if (cur === String(toggleSnap.preText || "")) {
-        return {
-            active: true,
+    if (!toggleSnap || !toggleSnap.active) {
+        return { active: false, preText: "", preAuto: autoFmt, postText: "", postAuto: autoFmt, steps: [], cursor: 0, lastText: cur, autoFormat: autoFmt }
+    }
+    var steps = (toggleSnap.steps && toggleSnap.steps.length > 0)
+        ? toggleSnap.steps
+        : [{
             preText: String(toggleSnap.preText || ""),
             preAuto: !!toggleSnap.preAuto,
             postText: String(toggleSnap.postText || ""),
-            postAuto: !!toggleSnap.postAuto,
-            autoFormat: !!toggleSnap.preAuto
+            postAuto: !!toggleSnap.postAuto
+        }]
+    var cursor = (toggleSnap.cursor !== undefined && toggleSnap.cursor !== null)
+        ? Math.max(0, Math.min(Number(toggleSnap.cursor), steps.length))
+        : steps.length
+    var prevSeen = (toggleSnap.lastText !== undefined && toggleSnap.lastText !== null)
+        ? String(toggleSnap.lastText)
+        : null
+    var nextAuto = autoFmt
+    var nextCursor = cursor
+    if (cursor > 0) {
+        var undoStep = steps[cursor - 1]
+        if ((prevSeen === null || prevSeen === undoStep.postText) && cur === undoStep.preText) {
+            nextAuto = !!undoStep.preAuto
+            nextCursor = cursor - 1
         }
     }
-    if (cur === String(toggleSnap.postText || "")) {
-        return {
-            active: true,
-            preText: String(toggleSnap.preText || ""),
-            preAuto: !!toggleSnap.preAuto,
-            postText: String(toggleSnap.postText || ""),
-            postAuto: !!toggleSnap.postAuto,
-            autoFormat: !!toggleSnap.postAuto
+    if (nextCursor === cursor && cursor < steps.length) {
+        var redoStep = steps[cursor]
+        if ((prevSeen === null || prevSeen === redoStep.preText) && cur === redoStep.postText) {
+            nextAuto = !!redoStep.postAuto
+            nextCursor = cursor + 1
         }
     }
-    return { active: false, preText: "", preAuto: autoFmt, postText: "", postAuto: autoFmt, autoFormat: autoFmt }
+    var refIdx = nextCursor > 0 ? (nextCursor - 1) : 0
+    var refStep = steps[refIdx]
+    return {
+        active: true,
+        preText: refStep.preText,
+        preAuto: refStep.preAuto,
+        postText: refStep.postText,
+        postAuto: refStep.postAuto,
+        steps: steps,
+        cursor: nextCursor,
+        lastText: cur,
+        autoFormat: nextAuto
+    }
 }
