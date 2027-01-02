@@ -92,6 +92,48 @@ Canvas {
                 ctx.fillText(label, x, y)
             }
         }
+
+        // Draw text annotations
+        if (primitives.texts) {
+            ctx.textBaseline = "top"
+            for (let ti = 0; ti < primitives.texts.length; ti++) {
+                const t = primitives.texts[ti]
+                const tx = centerX + (t.x - midX) * effScale * 40
+                const ty = centerY + (t.y - midY) * effScale * 40
+                const fam = (t.fontFamily && t.fontFamily.length > 0) ? t.fontFamily : (draftFontFamily || "Arial")
+                const safeFam = '"' + String(fam).replace(/["\\]/g, "") + '", sans-serif'
+                const pt = (t.fontSize && t.fontSize > 0) ? t.fontSize : (draftFontSize > 0 ? draftFontSize : 10)
+                const px = Math.max(5, pt * previewScale)
+                ctx.font = (t.italic ? "italic " : "") + (t.bold ? "bold " : "") + px + "px " + safeFam
+                const col = (!draftMonochrome && t.color && t.color.length > 0) ? t.color : "#000000"
+                ctx.fillStyle = col
+                ctx.strokeStyle = col
+                ctx.textAlign = "left"
+                const lines = String(t.content).split("\n")
+                let maxW = 0
+                const widths = []
+                for (let li = 0; li < lines.length; li++) {
+                    const lw = ctx.measureText(lines[li]).width
+                    widths.push(lw)
+                    if (lw > maxW) maxW = lw
+                }
+                for (let li = 0; li < lines.length; li++) {
+                    const lw = widths[li]
+                    let lx = tx
+                    if (t.align === "center") lx = tx + (maxW - lw) * 0.5
+                    else if (t.align === "right") lx = tx + (maxW - lw)
+                    const ly = ty + li * px * 1.25
+                    ctx.fillText(lines[li], lx, ly)
+                    if (t.underline && lw > 0) {
+                        ctx.lineWidth = Math.max(1, px * 0.07)
+                        ctx.beginPath()
+                        ctx.moveTo(lx, ly + px * 1.08)
+                        ctx.lineTo(lx + lw, ly + px * 1.08)
+                        ctx.stroke()
+                    }
+                }
+            }
+        }
     }
     
     onWidthChanged: requestPaint()

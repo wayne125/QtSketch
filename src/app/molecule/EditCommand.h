@@ -14,6 +14,7 @@ struct EditCommand {
     std::function<void()> execute;
     std::function<void()> invert;
     bool affectsChemistry = true;
+    bool biopolymerAuthoritative = false;
     // Optional, asked once right after the first execute. False means the edit left the document
     // as it was: it is inverted and not recorded, and the redo steps stay.
     std::function<bool()> changed;

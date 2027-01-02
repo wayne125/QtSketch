@@ -124,6 +124,34 @@ Item {
             // in ChemCanvas.qml).
             if (canvas.currentTool === "SELECT" || canvas.currentTool === "SELECT_FRAGMENT"
                     || canvas.currentTool === "SELECT_RING" || canvas.currentTool === "SELECT_CHAIN") {
+                if (canvas.selectedTextId >= 0 && !canvas.isEditingText) {
+                    const tbox = canvas.selectedTextBBoxCanvas()
+                    if (tbox) {
+                        const pad = 4
+                        const bx = tbox.minX - pad
+                        const by = tbox.minY - pad
+                        const bw = (tbox.maxX - tbox.minX) + pad * 2
+                        const bh = (tbox.maxY - tbox.minY) + pad * 2
+                        ctx.fillStyle = "#100067C0"
+                        ctx.fillRect(bx, by, bw, bh)
+                        ctx.strokeStyle = Theme.accent
+                        ctx.lineWidth = 1.5
+                        ctx.setLineDash([4, 3])
+                        ctx.strokeRect(bx, by, bw, bh)
+                        ctx.setLineDash([])
+                        const sz = 3.5
+                        ctx.fillStyle = Theme.surface
+                        ctx.strokeStyle = Theme.accent
+                        ctx.lineWidth = 1
+                        const corners = [
+                            [bx, by], [bx + bw, by], [bx + bw, by + bh], [bx, by + bh]
+                        ]
+                        for (let ci = 0; ci < corners.length; ci++) {
+                            ctx.fillRect(corners[ci][0] - sz, corners[ci][1] - sz, sz * 2, sz * 2)
+                            ctx.strokeRect(corners[ci][0] - sz, corners[ci][1] - sz, sz * 2, sz * 2)
+                        }
+                    }
+                }
                 const bbox = canvas.selectionBBoxCanvas()
                 if (bbox) {
                     ctx.strokeStyle = Theme.selectionOverlayStrong

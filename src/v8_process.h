@@ -14,7 +14,9 @@
 #include "app/molecule/ProjectFile.h"
 
 class MSFacade;
+class BiopolymerWorkspace;
 Q_MOC_INCLUDE("app/ms/MSFacade.h")
+Q_MOC_INCLUDE("app/molecule/BiopolymerWorkspace.h")
 
 class V8Process : public QObject {
     Q_OBJECT
@@ -28,7 +30,12 @@ class V8Process : public QObject {
     // changes, undo, redo, or a project load -- every one of those already funnels
     // through applyLocalState(), which emits bondLengthChanged().
     Q_PROPERTY(double bondLength READ bondLength NOTIFY bondLengthChanged)
+    Q_PROPERTY(QString docFontFamily READ docFontFamily NOTIFY drawingStyleChanged)
+    Q_PROPERTY(int docFontSize READ docFontSize NOTIFY drawingStyleChanged)
+    Q_PROPERTY(bool docMonochrome READ docMonochrome NOTIFY drawingStyleChanged)
     Q_PROPERTY(MSFacade* ms READ ms CONSTANT)
+    Q_PROPERTY(BiopolymerWorkspace* bio READ bio CONSTANT)
+    Q_PROPERTY(double chemistryRevision READ chemistryRevision NOTIFY primitivesChanged)
 
 public:
     // Every document runs on DocumentState; there is no other engine.
@@ -44,7 +51,13 @@ public:
     QVariantMap overlayState() const { return m_overlayState; }
     void setOverlayState(const QVariantMap& state);
     double bondLength() const;
+    QString docFontFamily() const;
+    int docFontSize() const;
+    bool docMonochrome() const;
     MSFacade* ms() const;
+    BiopolymerWorkspace* bio() const;
+    DocumentState* docState() { return m_docState.get(); }
+    void refreshState() { applyLocalState(); }
 
     Q_INVOKABLE void init();
     Q_INVOKABLE void loadMol(const QString& molfile);
@@ -79,12 +92,15 @@ public:
     Q_INVOKABLE void requestStructure(const QString& fmt, const QString& reqId);
     Q_INVOKABLE void requestSelectionStructure(const QString& reqId);
     Q_INVOKABLE void requestSerialize(const QString& reqId);
+    Q_INVOKABLE void requestScopedSerialize(const QString& reqId);
+    Q_INVOKABLE int scopeStructureCount() const;
+    Q_INVOKABLE QVariantList scopeStructureMolfiles(bool forNaming) const;
+    Q_INVOKABLE void placeStructureAnnotations(const QString& kind, const QVariantList& items);
+    Q_INVOKABLE QString applyPendingJobResult(const QString& kind, const QString& molfile); // "applied" | "whole_doc_fallback" | "canceled" | "failed" | "unmanaged"
+    Q_INVOKABLE void clearPendingJob(const QString& kind);
+    Q_INVOKABLE QString applyScopedCheckIssues(const QString& jsonMap); // "applied" | "whole_doc_fallback" | "canceled" | "no_scope"
+    Q_INVOKABLE QVariantList pendingCleanIndices() const;
     Q_INVOKABLE void requestMolfileForNaming(const QString& reqId);
-    // Selection-scoped variant: names only the currently selected fragment
-    // (ChemDraw's "Structure to Name" behavior -- selection required, only
-    // the selection is named, not the whole document). Emits structureReady
-    // with an empty string if the selection is empty.
-    Q_INVOKABLE void requestMolfileForNamingSelection(const QString& reqId);
     Q_INVOKABLE QString getStructure(const QString& fmt);
     Q_INVOKABLE QString serializeMol();
     Q_INVOKABLE QString getMolfileForNaming();
@@ -143,12 +159,20 @@ public:
     Q_INVOKABLE void transformSelection(const QString& mode);
     Q_INVOKABLE void addChain(double x1, double y1, double x2, double y2);
     Q_INVOKABLE void addText(const QString& content, double x, double y, bool bold = false, bool italic = false);
+    Q_INVOKABLE int addTextStyled(const QString& content, double x, double y, const QVariantMap& style = QVariantMap());
     Q_INVOKABLE void updateText(int id, const QString& content, bool bold = false, bool italic = false);
+    Q_INVOKABLE void updateTextStyled(int id, const QString& content, const QVariantMap& style);
+    Q_INVOKABLE void setTextStyle(int id, const QVariantMap& stylePatch);
+    Q_INVOKABLE void moveText(int id, double x, double y);
     Q_INVOKABLE void deleteText(int id);
+    Q_INVOKABLE void setDefaultFontStyle(const QString& fontFamily, int fontSize);
     Q_INVOKABLE void addImage(const QString& base64DataUri, double cx, double cy, double halfW, double halfH);
     Q_INVOKABLE void deleteImage(int id);
 
     Q_INVOKABLE void setStereoDescriptors(const QString& jsonMap);
+    Q_INVOKABLE bool invertStereo();
+    Q_INVOKABLE bool assignStereoGroup(const QString& type, int groupId);
+    Q_INVOKABLE QString analyzeReactionJson() const;
 
     Q_INVOKABLE void setCheckIssues(const QString& jsonMap);
 
@@ -168,6 +192,8 @@ public:
     // Project file serialization
     Q_INVOKABLE void requestProjectSerialization(const QString& reqId);
     Q_INVOKABLE bool loadProject(const QUrl& fileUrl);
+    Q_INVOKABLE QVariantMap loadProjectWithDiagnostics(const QUrl& fileUrl);
+    Q_INVOKABLE int recoverChemistryToNewTab(const QUrl& fileUrl);
     Q_INVOKABLE bool saveProject(const QUrl& fileUrl);
     Q_INVOKABLE void setDirty(bool dirty);
     // dirty, canUndo, canRedo and showExplicitH now, for a canvas that is created after the
@@ -199,7 +225,9 @@ signals:
     void selectionChanged();
     void overlayStateChanged();
     void bondLengthChanged();
+    void drawingStyleChanged();
     void structureReady(const QString& reqId, const QString& data);
+    void statusMessage(const QString& message);
     void errorOccurred(const QString& error);
 
 private:
@@ -228,9 +256,28 @@ private:
                                   // _sdfBatchRecords (40-serialize.js). Chemistry/Indigo work is
                                   // already fully implemented and tested in SdfBatch itself.
 
+    enum class PendingMode {
+        WholeDoc,
+        SelectionSplice,
+        Coordinate
+    };
+    struct PendingScope {
+        PendingMode mode = PendingMode::WholeDoc;
+        quint64 editRevision = 0;
+        bool canceled = false;
+        QList<StructureInfo> structures;
+        QList<AtomId> atomOrder;
+        QList<BondId> bondOrder;
+        std::optional<DocumentState::CoordinateJob> coord;
+        bool isSelectionClean = false;
+    };
+    void cancelPendingJobs();
+    QHash<QString, PendingScope> m_pendingScope;
+
     QVariantMap m_primitives;
     QVariantMap m_selection;
     QVariantMap m_overlayState;
     MSFacade* m_ms = nullptr;
+    BiopolymerWorkspace* m_bio = nullptr;
     double getLargestEmptyAngle(const QVariant& atomId, const QVariantMap& primitives);
 };

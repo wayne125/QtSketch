@@ -11,6 +11,10 @@
 #include <QPainter>
 #include <QPageSize>
 #include <QPageLayout>
+#include <QQuickTextDocument>
+#include <QTextCursor>
+#include <QTextDocument>
+#include <algorithm>
 
 namespace {
 // handleDragEnd (Q_INVOKABLE, no arguments) has no access to screen-space
@@ -225,4 +229,20 @@ bool AppController::exportPdf(const QUrl &imageUrl, const QUrl &pdfUrl,
                     scaled.width(), scaled.height());
     painter.drawImage(centered, img);
     return painter.end();
+}
+
+void AppController::replaceTextRange(QQuickTextDocument* quickDoc, int start, int end,
+                                     const QString& replacement) const {
+    if (!quickDoc) return;
+    QTextDocument* doc = quickDoc->textDocument();
+    if (!doc) return;
+    const int maxPos = std::max(0, doc->characterCount() - 1);
+    const int s = std::clamp(start, 0, maxPos);
+    const int e = std::clamp(end, s, maxPos);
+    QTextCursor cursor(doc);
+    cursor.beginEditBlock();
+    cursor.setPosition(s);
+    cursor.setPosition(e, QTextCursor::KeepAnchor);
+    cursor.insertText(replacement);
+    cursor.endEditBlock();
 }

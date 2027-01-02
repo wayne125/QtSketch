@@ -4,6 +4,7 @@
 #include <QPolygonF>
 #include <QPainterPath>
 #include <QStringList>
+#include <QColor>
 #include <QFontDatabase>
 #include <QDebug>
 #include <QFile>
@@ -13,6 +14,19 @@
 #include "molecule/RenderPrimitives.h"
 
 namespace {
+    QFont resolveTextPrimFont(const TextPrim& text, const DrawingStyle& style) {
+        const QString family = !text.fontFamily.isEmpty() ? text.fontFamily : style.fontFamily;
+        const double pt = (std::isfinite(text.fontSize) && text.fontSize > 0.0)
+            ? text.fontSize
+            : static_cast<double>(style.fontSize > 0 ? style.fontSize : 10);
+        QFont font(family);
+        font.setPointSizeF(pt);
+        font.setBold(text.bold);
+        font.setItalic(text.italic);
+        font.setUnderline(text.underline);
+        return font;
+    }
+
     // Constants for rendering
     const double kMmPerInch = 25.4;
     const double kPtsPerInch = 72.0;
@@ -290,6 +304,11 @@ bool RenderScene::build(const RenderPrimitives& prims,
             includeBox(atom.x + at.x(), atom.y + at.y(),
                        m_mapFontMetrics.size(Qt::TextSingleLine, QString::number(atom.aam)));
         }
+        if ((atom.stereoType == 2 || atom.stereoType == 3) && !atom.stereoLabel.isEmpty()) {
+            const QPointF at = stereoLabelOffsetPt(atom) * ptToModelUnits;
+            includeBox(atom.x + at.x(), atom.y + at.y(),
+                       m_mapFontMetrics.size(Qt::TextSingleLine, atom.stereoLabel));
+        }
         if (atom.isRGroup) {
             const double radius = kRGroupCircleRadius * 0.5;
             includeRect(atom.x - radius, atom.y - radius, atom.x + radius, atom.y + radius);
@@ -316,20 +335,33 @@ bool RenderScene::build(const RenderPrimitives& prims,
         // Left/top anchored, one line per '\n' at 1.25x the font size (matches LabelLayer.qml).
         const QStringList lines = text.content.split(QLatin1Char('\n'));
         double maxWidthPt = 0.0;
-        // Measured with the face that paintTexts uses, so a wide italic line is not clipped.
-        QFont italicFont = text.bold ? m_boldFont : m_regularFont;
-        italicFont.setItalic(true);
-        const QFontMetricsF italicMetrics(italicFont, &pointDevice);
+        const QFont textFont = resolveTextPrimFont(text, m_drawingStyle);
+        const QFontMetricsF fm(textFont, &pointDevice);
         for (const QString& line : lines) {
-            const double widthPt = text.italic ? italicMetrics.size(Qt::TextSingleLine, line).width()
-                                               : measureText(line, text.bold).width();
+            const double widthPt = std::max(fm.horizontalAdvance(line),
+                                            fm.size(Qt::TextSingleLine, line).width());
             maxWidthPt = std::max(maxWidthPt, widthPt);
         }
-        const double lineStepPt = m_regularFont.pointSizeF() * 1.25;
-        const double heightPt = (lines.size() - 1) * lineStepPt + m_regularFontMetrics.height();
-        // Extra 2 pt of width covers italic overhang.
-        includeRect(text.x, text.y,
-                    text.x + (maxWidthPt + 2.0) * ptToModelUnits,
+        double minLeftPt = 0.0;
+        double maxRightPt = maxWidthPt;
+        for (const QString& line : lines) {
+            if (line.isEmpty()) continue;
+            const double advPt = fm.horizontalAdvance(line);
+            double lineOriginXPt = 0.0;
+            if (text.align == QLatin1String("center")) {
+                lineOriginXPt = (maxWidthPt - advPt) * 0.5;
+            } else if (text.align == QLatin1String("right")) {
+                lineOriginXPt = maxWidthPt - advPt;
+            }
+            const QRectF br = fm.boundingRect(line);
+            minLeftPt = std::min(minLeftPt, lineOriginXPt + br.left());
+            maxRightPt = std::max(maxRightPt, lineOriginXPt + std::max(advPt, br.right()));
+        }
+        const double lineStepPt = textFont.pointSizeF() * 1.25;
+        const double heightPt = (lines.size() - 1) * lineStepPt + fm.height();
+        // Include negative left bearing and right overhang (accounting for alignment).
+        includeRect(text.x + minLeftPt * ptToModelUnits, text.y,
+                    text.x + (maxRightPt + 2.0) * ptToModelUnits,
                     text.y + heightPt * ptToModelUnits);
     }
     for (const ImagePrim& img : m_prims.images) {
@@ -675,14 +707,14 @@ void RenderScene::paintAtoms(QPainter* painter, double ptToModel) const {
         }
 
         if (atom.aam > 0) {
-            // Atom-map number, small and beside the atom. R/S labels and attachment-point marks
-            // are editing aids and are left out of an export.
+            // Atom-map number, small and beside the atom.
             painter->save();
             painter->setPen(monochrome ? QColor(Qt::black) : QColor(QStringLiteral("#B7540A"))); // Theme.badgeAam
             drawLabel(painter, m_mapFont, pos, QString::number(atom.aam),
                       Qt::AlignHCenter | Qt::AlignVCenter, mapNumberOffsetPt(atom));
             painter->restore();
         }
+        paintStereoGroupLabel(painter, atom, monochrome);
 
         if (atom.radical > 0) {
             painter->save();
@@ -708,8 +740,35 @@ void RenderScene::paintAtoms(QPainter* painter, double ptToModel) const {
     }
 }
 
-QPointF RenderScene::mapNumberOffsetPt(const AtomPrim& atom) const {
-    // The number goes into the widest gap between the bonds, where it touches neither of them.
+QPointF RenderScene::stereoLabelOffsetPt(const AtomPrim& atom) const {
+    const QSizeF sz = m_mapFontMetrics.size(Qt::TextSingleLine, atom.stereoLabel);
+    const double basePt = std::max(sz.width(), sz.height()) * 0.55 + m_regularFontMetrics.height() * 0.45 + 2.0;
+    QPointF base = mapNumberOffsetPt(atom);
+    const double len = std::hypot(base.x(), base.y());
+    if (atom.aam > 0 && len > 1e-6) {
+        // The map number takes the widest gap. Treat it as one more obstacle and put the
+        // stereo group marker into the widest gap that is left, so it touches neither a bond
+        // nor the number.
+        QList<double> angles = bondAnglesAt(atom);
+        angles.append(std::atan2(base.y(), base.x()));
+        return widestGapDirection(angles) * basePt;
+    }
+    if (len > 1e-6) {
+        return QPointF(base.x() / len * basePt, base.y() / len * basePt);
+    }
+    return QPointF(0.0, basePt);
+}
+
+void RenderScene::paintStereoGroupLabel(QPainter* painter, const AtomPrim& atom, bool monochrome) const {
+    if ((atom.stereoType != 2 && atom.stereoType != 3) || atom.stereoLabel.isEmpty()) return;
+    painter->save();
+    painter->setPen(monochrome ? QColor(Qt::black) : QColor(QStringLiteral("#005FB8")));
+    drawLabel(painter, m_mapFont, QPointF(atom.x, atom.y), atom.stereoLabel,
+              Qt::AlignHCenter | Qt::AlignVCenter, stereoLabelOffsetPt(atom));
+    painter->restore();
+}
+
+QList<double> RenderScene::bondAnglesAt(const AtomPrim& atom) const {
     QList<double> angles;
     for (const BondPrim& bond : m_prims.bonds) {
         const bool begins = bond.begin == atom.id && !bond.beginIsSgroup;
@@ -724,7 +783,12 @@ QPointF RenderScene::mapNumberOffsetPt(const AtomPrim& atom) const {
             }
         }
     }
-    const QPointF dir = widestGapDirection(angles);
+    return angles;
+}
+
+QPointF RenderScene::mapNumberOffsetPt(const AtomPrim& atom) const {
+    // The number goes into the widest gap between the bonds, where it touches neither of them.
+    const QPointF dir = widestGapDirection(bondAnglesAt(atom));
     const QSizeF number = m_mapFontMetrics.size(Qt::TextSingleLine, QString::number(atom.aam));
     const double gapPt = 2.0;
 
@@ -976,23 +1040,46 @@ void RenderScene::paintSGroups(QPainter* painter, double ptToModel) const {
 
 void RenderScene::paintTexts(QPainter* painter) const {
     if (m_prims.texts.isEmpty()) return;
-    
+
+    QImage pointDevice(1, 1, QImage::Format_ARGB32);
+    pointDevice.setDotsPerMeterX(qRound(kPtsPerInch / 0.0254));
+    pointDevice.setDotsPerMeterY(qRound(kPtsPerInch / 0.0254));
+
     for (const TextPrim& text : m_prims.texts) {
         painter->save();
-        
-        QFont font = text.bold ? m_boldFont : m_regularFont;
-        if (text.italic) {
-            font.setItalic(true);
+
+        const QFont font = resolveTextPrimFont(text, m_drawingStyle);
+        QColor penColor = Qt::black;
+        if (!m_drawingStyle.monochrome && !text.color.isEmpty()) {
+            const QColor custom(text.color);
+            if (custom.isValid()) penColor = custom;
         }
-        painter->setPen(Qt::black);
-        // Left/top anchored like the canvas; lines are 1.25x the font size apart.
+        painter->setPen(penColor);
+
         const QStringList lines = text.content.split(QLatin1Char('\n'));
+        const QFontMetricsF ptFm(font, &pointDevice);
+        double maxWidthPt = 0.0;
+        for (const QString& line : lines) {
+            const double widthPt = std::max(ptFm.horizontalAdvance(line),
+                                            ptFm.size(Qt::TextSingleLine, line).width());
+            maxWidthPt = std::max(maxWidthPt, widthPt);
+        }
+        // Top-left box anchored at (text.x, text.y); lines are 1.25x the font size apart.
         const double lineStepPt = font.pointSizeF() * 1.25;
+        Qt::Alignment hAlign = Qt::AlignLeft;
+        double alignOffsetXPt = 0.0;
+        if (text.align == QLatin1String("center")) {
+            hAlign = Qt::AlignHCenter;
+            alignOffsetXPt = maxWidthPt * 0.5;
+        } else if (text.align == QLatin1String("right")) {
+            hAlign = Qt::AlignRight;
+            alignOffsetXPt = maxWidthPt;
+        }
         for (int i = 0; i < lines.size(); ++i) {
             drawLabel(painter, font, QPointF(text.x, text.y), lines[i],
-                      Qt::AlignLeft | Qt::AlignTop, QPointF(0, i * lineStepPt));
+                      hAlign | Qt::AlignTop, QPointF(alignOffsetXPt, i * lineStepPt));
         }
-        
+
         painter->restore();
     }
 }

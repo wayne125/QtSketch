@@ -318,7 +318,7 @@ private slots:
     void testCancelledTaskDoesNotStart() {
         DocumentState doc;
         BiopolymerWorkspace ws(doc);
-        ExportTask task(OperationId(1), ws, "fasta", doc.biopolymerState());
+        ExportTask task(OperationId(1), ws, "fasta", BiopolymerExportSnapshot::capture(doc.biopolymerState()));
         QSignalSpy startedSpy(&task, &AsyncTask::started);
         QSignalSpy finishedSpy(&task, &AsyncTask::finished);
         task.cancel();

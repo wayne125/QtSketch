@@ -19,6 +19,7 @@ public:
     void invert(EditableMolecule& molecule, BiopolymerState& bioState) override;
     QString description() const override;
     bool isValid() const override;
+    bool isQuarantinedForRelease1() const override { return true; }
     BiopolymerEditCommand* clone() const override;
     
 private:
@@ -40,6 +41,7 @@ public:
     void invert(EditableMolecule& molecule, BiopolymerState& bioState) override;
     QString description() const override;
     bool isValid() const override;
+    bool isQuarantinedForRelease1() const override { return true; }
     BiopolymerEditCommand* clone() const override;
     
 private:
@@ -58,6 +60,7 @@ public:
     void invert(EditableMolecule& molecule, BiopolymerState& bioState) override;
     QString description() const override;
     bool isValid() const override;
+    bool isQuarantinedForRelease1() const override { return true; }
     BiopolymerEditCommand* clone() const override;
     
 private:
@@ -80,6 +83,7 @@ public:
     void invert(EditableMolecule& molecule, BiopolymerState& bioState) override;
     QString description() const override;
     bool isValid() const override;
+    bool isQuarantinedForRelease1() const override { return true; }
     BiopolymerEditCommand* clone() const override;
     
 private:
@@ -101,6 +105,7 @@ public:
     void invert(EditableMolecule& molecule, BiopolymerState& bioState) override;
     QString description() const override;
     bool isValid() const override;
+    bool isQuarantinedForRelease1() const override { return true; }
     BiopolymerEditCommand* clone() const override;
     
 private:
@@ -119,6 +124,7 @@ public:
     void invert(EditableMolecule& molecule, BiopolymerState& bioState) override;
     QString description() const override;
     bool isValid() const override;
+    bool isQuarantinedForRelease1() const override { return true; }
     BiopolymerEditCommand* clone() const override;
     
 private:
@@ -143,6 +149,7 @@ public:
     void invert(EditableMolecule& molecule, BiopolymerState& bioState) override;
     QString description() const override;
     bool isValid() const override;
+    bool isQuarantinedForRelease1() const override { return true; }
     BiopolymerEditCommand* clone() const override;
     
 private:
@@ -164,6 +171,7 @@ public:
     void invert(EditableMolecule& molecule, BiopolymerState& bioState) override;
     QString description() const override;
     bool isValid() const override;
+    bool isQuarantinedForRelease1() const override { return true; }
     BiopolymerEditCommand* clone() const override;
     
 private:
@@ -183,6 +191,7 @@ public:
     void invert(EditableMolecule& molecule, BiopolymerState& bioState) override;
     QString description() const override;
     bool isValid() const override;
+    bool isQuarantinedForRelease1() const override { return true; }
     BiopolymerEditCommand* clone() const override;
     
 private:
@@ -206,6 +215,7 @@ public:
     void invert(EditableMolecule& molecule, BiopolymerState& bioState) override;
     QString description() const override;
     bool isValid() const override;
+    bool isQuarantinedForRelease1() const override { return true; }
     BiopolymerEditCommand* clone() const override;
     
 private:

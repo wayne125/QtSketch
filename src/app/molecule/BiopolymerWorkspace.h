@@ -2,583 +2,459 @@
 #ifndef BIOPOLYMERWORKSPACE_H
 #define BIOPOLYMERWORKSPACE_H
 
-// Biopolymer workspace management for synchronized sequence and chemistry views.
-//
-// Manages the relationship between:
-// 1. BiopolymerState - The semantic biopolymer model (chains, residues, mappings)
-// 2. EditableMolecule - The chemical structure (atoms, bonds)
-// 3. BiopolymerSequenceView - The sequence display (read-only visualization)
+// UI-thread biopolymer workspace and QAbstractListModel projection over
+// DocumentState (BiopolymerState + EditableMolecule).
 //
 // Provides:
-// - Synchronized selection between sequence and chemistry views
-// - Visibility synchronization (show/hide residues in both views)
-// - Placement and layout strategies for imported biopolymers
-// - Residue placement editing and 3D orientation support
-// - Automatic synchronization when either view changes
-//
-// Design principle: The workspace maintains consistency between the semantic
-// biopolymer model and the chemical structure. When one changes, the other is
-// updated to match.
+// - Single-chain virtualized residue projection (BiopolymerResidueListModel)
+//   preserving each chain's true PolymerType (no "A|GT" concatenation).
+// - Bidirectional canvas <-> sequence selection sync gated by mapping validity.
+// - Undoable 2D layout moves routed through DocumentState::executeCommand.
+// - QML-callable transactional M3 editing, import preview/commit (tab-level
+//   OpenAsNew via BiopolymerTabHost), and capability-guarded export helpers.
+// - No 3D coordinates, quaternions, secondary-structure prediction, or raw
+//   out-of-transaction molecule mutations.
 
-#include <QObject>
-#include <QList>
-#include <QSet>
+#include <QAbstractListModel>
 #include <QHash>
+#include <QList>
 #include <QMap>
+#include <QObject>
 #include <QPointF>
 #include <QRectF>
+#include <QSet>
+#include <QUrl>
 #include <QVariant>
-#include <QQuaternion>
-#include "BiopolymerState.h"
-#include "BiopolymerSequenceView.h"
+#include <QVariantList>
+#include <QVariantMap>
+#include <functional>
 
-// Forward declarations
+#include "BiopolymerState.h"
+
 class EditableMolecule;
 class DocumentState;
+class BiopolymerTabHost;
 
 // ========== Selection Types ==========
 
-// Selection scope for synchronization
 enum class SelectionScope {
-    Atom,           // Single atom
-    Bond,           // Single bond
-    Residue,        // Single residue (and its atoms)
-    Chain,          // Entire chain
-    MultipleResidues, // Multiple residues
-    Custom          // Custom selection
+    Atom,
+    Bond,
+    Residue,
+    Chain,
+    MultipleResidues,
+    Custom
 };
 
-// Selection event data
 struct BiopolymerSelectionEvent {
     SelectionScope scope = SelectionScope::Custom;
-    
-    // For atom selection
     QSet<AtomId> atomIds;
-    
-    // For bond selection
     QSet<BondId> bondIds;
-    
-    // For residue selection
     QSet<int> residueIds;
-    
-    // For chain selection
     QSet<int> chainIds;
-    
-    // Whether this is a programmatic selection (not user-initiated)
     bool isProgrammatic = false;
-    
-    // Check if selection is empty
+
     bool isEmpty() const;
-    
-    // Check if selection contains a specific atom
     bool containsAtom(AtomId atomId) const;
-    
-    // Check if selection contains a specific residue
     bool containsResidue(int residueId) const;
-    
-    // Check if selection contains a specific chain
     bool containsChain(int chainId) const;
-    
-    // Get all selected atoms
     QSet<AtomId> allAtoms() const;
-    
-    // Get all selected residues
     QSet<int> allResidues() const;
-    
-    // Get all selected chains
     QSet<int> allChains() const;
 
-    // Equality operators
     bool operator==(const BiopolymerSelectionEvent& other) const;
     bool operator!=(const BiopolymerSelectionEvent& other) const;
 };
 
 // ========== Visibility Types ==========
 
-// Visibility state for residues/chains
 struct BiopolymerVisibilityState {
-    // Per-chain visibility
     QMap<int, bool> chainVisible;
-    
-    // Per-residue visibility (overrides chain)
     QMap<int, bool> residueVisible;
-    
-    // Whether to show side chains
     bool showSideChains = true;
-    
-    // Whether to show backbone
     bool showBackbone = true;
-    
-    // Whether to show labels
     bool showLabels = true;
-    
-    // Check if a chain is visible
+
     bool isChainVisible(int chainId) const;
-    
-    // Check if a residue is visible
     bool isResidueVisible(int residueId) const;
-    
-    // Set chain visibility
     void setChainVisible(int chainId, bool visible);
-    
-    // Set residue visibility
     void setResidueVisible(int residueId, bool visible);
-    
-    // Reset to default (all visible)
     void reset();
 };
 
-// ========== Placement Strategies ==========
+// ========== 2D Placement Strategies ==========
 
-// Placement strategy for imported biopolymers
 enum class PlacementStrategy {
-    Snake,           // Linear snake layout (default)
-    Helix,           // Alpha-helix layout
-    Sheet,           // Beta-sheet layout
-    Circle,          // Circular layout
-    Custom,          // Custom user-defined layout
-    FromTemplate     // Use template positions
+    Snake,
+    Circle,
+    Custom,
+    FromTemplate
 };
 
-// Layout parameters
 struct LayoutParameters {
     PlacementStrategy strategy = PlacementStrategy::Snake;
-    
-    // For snake layout
     double bondLength = 1.5;
     double bondAngle = 120.0; // degrees
-    
-    // For helix layout
-    double helixRadius = 2.0;
-    double helixPitch = 3.6; // rise per turn
-    double helixStartAngle = 0.0;
-    
-    // For sheet layout
-    double sheetSpacing = 5.0;
-    
-    // For circle layout
     double circleRadius = 10.0;
     double circleStartAngle = 0.0;
-    
-    // General parameters
     double margin = 1.0;
     bool autoCenter = true;
 };
 
-// Residue placement information
 struct ResiduePlacement {
     int residueId = -1;
-    QPointF position;          // 2D position in the view
-    QPointF position3D;        // 3D position (if available)
-    QQuaternion orientation;   // 3D orientation
+    QPointF position; // 2D model position
     bool hasCustomPlacement = false;
-    
-    // Check if placement is valid
+
     bool isValid() const { return residueId != -1; }
 };
 
 // ========== Synchronization Options ==========
 
-// Options for workspace synchronization
 struct WorkspaceSyncOptions {
-    // Whether to synchronize selection
     bool syncSelection = true;
-    
-    // Whether to synchronize visibility
     bool syncVisibility = true;
-    
-    // Whether to synchronize layout
     bool syncLayout = true;
-    
-    // Whether to auto-center on changes
     bool autoCenter = true;
-    
-    // Whether to maintain selection during layout changes
     bool maintainSelectionOnLayout = true;
-    
-    // Whether to show synchronization indicators
     bool showSyncIndicators = false;
 };
 
 // ========== Workspace State ==========
 
-// Complete workspace state for serialization
 struct BiopolymerWorkspaceState {
-    // Selection state
     BiopolymerSelectionEvent selection;
-    
-    // Visibility state
     BiopolymerVisibilityState visibility;
-    
-    // Layout parameters
     LayoutParameters layoutParams;
-    
-    // Placement overrides
     QMap<int, ResiduePlacement> residuePlacements;
-    
-    // Synchronization options
     WorkspaceSyncOptions syncOptions;
-    
-    // Convert to JSON for serialization
+    int activeChainId = -1;
+    int anchorResidueId = -1;
+
     QMap<QString, QVariant> toJson() const;
-    
-    // Load from JSON
     static BiopolymerWorkspaceState fromJson(const QMap<QString, QVariant>& json);
 };
 
 // ========== Synchronization Event Types ==========
 
-// Event types for workspace changes
 enum class WorkspaceEventType {
-    SelectionChanged,    // Selection changed in one view
-    VisibilityChanged,   // Visibility changed
-    LayoutChanged,       // Layout changed
-    DataChanged,         // Underlying data changed (import, edit, etc.)
-    SyncRequested,       // Manual sync requested
-    ResetRequested       // Reset to default state
+    SelectionChanged,
+    VisibilityChanged,
+    LayoutChanged,
+    DataChanged,
+    SyncRequested,
+    ResetRequested
 };
 
-// Workspace event data
 struct WorkspaceEvent {
     WorkspaceEventType type = WorkspaceEventType::DataChanged;
     BiopolymerSelectionEvent selection;
     BiopolymerVisibilityState visibility;
     LayoutParameters layoutParams;
-    
-    // Source of the event
     QString source;
-    
-    // Timestamp
     quint64 timestamp = 0;
+};
+
+// ========== Virtualized Single-Chain Residue List Model ==========
+
+class BiopolymerResidueListModel : public QAbstractListModel {
+    Q_OBJECT
+public:
+    enum Roles {
+        ResidueIdRole = Qt::UserRole + 1,
+        ChainIdRole,
+        PositionRole,
+        SymbolRole,
+        AliasRole,
+        MonomerClassRole,
+        PolymerTypeRole,
+        IsValidRole,
+        InvalidityReasonRole,
+        IsSelectedRole,
+        IsAnchorRole,
+        AtomCountRole
+    };
+
+    struct Row {
+        int residueId = -1;
+        int chainId = -1;
+        int position = 0;
+        QString symbol;
+        QString alias;
+        QString monomerClass;
+        QString polymerType;
+        bool isValid = true;
+        QString invalidityReason;
+        bool isSelected = false;
+        bool isAnchor = false;
+        int atomCount = 0;
+    };
+
+    explicit BiopolymerResidueListModel(QObject* parent = nullptr);
+
+    int rowCount(const QModelIndex& parent = QModelIndex()) const override;
+    QVariant data(const QModelIndex& index, int role = Qt::DisplayRole) const override;
+    QHash<int, QByteArray> roleNames() const override;
+
+    void setRows(QList<Row> rows);
+    void updateSelection(const QSet<int>& selectedResidueIds, int anchorResidueId);
+    int indexOfResidue(int residueId) const;
+    int residueIdAt(int row) const;
+    const QList<Row>& rows() const { return m_rows; }
+
+private:
+    QList<Row> m_rows;
 };
 
 // ========== Main Workspace Class ==========
 
-// Callback types for workspace events
 using WorkspaceEventCallback = std::function<void(const WorkspaceEvent&)>;
 using SelectionChangedCallback = std::function<void(const BiopolymerSelectionEvent&)>;
 using VisibilityChangedCallback = std::function<void(const BiopolymerVisibilityState&)>;
 
-// Main biopolymer workspace class
 class BiopolymerWorkspace : public QObject {
     Q_OBJECT
 
+    Q_PROPERTY(BiopolymerResidueListModel* residueModel READ residueModel CONSTANT)
+    Q_PROPERTY(bool hasBiopolymer READ hasBiopolymerData NOTIFY workspaceChanged)
+    Q_PROPERTY(bool isFullyValid READ isFullyValid NOTIFY workspaceChanged)
+    Q_PROPERTY(bool activeChainValid READ activeChainValid NOTIFY workspaceChanged)
+    Q_PROPERTY(bool canSynchronize READ canSynchronize NOTIFY workspaceChanged)
+    Q_PROPERTY(QString statusState READ statusState NOTIFY workspaceChanged)
+    Q_PROPERTY(QString statusText READ statusText NOTIFY workspaceChanged)
+    Q_PROPERTY(QVariantList chains READ chains NOTIFY workspaceChanged)
+    Q_PROPERTY(int activeChainId READ activeChainId WRITE setActiveChainId NOTIFY workspaceChanged)
+    Q_PROPERTY(QString activeChainName READ activeChainName NOTIFY workspaceChanged)
+    Q_PROPERTY(QString activePolymerType READ activePolymerType NOTIFY workspaceChanged)
+    Q_PROPERTY(QString activeDirectionLabel READ activeDirectionLabel NOTIFY workspaceChanged)
+    Q_PROPERTY(int activeResidueCount READ activeResidueCount NOTIFY workspaceChanged)
+    Q_PROPERTY(QVariantList validMonomerSymbols READ validMonomerSymbols NOTIFY workspaceChanged)
+    Q_PROPERTY(QVariantList selectedResidueIds READ selectedResidueIds NOTIFY selectionChanged)
+    Q_PROPERTY(int selectedCount READ selectedCount NOTIFY selectionChanged)
+    Q_PROPERTY(int anchorPosition1Based READ anchorPosition1Based NOTIFY selectionChanged)
+    Q_PROPERTY(QVariantMap inspectorData READ inspectorData NOTIFY inspectorChanged)
+    Q_PROPERTY(QVariantList validationIssues READ validationIssues NOTIFY workspaceChanged)
+    Q_PROPERTY(qulonglong exportEditRevision READ exportEditRevision NOTIFY workspaceChanged)
+
 public:
-    // Constructor
-    BiopolymerWorkspace(DocumentState& document, QObject* parent = nullptr);
-    ~BiopolymerWorkspace();
-    
+    explicit BiopolymerWorkspace(DocumentState& document, QObject* parent = nullptr);
+    ~BiopolymerWorkspace() override;
+
+    // ========== Host Wiring ==========
+
+    void setHostSyncCallback(std::function<void(const QString& resultTag)> cb);
+    void setTabHost(BiopolymerTabHost* host);
+    BiopolymerTabHost* tabHost() const { return m_tabHost; }
+
     // ========== Initialization ==========
-    
-    // Initialize the workspace
+
     void initialize();
-    
-    // Reset the workspace to default state
     void reset();
-    
+
+    // ========== QML Projection Getters ==========
+
+    BiopolymerResidueListModel* residueModel() const { return m_residueModel; }
+    bool hasBiopolymerData() const;
+    bool isFullyValid() const;
+    bool activeChainValid() const;
+    bool canSynchronize() const;
+    QString statusState() const;
+    QString statusText() const;
+    QVariantList chains() const;
+    int activeChainId() const { return m_activeChainId; }
+    void setActiveChainId(int chainId);
+    QString activeChainName() const;
+    QString activePolymerType() const;
+    QString activeDirectionLabel() const;
+    int activeResidueCount() const;
+    QVariantList validMonomerSymbols() const;
+    QVariantList selectedResidueIds() const;
+    int selectedCount() const { return m_selection.residueIds.size(); }
+    int anchorPosition1Based() const;
+    QVariantMap inspectorData() const;
+    QVariantList validationIssues() const;
+    qulonglong exportEditRevision() const;
+
+    // ========== QML Actions ==========
+
+    Q_INVOKABLE void selectPosition(int pos1Based, bool shiftHeld = false, bool ctrlHeld = false);
+    Q_INVOKABLE void selectResidueById(int residueId, bool shiftHeld = false, bool ctrlHeld = false);
+    Q_INVOKABLE void selectActiveChain();
+    Q_INVOKABLE void clearWorkspaceSelection();
+    Q_INVOKABLE int goToPosition(int pos1Based);
+
+    Q_INVOKABLE QVariantMap createChainWithSequence(const QString& name,
+                                                    const QString& polymerTypeStr,
+                                                    const QString& sequenceText);
+    Q_INVOKABLE bool renameActiveChain(const QString& newName);
+    Q_INVOKABLE bool removeActiveChain();
+
+    Q_INVOKABLE QVariantMap insertResidueAt(int insertPos1Based, const QString& symbol);
+    Q_INVOKABLE QVariantMap replaceSelectedRange(const QString& newSequenceText);
+    Q_INVOKABLE QVariantMap deleteSelectedRange();
+
+    Q_INVOKABLE QVariantMap previewImportDraft(const QString& text,
+                                               const QString& formatName,
+                                               const QString& fallbackPolymerType);
+    Q_INVOKABLE QVariantMap commitImport(const QString& text,
+                                         const QString& formatName,
+                                         const QString& fallbackPolymerType,
+                                         const QString& mode);
+
+    Q_INVOKABLE QVariantMap assessExport(const QString& formatName);
+    Q_INVOKABLE QVariantMap runExport(const QString& formatName, bool forceSimplification = false);
+    Q_INVOKABLE QVariantMap previewVectorSvg(bool includeNumbering = true,
+                                             bool includeDirection = true,
+                                             bool includeLegends = true,
+                                             bool monochrome = false);
+    Q_INVOKABLE QVariantMap exportVectorToFile(const QUrl& fileUrl,
+                                               const QString& formatName,
+                                               bool includeNumbering = true,
+                                               bool includeDirection = true,
+                                               bool includeLegends = true,
+                                               bool monochrome = false);
+
     // ========== Synchronization Control ==========
-    
-    // Enable/disable synchronization
+
     void setSynchronizationEnabled(bool enabled);
     bool isSynchronizationEnabled() const;
-    
-    // Set synchronization options
     void setSyncOptions(const WorkspaceSyncOptions& options);
     WorkspaceSyncOptions syncOptions() const;
-    
-    // Force a full synchronization
     void synchronize();
-    
+
     // ========== Selection Management ==========
-    
-    // Set selection in the workspace
+
     void setSelection(const BiopolymerSelectionEvent& selection);
-    
-    // Get current selection
     BiopolymerSelectionEvent selection() const;
-    
-    // Select a residue
     void selectResidue(int residueId);
-    
-    // Select multiple residues
     void selectResidues(const QSet<int>& residueIds);
-    
-    // Select a chain
     void selectChain(int chainId);
-    
-    // Select all residues
     void selectAll();
-    
-    // Clear selection
     void clearSelection();
-    
-    // Select residues corresponding to atom selection
     void selectResiduesFromAtoms(const QSet<AtomId>& atomIds);
-    
-    // Select atoms corresponding to residue selection
     QSet<AtomId> selectAtomsFromResidues(const QSet<int>& residueIds) const;
-    
+
     // ========== Selection Synchronization ==========
-    
-    // Synchronize selection from biopolymer to chemistry
+
     void syncSelectionToChemistry();
-    
-    // Synchronize selection from chemistry to biopolymer
     void syncSelectionFromChemistry();
-    
-    // Synchronize selection bidirectionally
     void syncSelection();
-    
+
     // ========== Visibility Management ==========
-    
-    // Set visibility state
+
     void setVisibility(const BiopolymerVisibilityState& visibility);
-    
-    // Get current visibility state
     BiopolymerVisibilityState visibility() const;
-    
-    // Show/hide a chain
     void setChainVisible(int chainId, bool visible);
-    
-    // Show/hide a residue
     void setResidueVisible(int residueId, bool visible);
-    
-    // Show/hide all chains
     void setAllChainsVisible(bool visible);
-    
-    // Show/hide all residues
     void setAllResiduesVisible(bool visible);
-    
-    // Toggle side chain visibility
     void toggleSideChains();
-    
-    // Toggle backbone visibility
     void toggleBackbone();
-    
-    // Toggle labels
     void toggleLabels();
-    
-    // ========== Visibility Synchronization ==========
-    
-    // Synchronize visibility from biopolymer to chemistry
     void syncVisibilityToChemistry();
-    
-    // Synchronize visibility from chemistry to biopolymer
     void syncVisibilityFromChemistry();
-    
-    // Synchronize visibility bidirectionally
     void syncVisibility();
-    
-    // ========== Layout Management ==========
-    
-    // Set layout parameters
+
+    // ========== 2D Layout Management ==========
+
     void setLayoutParameters(const LayoutParameters& params);
-    
-    // Get current layout parameters
     LayoutParameters layoutParameters() const;
-    
-    // Set placement strategy
     void setPlacementStrategy(PlacementStrategy strategy);
-    
-    // Get current placement strategy
     PlacementStrategy placementStrategy() const;
-    
-    // Apply layout to the current biopolymer
     void applyLayout();
-    
-    // Apply layout to a specific chain
     void applyLayoutToChain(int chainId);
-    
-    // Layout a single residue
     void layoutResidue(int residueId);
-    
-    // Layout a range of residues
     void layoutResidueRange(int chainId, int startPosition, int endPosition);
-    
-    // ========== Residue Placement ==========
-    
-    // Set custom placement for a residue
+
     void setResiduePlacement(int residueId, const ResiduePlacement& placement);
-    
-    // Get residue placement
     ResiduePlacement residuePlacement(int residueId) const;
-    
-    // Reset residue placement to default
     void resetResiduePlacement(int residueId);
-    
-    // Set 2D position for a residue
     void setResiduePosition(int residueId, double x, double y);
-    
-    // Set 3D position for a residue
-    void setResiduePosition3D(int residueId, double x, double y, double z);
-    
-    // Set 3D orientation for a residue
-    void setResidueOrientation(int residueId, const QQuaternion& orientation);
-    
+
+    void applySnakeLayout();
+    void applyCircleLayout();
+    void applyCustomLayout(const QList<ResiduePlacement>& placements);
+    void applyTemplateLayout();
+
     // ========== Workspace State ==========
-    
-    // Get complete workspace state
+
     BiopolymerWorkspaceState state() const;
-    
-    // Restore workspace state
     void restoreState(const BiopolymerWorkspaceState& state);
-    
-    // Save state to JSON
     QMap<QString, QVariant> toJson() const;
-    
-    // Load state from JSON
     void fromJson(const QMap<QString, QVariant>& json);
-    
+
     // ========== Event Handling ==========
-    
-    // Register a callback for workspace events
+
     void registerEventCallback(const WorkspaceEventCallback& callback);
-    
-    // Register a callback for selection changes
     void registerSelectionChangedCallback(const SelectionChangedCallback& callback);
-    
-    // Register a callback for visibility changes
     void registerVisibilityChangedCallback(const VisibilityChangedCallback& callback);
-    
-    // Unregister all callbacks
     void unregisterAllCallbacks();
-    
+
     // ========== Utility Methods ==========
-    
-    // Check if workspace has biopolymer data
-    bool hasBiopolymerData() const;
-    
-    // Get the document
+
     DocumentState& document();
     const DocumentState& document() const;
-    
-    // Get the biopolymer state
     BiopolymerState& biopolymerState();
     const BiopolymerState& biopolymerState() const;
-    
-    // Get the molecule
     EditableMolecule& molecule();
     const EditableMolecule& molecule() const;
-    
-    // Get the sequence view
-    BiopolymerSequenceView& sequenceView();
-    const BiopolymerSequenceView& sequenceView() const;
-    
-    // Update sequence view from biopolymer state
-    void updateSequenceView();
-    
-    // Get bounding box of selected residues
+
     QRectF selectionBoundingBox() const;
-    
-    // Get bounding box of all biopolymer atoms
     QRectF biopolymerBoundingBox() const;
-    
-    // Center view on selection
     void centerOnSelection();
-    
-    // Center view on biopolymer
     void centerOnBiopolymer();
-    
-    // ========== Layout Strategies ==========
-    
-    // Apply snake layout
-    void applySnakeLayout();
-    
-    // Apply helix layout
-    void applyHelixLayout();
-    
-    // Apply sheet layout
-    void applySheetLayout();
-    
-    // Apply circle layout
-    void applyCircleLayout();
-    
-    // Apply custom layout
-    void applyCustomLayout(const QList<ResiduePlacement>& placements);
-    
-    // Apply layout from template positions
-    void applyTemplateLayout();
-    
-signals:
-    // Emitted when selection changes
-    void selectionChanged(const BiopolymerSelectionEvent& selection);
-    
-    // Emitted when visibility changes
-    void visibilityChanged(const BiopolymerVisibilityState& visibility);
-    
-    // Emitted when layout changes
-    void layoutChanged();
-    
-    // Emitted when workspace data changes
-    void dataChanged();
-    
-    // Emitted when synchronization completes
-    void synchronizationComplete();
-    
-private slots:
-    // Handle document changes
+
+public slots:
     void onDocumentChanged();
-    
+
+signals:
+    void workspaceChanged();
+    void selectionChanged(const BiopolymerSelectionEvent& selection);
+    void inspectorChanged();
+    void visibilityChanged(const BiopolymerVisibilityState& visibility);
+    void layoutChanged();
+    void dataChanged();
+    void synchronizationComplete();
+
 private:
-    // Reference to the document
     DocumentState& m_document;
-    
-    // Current selection
+    BiopolymerResidueListModel* m_residueModel = nullptr;
     BiopolymerSelectionEvent m_selection;
-    
-    // Current visibility state
     BiopolymerVisibilityState m_visibility;
-    
-    // Current layout parameters
     LayoutParameters m_layoutParams;
-    
-    // Custom residue placements
     QMap<int, ResiduePlacement> m_residuePlacements;
-    
-    // Synchronization options
     WorkspaceSyncOptions m_syncOptions;
-    
-    // Whether synchronization is enabled
     bool m_syncEnabled = true;
-    
-    // Event callbacks
+
+    int m_activeChainId = -1;
+    int m_anchorResidueId = -1;
+    bool m_inHostSync = false;
+    std::function<void(const QString& resultTag)> m_hostSyncCallback;
+    BiopolymerTabHost* m_tabHost = nullptr;
+
     QList<WorkspaceEventCallback> m_eventCallbacks;
     QList<SelectionChangedCallback> m_selectionCallbacks;
     QList<VisibilityChangedCallback> m_visibilityCallbacks;
-    
-    // Helper methods
-    
-    // Update sequence view from biopolymer state
-    void updateSequenceViewFromBiopolymer();
-    
-    // Update biopolymer state from sequence view (limited)
-    void updateBiopolymerFromSequenceView();
-    
-    // Convert residue IDs to atom IDs
+
+    void ensureValidActiveChain();
+    void rebuildResidueModel(bool forceReset = true);
+    void notifyHost(const QString& resultTag);
+    void refreshAfterWorkspaceEdit(int preferredChainId = -1, int focusPos1Based = -1);
+    QPair<int, int> selectedRangeInActiveChain() const;
+    bool contiguousSelectedRangeInActiveChain(int& outStart1Based, int& outEnd1Based, QString* outError = nullptr) const;
+
     QSet<AtomId> residueIdsToAtomIds(const QSet<int>& residueIds) const;
-    
-    // Convert atom IDs to residue IDs
     QSet<int> atomIdsToResidueIds(const QSet<AtomId>& atomIds) const;
-    
-    // Apply snake layout to a chain
+
+    void appendSnakeLayoutMoves(int chainId, QList<QPair<QList<AtomId>, QPointF>>& moves) const;
+    void appendCircleLayoutMoves(int chainId, QList<QPair<QList<AtomId>, QPointF>>& moves) const;
+    void appendLayoutMovesForChain(int chainId, QList<QPair<QList<AtomId>, QPointF>>& moves) const;
     void applySnakeLayoutToChain(int chainId);
-    
-    // Apply helix layout to a chain
-    void applyHelixLayoutToChain(int chainId);
-    
-    // Apply sheet layout to a chain
-    void applySheetLayoutToChain(int chainId);
-    
-    // Apply circle layout to a chain
     void applyCircleLayoutToChain(int chainId);
-    
-    // Emit selection changed signal
+    bool commitLayoutMoves(const QList<QPair<QList<AtomId>, QPointF>>& moves);
+
     void emitSelectionChanged(const BiopolymerSelectionEvent& selection);
-    
-    // Emit visibility changed signal
     void emitVisibilityChanged(const BiopolymerVisibilityState& visibility);
-    
-    // Notify all event callbacks
     void notifyEvent(const WorkspaceEvent& event);
 };
 

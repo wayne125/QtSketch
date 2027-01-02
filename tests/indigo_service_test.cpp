@@ -16,16 +16,17 @@
 #include <QGuiApplication>
 #include <QTimer>
 #include "app/IndigoService.h"
+#include "app/NameToStructure.h"
+#include "molecule/EditableMolecule.h"
 #include "indigo.h"
 
-static int g_pass = 0, g_fail = 0;
-#define CHECK(cond, name) do { \
-    if (cond) { ++g_pass; std::printf("[PASS] %s\n", name); } \
-    else { ++g_fail; std::printf("[FAIL] %s (line %d)\n", name, __LINE__); } \
-} while (0)
+#include "indigo_service_test_common.h"
+
+int g_pass = 0, g_fail = 0;
 
 // One service for the whole run, as in the app: its destructor closes the session of this thread.
-static IndigoService* g_service = nullptr;
+IndigoService* g_service = nullptr;
+unsigned long long g_testSession = 0;
 
 // Gross formula of the imported structure, or the error text.
 static QString import(const std::function<void(IndigoService&)>& start, bool* spread = nullptr,
@@ -90,7 +91,7 @@ static QString writeFile(const QTemporaryDir& dir, const char* name, const QByte
 }
 
 // Mean bond length, and the angle of the first bond in degrees, of a molfile record.
-static QPair<double, double> bondLengthAndAngle(const QString& molfile) {
+QPair<double, double> bondLengthAndAngle(const QString& molfile) {
     const int mol = indigoLoadMoleculeFromString(molfile.toUtf8().constData());
     if (mol < 0) return {-1, 0};
     double sum = 0, angle = 0;
@@ -252,12 +253,151 @@ static void testRequestNumbers() {
     CHECK(searches.value(23) == QLatin1String("error"), "a refused search is answered with its number too");
 }
 
+static void test_clean2dSubsetKeepsOtherAtoms() {
+    IndigoService& service = *g_service;
+    // Benzene (indices 0..5) + propane chain (6, 7, 8) with distorted bond lengths (2.8 and 0.6).
+    const int mol = indigoCreateMolecule();
+    int r[6];
+    for (int i = 0; i < 6; ++i) {
+        r[i] = indigoAddAtom(mol, "C");
+        const double ang = i * (M_PI / 3.0);
+        indigoSetXYZ(r[i], static_cast<float>(1.5 * std::cos(ang)), static_cast<float>(1.5 * std::sin(ang)), 0.0f);
+    }
+    for (int i = 0; i < 6; ++i) indigoAddBond(r[i], r[(i + 1) % 6], i % 2 == 0 ? 2 : 1);
+    const int c6 = indigoAddAtom(mol, "C"); indigoSetXYZ(c6, 4.3f, 0.0f, 0.0f); // stretched 2.8
+    const int c7 = indigoAddAtom(mol, "C"); indigoSetXYZ(c7, 4.9f, 0.0f, 0.0f); // compressed 0.6
+    const int c8 = indigoAddAtom(mol, "C"); indigoSetXYZ(c8, 7.7f, 0.0f, 0.0f); // stretched 2.8
+    indigoAddBond(r[0], c6, 1);
+    indigoAddBond(c6, c7, 1);
+    indigoAddBond(c7, c8, 1);
+    const QString input = QString::fromUtf8(indigoMolfile(mol));
+    indigoFree(mol);
+
+    auto readCoords = [](const QString& mf) {
+        QList<QPointF> pts;
+        const int m = indigoLoadMoleculeFromString(mf.toUtf8().constData());
+        const int it = indigoIterateAtoms(m);
+        int a;
+        while ((a = indigoNext(it)) > 0) {
+            const float* xyz = indigoXYZ(a);
+            pts.append(QPointF(xyz[0], xyz[1]));
+            indigoFree(a);
+        }
+        indigoFree(it);
+        indigoFree(m);
+        return pts;
+    };
+    const QList<QPointF> before = readCoords(input);
+
+    QString out;
+    QEventLoop loop;
+    QObject::connect(&service, &IndigoService::clean2dFinished, &loop, [&](const QString& m) { out = m; loop.quit(); });
+    QTimer::singleShot(60000, &loop, &QEventLoop::quit);
+    QTimer::singleShot(0, &loop, [&]() { service.clean2d(input, QVariantList{6, 7, 8}); });
+    loop.exec();
+
+    CHECK(!out.isEmpty(), "clean2dSubsetKeepsOtherAtoms: output non-empty");
+    const QList<QPointF> after = readCoords(out);
+    CHECK(after.size() == before.size(), "clean2dSubsetKeepsOtherAtoms: atom count preserved");
+    bool ringSame = true;
+    for (int i = 0; i < 6; ++i) {
+        if (std::abs(after[i].x() - before[i].x()) > 1e-4 || std::abs(after[i].y() - before[i].y()) > 1e-4)
+            ringSame = false;
+    }
+    bool chainMoved = false;
+    for (int i = 6; i < 9; ++i) {
+        if (std::hypot(after[i].x() - before[i].x(), after[i].y() - before[i].y()) > 1e-2)
+            chainMoved = true;
+    }
+    CHECK(ringSame, "clean2dSubsetKeepsOtherAtoms: benzene atoms unchanged");
+    CHECK(chainMoved, "clean2dSubsetKeepsOtherAtoms: distorted chain atoms moved");
+}
+
+static void test_tautomers() {
+    IndigoService& service = *g_service;
+    auto makeMolAtBL = [](const char* smiles, double bl) {
+        const unsigned long long sid = indigoAllocSessionId();
+        indigoSetSessionId(sid);
+        QString mf;
+        const int m = indigoLoadMoleculeFromString(smiles);
+        if (m >= 0) {
+            indigoLayout(m);
+            if (std::abs(bl - 1.0) > 1e-3) {
+                int it = indigoIterateAtoms(m), a;
+                while ((a = indigoNext(it)) > 0) {
+                    float* p = indigoXYZ(a);
+                    if (p) indigoSetXYZ(a, static_cast<float>(p[0] * bl), static_cast<float>(p[1] * bl), p[2]);
+                    indigoFree(a);
+                }
+                indigoFree(it);
+            }
+            const char* raw = indigoMolfile(m);
+            if (raw) mf = QString::fromUtf8(raw);
+            indigoFree(m);
+        }
+        indigoReleaseSessionId(sid);
+        if (g_testSession != 0) indigoSetSessionId(g_testSession);
+        return mf;
+    };
+
+    // 1. 2-hydroxypyridine: exact 2 distinct tautomers (no Kekule duplicates)
+    {
+        const QString mf = makeMolAtBL("Oc1ccccn1", 1.5);
+        int gotCount = -1;
+        QString gotErr;
+        QEventLoop loop;
+        const auto c = QObject::connect(&service, &IndigoService::tautomersReady, &loop,
+            [&](int count, const QString&, const QString& err) { gotCount = count; gotErr = err; loop.quit(); });
+        QTimer::singleShot(15000, &loop, &QEventLoop::quit);
+        QTimer::singleShot(0, &loop, [&]() { service.enumerateTautomers(mf); });
+        loop.exec();
+        QObject::disconnect(c);
+        const SdfBatch::Records recs = service.takeParsedBatch();
+        std::printf("  2-hydroxypyridine tautomers: %d (err: %s)\n", gotCount, gotErr.toUtf8().constData());
+        CHECK(gotCount == 2 && recs.size() == 2 && gotErr.isEmpty(),
+              "2-hydroxypyridine enumerates exactly 2 distinct tautomers");
+    }
+
+    // 2. Keto preference + tautomer invariance + bond-length preservation
+    auto runCanon = [&](const QString& mf) {
+        QString out, err;
+        QEventLoop loop;
+        const auto c = QObject::connect(&service, &IndigoService::canonicalTautomerFinished, &loop,
+            [&](const QString& res, const QString& e) { out = res; err = e; loop.quit(); });
+        QTimer::singleShot(15000, &loop, &QEventLoop::quit);
+        QTimer::singleShot(0, &loop, [&]() { service.canonicalTautomer(mf); });
+        loop.exec();
+        QObject::disconnect(c);
+        return qMakePair(out, err);
+    };
+    auto canonSmilesOf = [](const QString& mf) {
+        const int m = indigoLoadMoleculeFromString(mf.toUtf8().constData());
+        if (m < 0) return QString();
+        indigoAromatize(m);
+        const QString s = QString::fromUtf8(indigoCanonicalSmiles(m));
+        indigoFree(m);
+        return s;
+    };
+
+    const QPair<QString, QString> rEnol = runCanon(makeMolAtBL("CC(O)=C", 1.5));
+    const QPair<QString, QString> rKeto = runCanon(makeMolAtBL("CC(=O)C", 1.5));
+    const QString sEnol = canonSmilesOf(rEnol.first);
+    const QString sKeto = canonSmilesOf(rKeto.first);
+    const double blEnol = bondLengthAndAngle(rEnol.first).first;
+    std::printf("  enol->%s (bl=%.2f), keto->%s\n", sEnol.toUtf8().constData(), blEnol, sKeto.toUtf8().constData());
+    CHECK(!rEnol.first.isEmpty() && rEnol.second.isEmpty() && sEnol == sKeto,
+          "canonical tautomer is invariant between enol and keto inputs");
+    CHECK(sEnol.contains(QLatin1String("=O")), "canonical tautomer prefers keto form over enol");
+    CHECK(std::abs(blEnol - 1.5) < 0.05, "canonical tautomer preserves document bond length");
+}
+
 int main(int argc, char** argv) {
     qputenv("QT_QPA_PLATFORM", "offscreen");
     QGuiApplication app(argc, argv);
     IndigoService service;
     g_service = &service;
-    indigoSetSessionId(indigoAllocSessionId());
+    g_testSession = indigoAllocSessionId();
+    indigoSetSessionId(g_testSession);
 
     // Ala-Cys-Asp-Glu: residues C3H7NO2 + C3H7NO2S + C4H7NO4 + C5H9NO4 minus three waters.
     const QString acde = QStringLiteral("C15 H24 N4 O9 S");
@@ -305,6 +445,48 @@ int main(int argc, char** argv) {
 
     testBatchFiles();
     testRequestNumbers();
+    test_clean2dSubsetKeepsOtherAtoms();
+    test_tautomers();
+    runTier1IndigoServiceTests();
+
+    // checkStructure distinguishes failed check from clean check with no issues
+    {
+        auto runCheck = [&](const QString& mf) {
+            QString got;
+            QEventLoop loop;
+            const auto c = QObject::connect(&service, &IndigoService::checkIssuesReady, &loop,
+                [&](int, const QString& json) { got = json; loop.quit(); });
+            QTimer::singleShot(10000, &loop, &QEventLoop::quit);
+            QTimer::singleShot(0, &loop, [&]() { service.checkStructure(mf, 999); });
+            loop.exec();
+            QObject::disconnect(c);
+            return got;
+        };
+        const QString emptyJson = runCheck(QString());
+        const QString badJson = runCheck(QStringLiteral("NOT A VALID MOLFILE"));
+        QString laidBenzene;
+        {
+            const unsigned long long sid = indigoAllocSessionId();
+            indigoSetSessionId(sid);
+            const int bm = indigoLoadMoleculeFromString("c1ccccc1");
+            if (bm >= 0) {
+                indigoLayout(bm);
+                if (const char* mf = indigoMolfile(bm)) laidBenzene = QString::fromUtf8(mf);
+                indigoFree(bm);
+            }
+            indigoReleaseSessionId(sid);
+            if (g_testSession != 0) indigoSetSessionId(g_testSession);
+        }
+        const QString okJson = runCheck(laidBenzene);
+        CHECK(emptyJson.contains(QStringLiteral("\"failed\":true")),
+              "checkStructure marks empty molfile as failed");
+        CHECK(badJson.contains(QStringLiteral("\"failed\":true")),
+              "checkStructure marks malformed molfile as failed");
+        CHECK(!okJson.contains(QStringLiteral("\"failed\":true")) && okJson.contains(QStringLiteral("\"issues\":")),
+              "checkStructure returns clean issues payload without failed flag for valid benzene");
+        CHECK(okJson.contains(QStringLiteral("\"valid\":true")),
+              "checkStructure sets valid:true for clean laid-out benzene");
+    }
 
     std::printf("\nSummary: %d passed, %d failed.\n", g_pass, g_fail);
     return g_fail == 0 ? 0 : 1;

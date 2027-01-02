@@ -2,8 +2,8 @@ pragma Singleton
 import QtQuick
 
 QtObject {
-    // Toggled from the status bar; persisted via MainWindow's ui Settings.
-    property bool compactDensity: true
+    // Toggled from the View tab / status bar; persisted via MainWindow's ui Settings.
+    property bool compactDensity: false
     property bool cpkColorsEnabled: true
 
     // ── Reduced Motion (Accessibility) ──────────────────────────────────────
@@ -26,7 +26,9 @@ QtObject {
     // Names on the right are the WinUI 3 resource keys these mirror, so any
     // value here can be checked against the Fluent design token it comes from.
     readonly property color surface: "#FFFFFF"            // LayerFillColorDefault
+    readonly property color paneBackground: "#F9F9F9"     // Fluent side task pane fill
     readonly property color background: "#F3F3F3"         // SolidBackgroundFillColorBase
+    readonly property color cardShadow: "#12000000"       // Subtle floating card elevation
     readonly property color accent: "#0067C0"             // AccentFillColorDefault
     readonly property color accentLight: "#EFF6FC"        // AccentFillColorSelectedBackground
     readonly property color outline: "#E5E5E5"            // CardStrokeColorDefault
@@ -124,10 +126,13 @@ QtObject {
     // Tool button density (left panel, bottom atom bar, toolbar dropdowns)
     readonly property real toolCellSize: compactDensity ? 24 : 32
     readonly property real toolIconSize: 16
-    readonly property real toolGridGap: 4
+    readonly property real toolGridGap: 2
     // One tool cell + margins
     readonly property real toolPanelWidth: compactDensity ? 40 : 48
-    readonly property real propertyPanelWidth: compactDensity ? 208 : 248
+    readonly property real leftRailWidth: compactDensity ? 62 : 76
+    readonly property real propertyPanelWidth: compactDensity ? 248 : 276
+    readonly property real ribbonExpandedHeight: 84
+    readonly property real ribbonSingleLineHeight: 36
 
     // Fluent corner radii: 4px on controls, 8px on cards/dialogs/flyouts.
     readonly property real radiusControl: 4

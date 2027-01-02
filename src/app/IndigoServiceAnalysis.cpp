@@ -210,7 +210,7 @@ static QJsonArray parseCheckReport(const QString &rawReport) {
 }
 
 void IndigoService::checkStructure(const QString &molfile, int requestId) {
-    if (molfile.isEmpty()) { emit checkFinished(requestId, "No structure to check."); emit checkIssuesReady(requestId, "{\"issues\":[]}"); return; }
+    if (molfile.isEmpty()) { emit checkFinished(requestId, "No structure to check."); emit checkIssuesReady(requestId, QStringLiteral("{\"failed\":true,\"issues\":[]}")); return; }
     bool isRxn = isReactionFormat(molfile);
     QPointer<IndigoService> self = this;
     (void)QtConcurrent::run([self, molfile, isRxn, requestId]() {
@@ -236,15 +236,36 @@ void IndigoService::checkStructure(const QString &molfile, int requestId) {
                     // branch below already uses (it doesn't reformat indigoCheckObj's
                     // text into prose either) -- just labeled by component here.
                     QStringList lines;
+                    bool checkFailed = false;
+                    QString failMsg;
                     auto checkComponents = [&](int iterHandle, const char* label) {
-                        if (iterHandle < 0) return;
+                        if (iterHandle < 0) {
+                            checkFailed = true;
+                            if (failMsg.isEmpty()) failMsg = QString::fromUtf8(indigoGetLastError());
+                            return;
+                        }
                         int idx = 0;
                         int comp;
                         while ((comp = indigoNext(iterHandle)) > 0) {
                             idx++;
                             const char* res = indigoCheckObj(comp, "");
-                            QString rawIssue = res ? QString::fromUtf8(res).trimmed() : QString();
-                            if (!rawIssue.isEmpty() && rawIssue != "{}") {
+                            if (!res) {
+                                checkFailed = true;
+                                if (failMsg.isEmpty()) failMsg = QString::fromUtf8(indigoGetLastError());
+                                indigoFree(comp);
+                                continue;
+                            }
+                            const QString rawIssue = QString::fromUtf8(res).trimmed();
+                            QJsonParseError perr;
+                            const QJsonDocument doc = QJsonDocument::fromJson(rawIssue.toUtf8(), &perr);
+                            if (rawIssue.isEmpty() || perr.error != QJsonParseError::NoError || !doc.isObject()) {
+                                checkFailed = true;
+                                if (failMsg.isEmpty()) {
+                                    failMsg = rawIssue.isEmpty()
+                                        ? QStringLiteral("Empty structure check response.")
+                                        : perr.errorString();
+                                }
+                            } else if (!doc.object().isEmpty()) {
                                 lines << QString("%1 %2: %3").arg(label).arg(idx).arg(rawIssue);
                             }
                             indigoFree(comp);
@@ -254,37 +275,56 @@ void IndigoService::checkStructure(const QString &molfile, int requestId) {
                     checkComponents(indigoIterateReactants(rx), "Reactant");
                     checkComponents(indigoIterateProducts(rx), "Product");
                     checkComponents(indigoIterateCatalysts(rx), "Catalyst");
-                    report = lines.isEmpty() ? "No problems found." : lines.join("\n");
+                    if (checkFailed) {
+                        report = failMsg.isEmpty()
+                            ? QStringLiteral("Structure check failed.")
+                            : QStringLiteral("Check error: %1").arg(failMsg);
+                    } else {
+                        report = lines.isEmpty() ? "No problems found." : lines.join("\n");
+                        structured = lines.isEmpty()
+                            ? QStringLiteral("{\"valid\":true,\"issues\":[]}")
+                            : QStringLiteral("{\"valid\":false,\"issues\":[]}");
+                    }
                     indigoFree(rx);
                 } else {
                     report = QString("Parse error: %1").arg(indigoGetLastError());
                 }
-                structured = "{\"issues\":[]}";
             } else {
                 int mol = loadMoleculeTolerant(sanitizeMolfileForAnalysis(molfile).toUtf8().constData());
                 if (mol >= 0) {
                     const char* res = indigoCheckObj(mol, "");
-                    report = res ? QString::fromUtf8(res).trimmed() : QString();
+                    const QString rawReport = res ? QString::fromUtf8(res).trimmed() : QString();
                     QJsonParseError perr;
-                    QJsonDocument reportDoc = QJsonDocument::fromJson(report.toUtf8(), &perr);
-                    QJsonObject reportObj = (perr.error == QJsonParseError::NoError && reportDoc.isObject())
-                        ? reportDoc.object() : QJsonObject();
-                    // indigoCheckChirality returns 0 when inconsistent (on error), 1 when consistent (or unset)
-                    if (indigoCheckChirality(mol) == 0) {
-                        reportObj["chirality"] = "Chiral flag is inconsistent with the drawn stereocenters -- "
-                            "either the structure is marked chiral with no stereocenters defined, or the chiral "
-                            "flag itself is unset/ambiguous. Check the CHIRAL setting and any wedge/hash bonds.";
+                    const QJsonDocument reportDoc = QJsonDocument::fromJson(rawReport.toUtf8(), &perr);
+                    // indigoCheckChirality returns 0 when inconsistent (on error), 1 when consistent (or unset), <0 on Indigo error
+                    const int chir = indigoCheckChirality(mol);
+                    const int ster = indigoCheckStereo(mol);
+                    if (!res || rawReport.isEmpty() || perr.error != QJsonParseError::NoError ||
+                        !reportDoc.isObject() || chir < 0 || ster < 0) {
+                        const QString err = QString::fromUtf8(indigoGetLastError());
+                        report = err.isEmpty()
+                            ? QStringLiteral("Structure check failed.")
+                            : QStringLiteral("Check error: %1").arg(err);
+                    } else {
+                        QJsonObject reportObj = reportDoc.object();
+                        if (chir == 0) {
+                            reportObj["chirality"] = "Chiral flag is inconsistent with the drawn stereocenters -- "
+                                "either the structure is marked chiral with no stereocenters defined, or the chiral "
+                                "flag itself is unset/ambiguous. Check the CHIRAL setting and any wedge/hash bonds.";
+                        }
+                        if (ster > 0) {
+                            reportObj["stereocenters"] = "One or more marked stereocenters are inconsistent with the "
+                                "molecule's own symmetry (invalid or redundant stereo descriptor) -- re-check the "
+                                "wedge/hash bonds around them.";
+                        }
+                        report = QString::fromUtf8(QJsonDocument(reportObj).toJson(QJsonDocument::Compact));
+                        QJsonObject structuredObj;
+                        const QJsonArray parsedIssues = parseCheckReport(report);
+                        structuredObj["issues"] = parsedIssues;
+                        structuredObj["valid"] = parsedIssues.isEmpty() && reportObj.isEmpty();
+                        structured = QString::fromUtf8(
+                            QJsonDocument(structuredObj).toJson(QJsonDocument::Compact));
                     }
-                    if (indigoCheckStereo(mol) > 0) {
-                        reportObj["stereocenters"] = "One or more marked stereocenters are inconsistent with the "
-                            "molecule's own symmetry (invalid or redundant stereo descriptor) -- re-check the "
-                            "wedge/hash bonds around them.";
-                    }
-                    report = QString::fromUtf8(QJsonDocument(reportObj).toJson(QJsonDocument::Compact));
-                    QJsonObject structuredObj;
-                    structuredObj["issues"] = parseCheckReport(report);
-                    structured = QString::fromUtf8(
-                        QJsonDocument(structuredObj).toJson(QJsonDocument::Compact));
                     indigoFree(mol);
                 } else {
                     report = QString("Parse error: %1").arg(indigoGetLastError());
@@ -298,7 +338,7 @@ void IndigoService::checkStructure(const QString &molfile, int requestId) {
         indigoReleaseSessionId(sid);
         emitOnGuiThread(self, [report, structured, requestId](IndigoService *s) {
             emit s->checkFinished(requestId, report.isEmpty() ? "{}" : report);
-            emit s->checkIssuesReady(requestId, structured.isEmpty() ? "{\"issues\":[]}" : structured);
+            emit s->checkIssuesReady(requestId, structured.isEmpty() ? QStringLiteral("{\"failed\":true,\"issues\":[]}") : structured);
         });
     });
 }

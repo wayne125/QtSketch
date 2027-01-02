@@ -33,3 +33,7 @@ function totalCount(sketch) {
 function hasAtoms(sketch, n) {
     return atomCount(sketch) >= n
 }
+
+function hasChemistry(sketch) {
+    return atomCount(sketch) > 0 || bondCount(sketch) > 0
+}

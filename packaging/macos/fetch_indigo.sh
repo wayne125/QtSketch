@@ -31,13 +31,30 @@ import json
 import os
 import shutil
 import sys
+import time
+import urllib.error
 import urllib.request
 import zipfile
+
+def fetch_with_retry(req, timeout):
+    for attempt in range(4):
+        try:
+            return urllib.request.urlopen(req, timeout=timeout)  # nosec B310
+        except urllib.error.HTTPError as e:
+            if e.code in (429, 500, 502, 503, 504) and attempt < 3:
+                time.sleep(2 * (attempt + 1))
+                continue
+            raise
+        except (urllib.error.URLError, TimeoutError):
+            if attempt < 3:
+                time.sleep(2 * (attempt + 1))
+                continue
+            raise
 
 ver, arch, tmp_dir, out_lib = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
 url = f"https://pypi.org/pypi/epam.indigo/{ver}/json"
 req = urllib.request.Request(url, headers={"User-Agent": "QtSketch-fetch-indigo/1.0"})
-with urllib.request.urlopen(req, timeout=60) as resp:  # nosec B310
+with fetch_with_retry(req, 60) as resp:
     meta = json.load(resp)
 
 tags = ("arm64", "universal2") if arch == "arm64" else ("x86_64", "universal2")
@@ -55,7 +72,7 @@ if not chosen["url"].startswith("https://"):
 
 whl_path = os.path.join(tmp_dir, chosen["filename"])
 req_w = urllib.request.Request(chosen["url"], headers={"User-Agent": "QtSketch-fetch-indigo/1.0"})
-with urllib.request.urlopen(req_w, timeout=120) as resp, open(whl_path, "wb") as out:  # nosec B310
+with fetch_with_retry(req_w, 120) as resp, open(whl_path, "wb") as out:
     shutil.copyfileobj(resp, out)
 
 expected_sha = chosen.get("digests", {}).get("sha256")
@@ -82,13 +99,13 @@ RAW="https://raw.githubusercontent.com/epam/Indigo/indigo-$VER/api/c"
 for h in indigo/indigo.h indigo-inchi/indigo-inchi.h indigo-renderer/indigo-renderer.h; do
     mkdir -p "$DEST/api/c/$(dirname "$h")"
     rm -f "$DEST/api/c/$h.part"
-    curl -fsSL "$RAW/$h" -o "$DEST/api/c/$h.part"
+    curl -fsSL --retry 4 --retry-delay 2 --retry-all-errors "$RAW/$h" -o "$DEST/api/c/$h.part"
     mv "$DEST/api/c/$h.part" "$DEST/api/c/$h"
 done
 rm -f "$DEST/LICENSE.part"
-curl -fsSL "https://raw.githubusercontent.com/epam/Indigo/indigo-$VER/LICENSE" -o "$DEST/LICENSE.part"
+curl -fsSL --retry 4 --retry-delay 2 --retry-all-errors "https://raw.githubusercontent.com/epam/Indigo/indigo-$VER/LICENSE" -o "$DEST/LICENSE.part"
 mv "$DEST/LICENSE.part" "$DEST/LICENSE"
 rm -f "$DEST/LICENCE-InChI.part"
-curl -fsSL "https://raw.githubusercontent.com/epam/Indigo/indigo-$VER/third_party/inchi/LICENCE" -o "$DEST/LICENCE-InChI.part"
+curl -fsSL --retry 4 --retry-delay 2 --retry-all-errors "https://raw.githubusercontent.com/epam/Indigo/indigo-$VER/third_party/inchi/LICENCE" -o "$DEST/LICENCE-InChI.part"
 mv "$DEST/LICENCE-InChI.part" "$DEST/LICENCE-InChI"
 ls "$DEST/lib"

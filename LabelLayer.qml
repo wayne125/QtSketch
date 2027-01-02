@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Controls
+import "js/TextFormatting.js" as TextFormatting
 Item {
     id: root
     anchors.fill: parent
@@ -70,7 +71,7 @@ Item {
         }
 
         // Atom-map number: white digits on a small orange disc.
-        function drawMapBadge(ctx, number, cx, cy, radius, obstacles) {
+        function drawMapBadge(ctx, number, cx, cy, radius) {
             ctx.fillStyle = Theme.badgeAam
             ctx.beginPath()
             ctx.arc(cx, cy, radius, 0, Math.PI * 2)
@@ -80,7 +81,6 @@ Item {
             ctx.textAlign = "center"
             ctx.textBaseline = "middle"
             ctx.fillText(number.toString(), cx, cy)
-            if (obstacles) obstacles.push({ x: cx, y: cy, r: radius })
         }
 
         function drawCheckBadge(ctx, cx, cy, halfW, halfH, atomIdx, warningCode, hotspots, pickCenter) {
@@ -121,6 +121,11 @@ Item {
             const superSize = Math.max(7, 10 * root.scale)
             const subSize   = Math.max(7, 10 * root.scale)
 
+            function atomCipDisplay(atom) {
+                const enh = (atom.stereoType === 2 || atom.stereoType === 3) ? (atom.stereoLabel || "") : ""
+                return (atom.cipLabel && enh) ? (atom.cipLabel + " " + enh) : (atom.cipLabel || enh || "")
+            }
+
             // Chiral-center CIP labels (R/S) are drawn beside their own wedge/hash
             // bond rather than centered on the atom -- map atomId -> unit direction
             // of that bond (the stereocenter is always the narrow/begin end).
@@ -148,10 +153,9 @@ Item {
             // check-warning badges away from overlapping labels, map numbers,
             // CIP letters, or previously placed warning hotspots.
             const atomPillH = fontSize * 1.1 + 8 * root.scale
-            function measureAtomLabelWidth(aa, isChiralC) {
+            function measureAtomLabelWidth(aa, isChiralC, cip) {
                 const impH = aa.implicitHCount || 0
                 const chg = aa.charge || 0
-                const cip = aa.cipLabel || ""
                 ctx.font = "bold " + fontSize + "px " + Theme.fontFamilyCss
                 let w = isChiralC ? 0 : root.measureCached(ctx, aa.element)
                 if (impH > 0) w += root.measureCached(ctx, "H")
@@ -195,7 +199,7 @@ Item {
                 const aaHasVal = aa.explicitValence !== undefined && aa.explicitValence >= 0
                 const aaHasAtt = aa.attachmentPoints && aa.attachmentPoints > 0
                 const aaImpH   = aa.implicitHCount || 0
-                const aaCip    = aa.cipLabel || ""
+                const aaCip    = atomCipDisplay(aa)
                 const aaChiralCarbon = aa.element === "C" && (aa.charge || 0) === 0 && !aaHasIso &&
                         !aaHasRad && !aaHasVal && !aaHasAtt && aaCip !== ""
                 const aaBareChiral = aaChiralCarbon &&
@@ -203,11 +207,13 @@ Item {
                 if (aaBareChiral) {
                     const cDir = chiralBondDir[aa.id]
                     const cipFs = Math.max(9, 11 * root.scale)
-                    const cipOff = 10 * root.scale
+                    ctx.font = "bold " + cipFs + "px " + Theme.fontFamilyCss
+                    const preCipW = root.measureCached(ctx, aaCip)
+                    const cipOff = 10 * root.scale + Math.max(0, (preCipW - cipFs) * 0.45)
                     decorObstacles.push({
                         x: ap.x - cDir.y * cipOff,
                         y: ap.y + cDir.x * cipOff,
-                        r: cipFs * 0.55
+                        r: Math.max(cipFs, preCipW) * 0.55
                     })
                     if (aa.aam > 0) {
                         decorObstacles.push({ x: ap.x + preMapR, y: ap.y - preMapR - 2 * root.scale, r: preMapR })
@@ -226,7 +232,7 @@ Item {
                     atomOccupancy.push(null)
                     continue
                 }
-                const prePillHalfW = measureAtomLabelWidth(aa, aaChiralCarbon) / 2 + 4 * root.scale
+                const prePillHalfW = measureAtomLabelWidth(aa, aaChiralCarbon, aaCip) / 2 + 4 * root.scale
                 const prePillHalfH = atomPillH / 2
                 if (aa.aam > 0) {
                     decorObstacles.push({
@@ -325,8 +331,10 @@ Item {
                 const hasH        = (a.implicitHCount || 0) > 0
                 const hasAttachment = a.attachmentPoints && a.attachmentPoints > 0
 
+                const cipDisplay   = atomCipDisplay(a)
+
                 // Skip unlabelled carbons
-                if (a.element === "C" && a.charge === 0 && !a.cipLabel &&
+                if (a.element === "C" && a.charge === 0 && !cipDisplay &&
                         !canvas.showExplicitH && !hasIsotope && !hasRadical && !hasValence && !hasAttachment) {
                     // Terminal carbons with showExplicitH off still show no label if renderLabel === "C"
                     if (!hasH || a.label === "C") {
@@ -350,7 +358,7 @@ Item {
                 const baseElement  = a.element
                 const implicitH    = a.implicitHCount || 0
                 const charge       = a.charge || 0
-                const cipLabel     = a.cipLabel || ""
+                const cipLabel     = cipDisplay
                 const aam          = a.aam || 0
                 const checkWarning = a.checkWarning || ""
                 const hOnLeft      = a.hOnLeft || false
@@ -368,8 +376,9 @@ Item {
                     const dir = chiralBondDir[a.id]
                     const perpX = -dir.y, perpY = dir.x
                     const cipFontSize = Math.max(9, 11 * root.scale)
-                    const cipOffset = 10 * root.scale
                     ctx.font = "bold " + cipFontSize + "px " + Theme.fontFamilyCss
+                    const cipW = root.measureCached(ctx, cipLabel)
+                    const cipOffset = 10 * root.scale + Math.max(0, (cipW - cipFontSize) * 0.45)
                     ctx.textAlign = "center"
                     ctx.textBaseline = "middle"
                     ctx.fillStyle = Theme.accent
@@ -576,7 +585,7 @@ Item {
                 if (aam > 0) {
                     const badgeR = Math.max(6, 8 * root.scale)
                     const badgeY = p.y - pillH / 2 - badgeR - 1 * root.scale
-                    drawMapBadge(ctx, aam, p.x + pillW / 2 + badgeR, badgeY, badgeR, decorObstacles)
+                    drawMapBadge(ctx, aam, p.x + pillW / 2 + badgeR, badgeY, badgeR)
                 }
 
                 // Check warning badge — small red circle with "!", steered away from
@@ -588,22 +597,51 @@ Item {
 
             // ── Text annotations ─────────────────────────────────────────────
             if (canvas.sketch.primitives.texts) {
-                const txFont = Theme.clampFontSize(Theme.baseFontSize, root.scale)
+                const docFamily = (canvas.sketch.docFontFamily && canvas.sketch.docFontFamily.length > 0)
+                    ? canvas.sketch.docFontFamily
+                    : Theme.fontFamily
+                const docSize = (canvas.sketch.docFontSize && canvas.sketch.docFontSize > 0)
+                    ? canvas.sketch.docFontSize
+                    : 10
                 ctx.textAlign = "left"
                 ctx.textBaseline = "top"
-                ctx.fillStyle = Theme.textPrimary
                 for (let ti = 0; ti < canvas.sketch.primitives.texts.length; ti++) {
                     const t = canvas.sketch.primitives.texts[ti]
+                    if (canvas.isEditingText && canvas.editingTextId === t.id) continue
                     const tp = canvas.chemToCanvas(t.x, t.y)
-                    let fontStr = ""
-                    if (t.italic) fontStr += "italic "
-                    if (t.bold) fontStr += "bold "
-                    fontStr += txFont + "px " + Theme.fontFamilyCss
-                    ctx.font = fontStr
+                    const ox = (canvas.selectedTextId === t.id) ? canvas.textPreviewDx : 0
+                    const oy = (canvas.selectedTextId === t.id) ? canvas.textPreviewDy : 0
+                    const effFamily = TextFormatting.effectiveFontFamily(t, docFamily, Theme.fontFamily)
+                    const effPt = TextFormatting.effectiveFontSizePt(t, docSize)
+                    const txFont = TextFormatting.effectivePixelSize(effPt, Theme.baseFontSize, root.scale, Theme.fontSizeMin, Theme.fontSizeMax)
+                    ctx.font = TextFormatting.cssFontString(!!t.bold, !!t.italic, txFont, effFamily)
+                    const fillCol = (t.color && t.color.length > 0) ? t.color : Theme.textPrimary
+                    ctx.fillStyle = fillCol
+                    ctx.strokeStyle = fillCol
 
                     const txLines = String(t.content).split("\n")
+                    let maxW = 0
+                    const lineWidths = []
                     for (let li = 0; li < txLines.length; li++) {
-                        ctx.fillText(txLines[li], tp.x, tp.y + li * txFont * 1.25)
+                        const lw = root.measureCached(ctx, txLines[li])
+                        lineWidths.push(lw)
+                        if (lw > maxW) maxW = lw
+                    }
+                    const align = t.align || "left"
+                    for (let li = 0; li < txLines.length; li++) {
+                        const lw = lineWidths[li]
+                        let lx = tp.x + ox
+                        if (align === "center") lx += (maxW - lw) * 0.5
+                        else if (align === "right") lx += (maxW - lw)
+                        const ly = tp.y + oy + li * txFont * 1.25
+                        ctx.fillText(txLines[li], lx, ly)
+                        if (t.underline && lw > 0) {
+                            ctx.lineWidth = Math.max(1, txFont * 0.07)
+                            ctx.beginPath()
+                            ctx.moveTo(lx, ly + txFont * 1.08)
+                            ctx.lineTo(lx + lw, ly + txFont * 1.08)
+                            ctx.stroke()
+                        }
                     }
                 }
             }

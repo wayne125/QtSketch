@@ -62,11 +62,60 @@ PolymerType inferChainPolymerType(const QString& seq, PolymerType defaultType) {
 }
 
 bool isValidMonomerForChainType(const QString& symbol, PolymerType polyType) {
-    if (polyType == PolymerType::DNA || polyType == PolymerType::RNA) {
-        return BiopolymerImportSession::isValidNucleotide(symbol);
-    }
-    return BiopolymerImportSession::isValidAminoAcid(symbol);
+    return BiopolymerImportSession::isValidMonomerForType(symbol, polyType);
 }
+
+QString normalizeHelmPeptideToken(const QString& rawToken) {
+    QString t = rawToken.trimmed();
+    if (t.startsWith(QLatin1Char('[')) && t.endsWith(QLatin1Char(']')) && t.size() > 2) {
+        t = t.mid(1, t.size() - 2).trimmed();
+    }
+    static const IndigoMonomerAdapter adapter;
+    const MonomerTemplate* tpl = adapter.templateForSymbol(t, PolymerType::Peptide);
+    if (tpl && !tpl->ambiguous) return tpl->symbol;
+    return QString();
+}
+
+void lineAndColAt(const QString& text, int offset, int& outLine, int& outCol) {
+    int line = 1;
+    int col = 1;
+    const int limit = std::min(offset, static_cast<int>(text.size()));
+    for (int i = 0; i < limit; ++i) {
+        if (text[i] == QLatin1Char('\n')) {
+            ++line;
+            col = 1;
+        } else if (text[i] != QLatin1Char('\r')) {
+            ++col;
+        }
+    }
+    outLine = line;
+    outCol = col;
+}
+
+struct LineColCursor {
+    const QString& text;
+    int offset = 0;
+    int line = 1;
+    int col = 1;
+    void at(int target, int& outLine, int& outCol) {
+        const int limit = std::min(target, static_cast<int>(text.size()));
+        if (limit < offset) {
+            offset = 0;
+            line = 1;
+            col = 1;
+        }
+        for (; offset < limit; ++offset) {
+            if (text[offset] == QLatin1Char('\n')) {
+                ++line;
+                col = 1;
+            } else if (text[offset] != QLatin1Char('\r')) {
+                ++col;
+            }
+        }
+        outLine = line;
+        outCol = col;
+    }
+};
 
 bool isSequenceChunkValid(const QString& chunk) {
     bool sawSymbol = false;
@@ -204,9 +253,13 @@ void BiopolymerImportSession::clearParseState() {
 }
 
 void BiopolymerImportSession::setSourceText(const QString& text) {
-    m_sourceText = text;
+    const bool hadState = m_isParsed || !m_parsedChains.isEmpty() || !m_issues.isEmpty() || !m_unsupportedFeatures.isEmpty();
+    if (m_sourceText != text || hadState) {
+        m_sourceText = text;
+        ++m_draftRevision;
+    }
     clearParseState();
-    
+
     // Auto-detect format
     if (!m_formatExplicit) {
         m_format = detectFormatInternal().format;
@@ -235,6 +288,7 @@ ImportFormat BiopolymerImportSession::format() const {
 void BiopolymerImportSession::setFormat(ImportFormat format) {
     if (m_format != format || !m_formatExplicit) {
         clearParseState();
+        ++m_draftRevision;
     }
     m_format = format;
     m_formatExplicit = true;
@@ -258,17 +312,53 @@ FormatDetection BiopolymerImportSession::detectFormatInternal() const {
         return {ImportFormat::FASTA, 0.85, QString("Contains %1 FASTA headers").arg(fastaCount)};
     }
     
-    // Check for HELM (starts with specific patterns)
-    QString upper = text.toUpper();
-    if (upper.startsWith("PEPTIDE") || upper.startsWith("RNA") || 
-        upper.startsWith("DNA") || upper.contains("$$$$")) {
+    // Check for HELM (require explicit HELM notation syntax, not plain peptide prefixes like "DNAC")
+    static const QRegularExpression kHelmDetect(
+        QStringLiteral("^(?:PEPTIDE|RNA|DNA|CHEM)\\d*\\{"),
+        QRegularExpression::CaseInsensitiveOption);
+    if (text.contains(QStringLiteral("$$$$")) || kHelmDetect.match(text).hasMatch()) {
         return {ImportFormat::HELM, 0.8, "HELM notation pattern"};
     }
     
-    // Check for IDT format (specific patterns)
-    if (text.contains("IDT") || text.contains("Scale:") || 
-        text.contains("Purification:")) {
+    // Check for IDT format (specific markers, not plain peptide substrings like "MIDT")
+    if (text.contains(QStringLiteral("/5Phos/"), Qt::CaseInsensitive) ||
+        text.contains(QStringLiteral("/3Phos/"), Qt::CaseInsensitive) ||
+        text.contains(QStringLiteral("IDT:"), Qt::CaseInsensitive) ||
+        text.contains(QStringLiteral("Scale:"), Qt::CaseInsensitive) ||
+        text.contains(QStringLiteral("Purification:"), Qt::CaseInsensitive)) {
         return {ImportFormat::IDT, 0.75, "IDT format pattern"};
+    }
+
+    // Check for unphosphorylated IDT RNA r-prefixed strand (e.g. "rArC", "rArCrGrU")
+    {
+        bool isIdtRna = true;
+        int pairCount = 0;
+        for (int i = 0; i < text.size(); ) {
+            if (text[i].isSpace()) {
+                ++i;
+                continue;
+            }
+            if (text[i] == QLatin1Char('r') && i + 1 < text.size()) {
+                const QChar b = text[i + 1];
+                if (b == QLatin1Char('A') || b == QLatin1Char('C') ||
+                    b == QLatin1Char('G') || b == QLatin1Char('U')) {
+                    ++pairCount;
+                    i += 2;
+                    continue;
+                }
+            }
+            isIdtRna = false;
+            break;
+        }
+        if (isIdtRna && pairCount > 0) {
+            return {ImportFormat::IDT, 0.75, "IDT RNA r-prefixed strand"};
+        }
+    }
+
+    // Check for AxoLabs format
+    if (text.contains(QStringLiteral("AxoLabs:"), Qt::CaseInsensitive) ||
+        (text.startsWith(QStringLiteral("5'-")) && text.endsWith(QStringLiteral("-3'")))) {
+        return {ImportFormat::AxoLabs, 0.75, "AxoLabs format pattern"};
     }
     
     // Check for simple format (comma-separated chains)
@@ -313,7 +403,9 @@ FormatDetection BiopolymerImportSession::detectFormatInternal() const {
 // ========== Parsing ==========
 
 ParseResult BiopolymerImportSession::parse() {
+    const bool hadState = m_isParsed || !m_parsedChains.isEmpty() || !m_issues.isEmpty() || !m_unsupportedFeatures.isEmpty();
     clearParseState();
+    if (hadState) ++m_draftRevision;
     if (m_sourceText.isEmpty()) {
         return ParseResult{false, "Empty source text", {}, 
                           {{ImportIssueSeverity::Error, "EMPTY_SOURCE", 
@@ -338,6 +430,12 @@ ParseResult BiopolymerImportSession::parse() {
             return parseSequenceInternal(m_sourceText);
         case ImportFormat::Simple:
             return parseSimpleInternal(m_sourceText);
+        case ImportFormat::HELM:
+            return parseHelmInternal(m_sourceText);
+        case ImportFormat::IDT:
+            return parseIdtInternal(m_sourceText);
+        case ImportFormat::AxoLabs:
+            return parseAxoLabsInternal(m_sourceText);
         default: {
             ParseResult result = parseFastaInternal(m_sourceText);
             if (result.success) {
@@ -369,10 +467,12 @@ ParseResult BiopolymerImportSession::parse() {
 }
 
 ParseResult BiopolymerImportSession::parseAs(ImportFormat format) {
+    const bool hadState = m_isParsed || !m_parsedChains.isEmpty() || !m_issues.isEmpty() || !m_unsupportedFeatures.isEmpty() || m_format != format;
     clearParseState();
     m_format = format;
     m_formatExplicit = true;
     m_isParsed = true;
+    if (hadState) ++m_draftRevision;
     
     switch (format) {
         case ImportFormat::FASTA:
@@ -381,17 +481,22 @@ ParseResult BiopolymerImportSession::parseAs(ImportFormat format) {
             return parseSequenceInternal(m_sourceText);
         case ImportFormat::Simple:
             return parseSimpleInternal(m_sourceText);
+        case ImportFormat::HELM:
+            return parseHelmInternal(m_sourceText);
+        case ImportFormat::IDT:
+            return parseIdtInternal(m_sourceText);
+        case ImportFormat::AxoLabs:
+            return parseAxoLabsInternal(m_sourceText);
         default:
             m_issues = {{ImportIssueSeverity::Error, "UNSUPPORTED_FORMAT",
                          QString("Format not supported: %1").arg(ImportFormatRegistry::formatName(format)),
-                         {}, QString("Use FASTA, Sequence, or Simple format")}};
+                         {}, QString("Use FASTA, Sequence, Simple, HELM, IDT, or AxoLabs format")}};
             return ParseResult{false, QString("Format '%1' not yet implemented").arg(ImportFormatRegistry::formatName(format)),
                               {}, m_issues, {}, false, false};
     }
 }
 
 ParseResult BiopolymerImportSession::reparse() {
-    clearParseState();
     return parse();
 }
 
@@ -412,24 +517,68 @@ ParseResult BiopolymerImportSession::parseFastaInternal(const QString& text) {
     ParsedChain* currentChain = nullptr;
     
     auto finalizeFastaChain = [&](ParsedChain* chainPtr) {
+        if (chainPtr->monomers.size() > 1 && chainPtr->monomers.last().symbol == QLatin1String("*")) {
+            QString prefixSymbols;
+            for (int i = 0; i < chainPtr->monomers.size() - 1; ++i) {
+                prefixSymbols.append(chainPtr->monomers[i].symbol);
+            }
+            if (inferChainPolymerType(prefixSymbols, m_options.defaultPolymerType) == PolymerType::Peptide) {
+                const ParsedMonomer stop = chainPtr->monomers.takeLast();
+                result.issues.append({
+                    ImportIssueSeverity::Warning, QStringLiteral("STOP_CODON_TRIMMED"),
+                    QStringLiteral("Trimmed trailing translation stop codon '*'"),
+                    stop.location,
+                    QStringLiteral("Verify the C-terminal residue after stop codon removal")
+                });
+            }
+        }
         QString rawSymbols;
         for (const ParsedMonomer& m : chainPtr->monomers) rawSymbols.append(m.symbol);
         chainPtr->polymerType = inferChainPolymerType(rawSymbols, m_options.defaultPolymerType);
         chainPtr->polymerTypeStr = BiopolymerState::polymerTypeToString(chainPtr->polymerType);
         for (ParsedMonomer& m : chainPtr->monomers) {
-            if (isValidMonomerForChainType(m.symbol, chainPtr->polymerType)) {
+            if (isValidMonomerForType(m.symbol, chainPtr->polymerType)) {
                 m.isAmbiguous = false;
                 m.isSupported = true;
-            } else if (isAmbiguousSymbol(m.symbol)) {
-                m.isAmbiguous = true;
-                m.isSupported = m_options.autoResolveAmbiguous;
+            } else if (isAmbiguousSymbolForType(m.symbol, chainPtr->polymerType)) {
                 result.hasAmbiguousSymbols = true;
+                const QString resolved = m_options.autoResolveAmbiguous
+                                             ? resolveAmbiguousSymbol(m.originalSymbol, chainPtr->polymerType)
+                                             : QString();
+                if (!resolved.isEmpty()) {
+                    m.resolvedSymbol = resolved;
+                    m.symbol = resolved;
+                    m.isAmbiguous = false;
+                    m.isSupported = true;
+                    result.issues.append({
+                        ImportIssueSeverity::Warning, "AMBIGUOUS_SYMBOL",
+                        QString("Ambiguous symbol '%1' auto-resolved to '%2'").arg(m.originalSymbol, resolved),
+                        m.location,
+                        QString("Review auto-resolved residue before exporting")
+                    });
+                } else {
+                    m.isAmbiguous = true;
+                    m.isSupported = false;
+                    result.success = false;
+                    result.issues.append({
+                        ImportIssueSeverity::Error, "AMBIGUOUS_SYMBOL",
+                        QString("Ambiguous symbol '%1'").arg(m.symbol),
+                        m.location,
+                        QString("Resolve to a specific monomer or enable auto-resolve")
+                    });
+                }
+            } else {
+                m.isAmbiguous = false;
+                m.isSupported = false;
+                result.hasUnsupportedChemistry = true;
+                result.success = false;
                 result.issues.append({
-                    ImportIssueSeverity::Warning, "AMBIGUOUS_SYMBOL",
-                    QString("Ambiguous symbol '%1'").arg(m.symbol),
+                    ImportIssueSeverity::Error, "UNSUPPORTED_SYMBOL",
+                    QString("Unsupported symbol '%1' for %2").arg(m.symbol, BiopolymerState::polymerTypeToString(chainPtr->polymerType)),
                     m.location,
-                    QString("Resolve to a specific monomer or enable auto-resolve")
+                    QString("Use canonical monomers for this polymer type")
                 });
+                m_unsupportedFeatures.insert(QString("SYMBOL_%1").arg(m.symbol));
             }
         }
         const QList<ImportIssue> chainIssues = validateChain(*chainPtr, chainPtr->recordIndex);
@@ -492,34 +641,21 @@ ParseResult BiopolymerImportSession::parseFastaInternal(const QString& text) {
                 currentChain->bodyLocation = SourceLocation{currentLine, 1, currentChain->recordIndex, currentChain->recordId};
             }
             
-            QString sequence = normalizeSequence(line);
-            int column = 1;
-            
-            for (QChar c : sequence) {
-                QString symbol(1, c.toUpper());
-                if (symbol == "-" || symbol == "_") {
-                    column++;
+            int column = 0;
+            for (QChar rawCh : line) {
+                if (rawCh == QLatin1Char('\r')) continue;
+                ++column;
+                if (rawCh.isSpace() || rawCh == QLatin1Char('-') || rawCh == QLatin1Char('_') ||
+                    rawCh == QLatin1Char('.') || rawCh == QLatin1Char(',')) {
                     continue;
                 }
+                const QString symbol(1, rawCh.toUpper());
                 ParsedMonomer monomer;
                 monomer.symbol = symbol;
                 monomer.originalSymbol = symbol;
                 monomer.position = currentChain->monomers.size() + 1;
                 monomer.location = SourceLocation{currentLine, column, currentChain->recordIndex, currentChain->recordId};
-                if (!isValidAminoAcid(symbol) && !isValidNucleotide(symbol) && !isAmbiguousSymbol(symbol)) {
-                    monomer.isSupported = false;
-                    result.hasUnsupportedChemistry = true;
-                    result.issues.append({
-                        ImportIssueSeverity::Error, "UNSUPPORTED_SYMBOL",
-                        QString("Unsupported symbol '%1'").arg(symbol),
-                        monomer.location,
-                        QString("Use standard amino acid or nucleotide symbols")
-                    });
-                    result.success = false;
-                    m_unsupportedFeatures.insert(QString("SYMBOL_%1").arg(symbol));
-                }
                 currentChain->monomers.append(monomer);
-                column++;
             }
         }
     }
@@ -589,59 +725,97 @@ ParseResult BiopolymerImportSession::parseSequenceInternal(const QString& text) 
         return result;
     }
     
+    bool trimTrailingStop = false;
+    QString effectiveSeq = sequence;
+    if (sequence.size() > 1 && sequence.endsWith(QLatin1Char('*'))) {
+        const QString prefix = sequence.left(sequence.size() - 1);
+        if (inferChainPolymerType(prefix, m_options.defaultPolymerType) == PolymerType::Peptide) {
+            trimTrailingStop = true;
+            effectiveSeq = prefix;
+        }
+    }
     ParsedChain chain;
     chain.name = "A";
     chain.originalName = "A";
-    chain.polymerType = inferChainPolymerType(sequence, m_options.defaultPolymerType);
+    chain.polymerType = inferChainPolymerType(effectiveSeq, m_options.defaultPolymerType);
     chain.polymerTypeStr = BiopolymerState::polymerTypeToString(chain.polymerType);
     chain.headerLocation = SourceLocation{1, 1, 0, ""};
     chain.bodyLocation = SourceLocation{1, 1, 0, ""};
     chain.recordIndex = 0;
     chain.recordId = "sequence";
     
-    int column = 1;
-    for (QChar c : sequence) {
-        QString symbol(1, c.toUpper());
-        
-        ParsedMonomer monomer;
-        monomer.symbol = symbol;
-        monomer.originalSymbol = symbol;
-        monomer.position = chain.monomers.size() + 1;
-        monomer.location = SourceLocation{1, column, 0, ""};
-        
-        if (isValidMonomerForChainType(symbol, chain.polymerType)) {
-            monomer.isSupported = true;
-        } else if (isAmbiguousSymbol(symbol)) {
-            monomer.isAmbiguous = true;
-            monomer.isSupported = m_options.autoResolveAmbiguous;
-            result.hasAmbiguousSymbols = true;
-            
-            result.issues.append({
-                ImportIssueSeverity::Warning, "AMBIGUOUS_SYMBOL",
-                QString("Ambiguous symbol '%1'").arg(symbol),
-                monomer.location,
-                "Resolve to a specific monomer or enable auto-resolve"
-            });
-        } else if (symbol == "-" || symbol == "_") {
-            column++;
-            continue;
-        } else {
-            monomer.isSupported = false;
-            result.hasUnsupportedChemistry = true;
-            
-            result.issues.append({
-                ImportIssueSeverity::Error, "UNSUPPORTED_SYMBOL",
-                QString("Unsupported symbol '%1'").arg(symbol),
-                monomer.location,
-                "Use standard amino acid or nucleotide symbols"
-            });
-            result.success = false;
-            
-            m_unsupportedFeatures.insert(QString("SYMBOL_%1").arg(symbol));
+    const QStringList lines = text.split(QLatin1Char('\n'));
+    int lineNum = 0;
+    int seenSymbols = 0;
+    for (const QString& line : lines) {
+        ++lineNum;
+        int col = 0;
+        for (QChar rawCh : line) {
+            if (rawCh == QLatin1Char('\r')) continue;
+            ++col;
+            if (rawCh.isSpace() || rawCh == QLatin1Char('-') || rawCh == QLatin1Char('_') ||
+                rawCh == QLatin1Char('.') || rawCh == QLatin1Char(',')) continue;
+            ++seenSymbols;
+            const QString symbol(1, rawCh.toUpper());
+            if (trimTrailingStop && seenSymbols == sequence.size() && symbol == QLatin1String("*")) {
+                result.issues.append({
+                    ImportIssueSeverity::Warning, QStringLiteral("STOP_CODON_TRIMMED"),
+                    QStringLiteral("Trimmed trailing translation stop codon '*'"),
+                    SourceLocation{lineNum, col, 0, QStringLiteral("sequence")},
+                    QStringLiteral("Verify the C-terminal residue after stop codon removal")
+                });
+                continue;
+            }
+
+            ParsedMonomer monomer;
+            monomer.symbol = symbol;
+            monomer.originalSymbol = symbol;
+            monomer.position = chain.monomers.size() + 1;
+            monomer.location = SourceLocation{lineNum, col, 0, QStringLiteral("sequence")};
+
+            if (isValidMonomerForType(symbol, chain.polymerType)) {
+                monomer.isSupported = true;
+            } else if (isAmbiguousSymbolForType(symbol, chain.polymerType)) {
+                result.hasAmbiguousSymbols = true;
+                const QString resolved = m_options.autoResolveAmbiguous
+                                             ? resolveAmbiguousSymbol(monomer.originalSymbol, chain.polymerType)
+                                             : QString();
+                if (!resolved.isEmpty()) {
+                    monomer.resolvedSymbol = resolved;
+                    monomer.symbol = resolved;
+                    monomer.isAmbiguous = false;
+                    monomer.isSupported = true;
+                    result.issues.append({
+                        ImportIssueSeverity::Warning, "AMBIGUOUS_SYMBOL",
+                        QString("Ambiguous symbol '%1' auto-resolved to '%2'").arg(monomer.originalSymbol, resolved),
+                        monomer.location,
+                        "Review auto-resolved residue before exporting"
+                    });
+                } else {
+                    monomer.isAmbiguous = true;
+                    monomer.isSupported = false;
+                    result.success = false;
+                    result.issues.append({
+                        ImportIssueSeverity::Error, "AMBIGUOUS_SYMBOL",
+                        QString("Ambiguous symbol '%1'").arg(symbol),
+                        monomer.location,
+                        "Resolve to a specific monomer or enable auto-resolve"
+                    });
+                }
+            } else {
+                monomer.isSupported = false;
+                result.hasUnsupportedChemistry = true;
+                result.issues.append({
+                    ImportIssueSeverity::Error, "UNSUPPORTED_SYMBOL",
+                    QString("Unsupported symbol '%1' for %2").arg(symbol, BiopolymerState::polymerTypeToString(chain.polymerType)),
+                    monomer.location,
+                    "Use standard amino acid or nucleotide symbols"
+                });
+                result.success = false;
+                m_unsupportedFeatures.insert(QString("SYMBOL_%1").arg(symbol));
+            }
+            chain.monomers.append(monomer);
         }
-        
-        chain.monomers.append(monomer);
-        column++;
     }
     
     // Validate the chain
@@ -709,19 +883,35 @@ ParseResult BiopolymerImportSession::parseSimpleInternal(const QString& text) {
             monomer.position = chain.monomers.size() + 1;
             monomer.location = SourceLocation{1, column, i, chain.name};
             
-            if (isValidMonomerForChainType(symbol, chain.polymerType)) {
+            if (isValidMonomerForType(symbol, chain.polymerType)) {
                 monomer.isSupported = true;
-            } else if (isAmbiguousSymbol(symbol)) {
-                monomer.isAmbiguous = true;
-                monomer.isSupported = m_options.autoResolveAmbiguous;
+            } else if (isAmbiguousSymbolForType(symbol, chain.polymerType)) {
                 result.hasAmbiguousSymbols = true;
-                
-                result.issues.append({
-                    ImportIssueSeverity::Warning, "AMBIGUOUS_SYMBOL",
-                    QString("Ambiguous symbol '%1' in chain '%2'").arg(symbol, chain.name),
-                    monomer.location,
-                    "Resolve to a specific monomer or enable auto-resolve"
-                });
+                const QString resolved = m_options.autoResolveAmbiguous
+                                             ? resolveAmbiguousSymbol(monomer.originalSymbol, chain.polymerType)
+                                             : QString();
+                if (!resolved.isEmpty()) {
+                    monomer.resolvedSymbol = resolved;
+                    monomer.symbol = resolved;
+                    monomer.isAmbiguous = false;
+                    monomer.isSupported = true;
+                    result.issues.append({
+                        ImportIssueSeverity::Warning, "AMBIGUOUS_SYMBOL",
+                        QString("Ambiguous symbol '%1' auto-resolved to '%2' in chain '%3'").arg(monomer.originalSymbol, resolved, chain.name),
+                        monomer.location,
+                        "Review auto-resolved residue before exporting"
+                    });
+                } else {
+                    monomer.isAmbiguous = true;
+                    monomer.isSupported = false;
+                    result.success = false;
+                    result.issues.append({
+                        ImportIssueSeverity::Error, "AMBIGUOUS_SYMBOL",
+                        QString("Ambiguous symbol '%1' in chain '%2'").arg(symbol, chain.name),
+                        monomer.location,
+                        "Resolve to a specific monomer or enable auto-resolve"
+                    });
+                }
             } else if (symbol == "-" || symbol == "_") {
                 column++;
                 continue;
@@ -800,6 +990,849 @@ ParseResult BiopolymerImportSession::parseSimple(const QString& text, const Impo
     return session.parseSimpleInternal(text);
 }
 
+ParseResult BiopolymerImportSession::parseHelm(const QString& text, const ImportOptions& options) {
+    BiopolymerImportSession session;
+    session.m_options = options;
+    session.m_sourceText = text;
+    session.m_format = ImportFormat::HELM;
+    session.m_formatExplicit = true;
+    return session.parseHelmInternal(text);
+}
+
+ParseResult BiopolymerImportSession::parseIdt(const QString& text, const ImportOptions& options) {
+    BiopolymerImportSession session;
+    session.m_options = options;
+    session.m_sourceText = text;
+    session.m_format = ImportFormat::IDT;
+    session.m_formatExplicit = true;
+    return session.parseIdtInternal(text);
+}
+
+ParseResult BiopolymerImportSession::parseAxoLabs(const QString& text, const ImportOptions& options) {
+    BiopolymerImportSession session;
+    session.m_options = options;
+    session.m_sourceText = text;
+    session.m_format = ImportFormat::AxoLabs;
+    session.m_formatExplicit = true;
+    return session.parseAxoLabsInternal(text);
+}
+
+ParseResult BiopolymerImportSession::parseHelmInternal(const QString& text) {
+    ParseResult result;
+    result.success = true;
+    const QStringList sections = text.split(QLatin1Char('$'));
+    const QString polymerSection = sections.value(0);
+    if (sections.size() > 1 && !sections[1].trimmed().isEmpty()) {
+        int line = 1, col = 1;
+        lineAndColAt(text, polymerSection.size() + 1, line, col);
+        result.success = false;
+        result.hasUnsupportedChemistry = true;
+        result.unsupportedFeatures.insert(QStringLiteral("HELM_CONNECTIONS"));
+        result.issues.append({
+            ImportIssueSeverity::Error, QStringLiteral("UNSUPPORTED_HELM_CONNECTION"),
+            QStringLiteral("HELM cross-links/connections are not supported in Release 1"),
+            SourceLocation{line, col, 0, QStringLiteral("HELM")},
+            QStringLiteral("Import linear chains without section-2 connections")
+        });
+    }
+
+    const QStringList polyStrs = polymerSection.split(QLatin1Char('|'));
+    int polyOffset = 0;
+    int recIdx = 0;
+    LineColCursor cursor{text};
+    for (const QString& rawPoly : polyStrs) {
+        const QString poly = rawPoly.trimmed();
+        const int leadWs = rawPoly.indexOf(poly);
+        const int curBase = polyOffset + std::max(0, leadWs);
+        polyOffset += rawPoly.size() + 1;
+        if (poly.isEmpty()) continue;
+
+        int line = 1, col = 1;
+        cursor.at(curBase, line, col);
+        static const QRegularExpression kHelmHeader(QStringLiteral("^([A-Za-z]+)(\\d*)\\{([^}]*)\\}$"));
+        const QRegularExpressionMatch m = kHelmHeader.match(poly);
+        if (!m.hasMatch()) {
+            result.success = false;
+            result.issues.append({
+                ImportIssueSeverity::Error, QStringLiteral("INVALID_HELM_POLYMER"),
+                QStringLiteral("Malformed HELM polymer '%1'").arg(poly),
+                SourceLocation{line, col, recIdx, poly},
+                QStringLiteral("Expected PEPTIDE1{...}, RNA1{...}, or DNA1{...}")
+            });
+            ++recIdx;
+            continue;
+        }
+
+        const QString kind = m.captured(1).toUpper();
+        const QString chainIdStr = kind + m.captured(2);
+        const QString body = m.captured(3);
+        const int bodyOffset = curBase + m.capturedStart(3);
+
+        ParsedChain chain;
+        chain.name = chainIdStr;
+        chain.originalName = chainIdStr;
+        chain.recordIndex = recIdx;
+        chain.recordId = chainIdStr;
+        chain.headerLocation = SourceLocation{line, col, recIdx, chainIdStr};
+        cursor.at(bodyOffset, chain.bodyLocation.line, chain.bodyLocation.column);
+        chain.bodyLocation.recordIndex = recIdx;
+        chain.bodyLocation.recordId = chainIdStr;
+
+        if (kind == QLatin1String("PEPTIDE")) {
+            chain.polymerType = PolymerType::Peptide;
+        } else if (kind == QLatin1String("RNA")) {
+            chain.polymerType = PolymerType::RNA;
+        } else if (kind == QLatin1String("DNA")) {
+            chain.polymerType = PolymerType::DNA;
+        } else {
+            result.success = false;
+            result.hasUnsupportedChemistry = true;
+            result.unsupportedFeatures.insert(QStringLiteral("HELM_") + kind);
+            result.issues.append({
+                ImportIssueSeverity::Error, QStringLiteral("UNSUPPORTED_HELM_POLYMER"),
+                QStringLiteral("HELM polymer type '%1' is not supported in Release 1").arg(kind),
+                SourceLocation{line, col, recIdx, chainIdStr},
+                QStringLiteral("Use PEPTIDE, DNA, or RNA linear polymers")
+            });
+            ++recIdx;
+            continue;
+        }
+        chain.polymerTypeStr = BiopolymerState::polymerTypeToString(chain.polymerType);
+
+        const QStringList tokens = body.split(QLatin1Char('.'));
+        int tokOffset = bodyOffset;
+        if (chain.polymerType == PolymerType::Peptide) {
+            for (const QString& rawTok : tokens) {
+                const QString tok = rawTok.trimmed();
+                const int tokPos = tokOffset + std::max(0, static_cast<int>(rawTok.indexOf(tok)));
+                tokOffset += rawTok.size() + 1;
+                if (tok.isEmpty()) {
+                    if (tokens.size() > 1) {
+                        int tl = 1, tc = 1;
+                        cursor.at(tokPos, tl, tc);
+                        result.success = false;
+                        chain.isValid = false;
+                        chain.invalidityReason = QStringLiteral("Malformed empty HELM token");
+                        result.issues.append({
+                            ImportIssueSeverity::Error, QStringLiteral("INVALID_HELM_POLYMER"),
+                            QStringLiteral("Empty token in HELM polymer '%1'").arg(chainIdStr),
+                            SourceLocation{tl, tc, recIdx, chainIdStr},
+                            QStringLiteral("Remove extra '.' separators in HELM sequence")
+                        });
+                    }
+                    continue;
+                }
+                int tl = 1, tc = 1;
+                cursor.at(tokPos, tl, tc);
+                const QString normSym = normalizeHelmPeptideToken(tok);
+                if (normSym.isEmpty()) {
+                    result.success = false;
+                    result.hasUnsupportedChemistry = true;
+                    result.unsupportedFeatures.insert(QStringLiteral("HELM_MONOMER_") + tok);
+                    result.issues.append({
+                        ImportIssueSeverity::Error, QStringLiteral("UNSUPPORTED_HELM_MONOMER"),
+                        QStringLiteral("Unsupported HELM peptide monomer '%1'").arg(tok),
+                        SourceLocation{tl, tc, recIdx, chainIdStr},
+                        QStringLiteral("Use one of the 20 standard L-amino acids")
+                    });
+                    continue;
+                }
+                ParsedMonomer pm;
+                pm.symbol = normSym;
+                pm.originalSymbol = tok;
+                pm.position = chain.monomers.size() + 1;
+                pm.location = SourceLocation{tl, tc, recIdx, chainIdStr};
+                pm.isSupported = true;
+                chain.monomers.append(pm);
+            }
+        } else {
+            // DNA or RNA HELM: [P.]<sugar>(<base>)[.P]
+            static const QRegularExpression kNucTok(QStringLiteral("^(\\[[^\\]]+\\]|[A-Za-z])\\(([^)]+)\\)(P|\\[[^\\]]+\\])?$"));
+            int leadingPhos = 0;
+            int pendingPhosAfterLastNuc = 0;
+            int validNucCount = 0;
+            bool sawErrorToken = false;
+            bool phosOk = true;
+            bool sawDnaSugar = false;
+            bool sawRnaSugar = false;
+            for (int ti = 0; ti < tokens.size(); ++ti) {
+                const QString rawTok = tokens[ti];
+                const QString tok = rawTok.trimmed();
+                const int tokPos = tokOffset + std::max(0, static_cast<int>(rawTok.indexOf(tok)));
+                tokOffset += rawTok.size() + 1;
+                if (tok.isEmpty()) {
+                    if (tokens.size() > 1) {
+                        int tl = 1, tc = 1;
+                        cursor.at(tokPos, tl, tc);
+                        result.success = false;
+                        sawErrorToken = true;
+                        phosOk = false;
+                        chain.isValid = false;
+                        chain.invalidityReason = QStringLiteral("Malformed empty HELM token");
+                        result.issues.append({
+                            ImportIssueSeverity::Error, QStringLiteral("INVALID_HELM_POLYMER"),
+                            QStringLiteral("Empty token in HELM polymer '%1'").arg(chainIdStr),
+                            SourceLocation{tl, tc, recIdx, chainIdStr},
+                            QStringLiteral("Remove extra '.' separators in HELM sequence")
+                        });
+                    }
+                    continue;
+                }
+                int tl = 1, tc = 1;
+                cursor.at(tokPos, tl, tc);
+
+                if (tok == QLatin1String("P")) {
+                    if (validNucCount == 0 && !sawErrorToken) {
+                        ++leadingPhos;
+                        if (leadingPhos > 1) {
+                            result.success = false;
+                            result.hasUnsupportedChemistry = true;
+                            result.unsupportedFeatures.insert(QStringLiteral("HELM_MISPLACED_PHOS"));
+                            phosOk = false;
+                            chain.isValid = false;
+                            chain.invalidityReason = QStringLiteral("Unsupported multiple 5' phosphates");
+                            result.issues.append({
+                                ImportIssueSeverity::Error, QStringLiteral("UNSUPPORTED_HELM_MODIFICATION"),
+                                QStringLiteral("Unsupported multiple 5' phosphate markers 'P' in chain '%1'").arg(chainIdStr),
+                                SourceLocation{tl, tc, recIdx, chainIdStr},
+                                QStringLiteral("Use at most one leading 'P' for a 5'-phosphate")
+                            });
+                        }
+                    } else if (!sawErrorToken) {
+                        ++pendingPhosAfterLastNuc;
+                        if (pendingPhosAfterLastNuc > 1) {
+                            result.success = false;
+                            result.hasUnsupportedChemistry = true;
+                            result.unsupportedFeatures.insert(QStringLiteral("HELM_MISPLACED_PHOS"));
+                            phosOk = false;
+                            chain.isValid = false;
+                            chain.invalidityReason = QStringLiteral("Unsupported duplicate or internal phosphate linkage");
+                            result.issues.append({
+                                ImportIssueSeverity::Error, QStringLiteral("UNSUPPORTED_HELM_MODIFICATION"),
+                                QStringLiteral("Unsupported duplicate or internal HELM phosphate marker 'P' in chain '%1'").arg(chainIdStr),
+                                SourceLocation{tl, tc, recIdx, chainIdStr},
+                                QStringLiteral("Use a single 'P' linkage between adjacent nucleotides and at most one trailing 'P'")
+                            });
+                        }
+                    }
+                    continue;
+                }
+                if (tok.startsWith(QLatin1Char('[')) && tok.endsWith(QLatin1Char(']')) && !tok.contains(QLatin1Char('('))) {
+                    sawErrorToken = true;
+                    pendingPhosAfterLastNuc = 0;
+                    result.success = false;
+                    result.hasUnsupportedChemistry = true;
+                    result.unsupportedFeatures.insert(QStringLiteral("HELM_MOD_") + tok);
+                    result.issues.append({
+                        ImportIssueSeverity::Error, QStringLiteral("UNSUPPORTED_HELM_MODIFICATION"),
+                        QStringLiteral("Unsupported HELM backbone modification '%1'").arg(tok),
+                        SourceLocation{tl, tc, recIdx, chainIdStr},
+                        QStringLiteral("Use unmodified linear DNA/RNA with standard P linkages")
+                    });
+                    continue;
+                }
+
+                const QRegularExpressionMatch nm = kNucTok.match(tok);
+                if (!nm.hasMatch()) {
+                    sawErrorToken = true;
+                    pendingPhosAfterLastNuc = 0;
+                    result.success = false;
+                    result.hasUnsupportedChemistry = true;
+                    result.unsupportedFeatures.insert(QStringLiteral("HELM_MOD_") + tok);
+                    result.issues.append({
+                        ImportIssueSeverity::Error, QStringLiteral("UNSUPPORTED_HELM_MODIFICATION"),
+                        QStringLiteral("Unsupported or malformed HELM nucleotide token '%1'").arg(tok),
+                        SourceLocation{tl, tc, recIdx, chainIdStr},
+                        QStringLiteral("Expected R(A)P or [dR](A)P")
+                    });
+                    continue;
+                }
+
+                const QString sugar = nm.captured(1);
+                QString base = nm.captured(2).trimmed();
+                if (base.startsWith(QLatin1Char('[')) && base.endsWith(QLatin1Char(']')) && base.size() > 2) {
+                    base = base.mid(1, base.size() - 2);
+                }
+                base = base.toUpper();
+                const QString trailingP = nm.captured(3);
+
+                if (sugar == QLatin1String("R")) {
+                    sawRnaSugar = true;
+                } else if (sugar == QLatin1String("[dR]") || sugar == QLatin1String("dR")) {
+                    sawDnaSugar = true;
+                } else {
+                    sawErrorToken = true;
+                    pendingPhosAfterLastNuc = 0;
+                    result.success = false;
+                    result.hasUnsupportedChemistry = true;
+                    result.unsupportedFeatures.insert(QStringLiteral("HELM_SUGAR_") + sugar);
+                    result.issues.append({
+                        ImportIssueSeverity::Error, QStringLiteral("UNSUPPORTED_HELM_MODIFICATION"),
+                        QStringLiteral("Unsupported HELM sugar '%1'").arg(sugar),
+                        SourceLocation{tl, tc, recIdx, chainIdStr},
+                        QStringLiteral("Use R (RNA) or [dR] (DNA)")
+                    });
+                    continue;
+                }
+
+                if (!trailingP.isEmpty() && trailingP != QLatin1String("P")) {
+                    sawErrorToken = true;
+                    pendingPhosAfterLastNuc = 0;
+                    result.success = false;
+                    result.hasUnsupportedChemistry = true;
+                    result.unsupportedFeatures.insert(QStringLiteral("HELM_PHOS_") + trailingP);
+                    result.issues.append({
+                        ImportIssueSeverity::Error, QStringLiteral("UNSUPPORTED_HELM_MODIFICATION"),
+                        QStringLiteral("Unsupported HELM phosphate modification '%1'").arg(trailingP),
+                        SourceLocation{tl, tc, recIdx, chainIdStr},
+                        QStringLiteral("Use unmodified P linkage")
+                    });
+                    continue;
+                }
+
+                const PolymerType unitType = (sugar == QLatin1String("R")) ? PolymerType::RNA : PolymerType::DNA;
+                if (!isValidMonomerForType(base, unitType)) {
+                    sawErrorToken = true;
+                    pendingPhosAfterLastNuc = 0;
+                    result.success = false;
+                    result.hasUnsupportedChemistry = true;
+                    result.issues.append({
+                        ImportIssueSeverity::Error, QStringLiteral("UNSUPPORTED_HELM_MODIFICATION"),
+                        QStringLiteral("Unsupported base '%1' for sugar '%2'").arg(base, sugar),
+                        SourceLocation{tl, tc, recIdx, chainIdStr},
+                        QStringLiteral("Use A,C,G,U for RNA or A,C,G,T for DNA")
+                    });
+                    continue;
+                }
+                if (validNucCount > 0 && !sawErrorToken && pendingPhosAfterLastNuc == 0) {
+                    result.success = false;
+                    result.hasUnsupportedChemistry = true;
+                    result.unsupportedFeatures.insert(QStringLiteral("HELM_MISSING_BACKBONE_PHOS"));
+                    phosOk = false;
+                    chain.isValid = false;
+                    chain.invalidityReason = QStringLiteral("Missing backbone phosphate between HELM nucleotides");
+                    result.issues.append({
+                        ImportIssueSeverity::Error, QStringLiteral("UNSUPPORTED_HELM_MODIFICATION"),
+                        QStringLiteral("Missing backbone phosphate 'P' before HELM nucleotide '%1'").arg(tok),
+                        SourceLocation{tl, tc, recIdx, chainIdStr},
+                        QStringLiteral("Use standard phosphodiester linkages such as R(A)P.R(C) or R(A).P.R(C)")
+                    });
+                }
+                ++validNucCount;
+                pendingPhosAfterLastNuc = (trailingP == QLatin1String("P")) ? 1 : 0;
+                ParsedMonomer pm;
+                pm.symbol = base;
+                pm.originalSymbol = tok;
+                pm.position = chain.monomers.size() + 1;
+                pm.location = SourceLocation{tl, tc, recIdx, chainIdStr};
+                pm.isSupported = true;
+                chain.monomers.append(pm);
+            }
+            if (validNucCount == 0 && leadingPhos > 0 && !sawErrorToken) {
+                result.success = false;
+                chain.isValid = false;
+                chain.invalidityReason = QStringLiteral("Standalone HELM phosphate without nucleotides");
+            } else if (phosOk && validNucCount > 0) {
+                chain.has5PrimePhosphate = (leadingPhos == 1);
+                chain.has3PrimePhosphate = (pendingPhosAfterLastNuc == 1);
+            }
+            if (sawDnaSugar && sawRnaSugar) {
+                result.success = false;
+                result.hasUnsupportedChemistry = true;
+                result.issues.append({
+                    ImportIssueSeverity::Error, QStringLiteral("UNSUPPORTED_HELM_MODIFICATION"),
+                    QStringLiteral("Mixed DNA and RNA sugars in chain '%1' are not supported in Release 1").arg(chainIdStr),
+                    chain.headerLocation,
+                    QStringLiteral("Split DNA and RNA into separate chains")
+                });
+            } else if (sawDnaSugar) {
+                chain.polymerType = PolymerType::DNA;
+                chain.polymerTypeStr = BiopolymerState::polymerTypeToString(chain.polymerType);
+            } else if (sawRnaSugar) {
+                chain.polymerType = PolymerType::RNA;
+                chain.polymerTypeStr = BiopolymerState::polymerTypeToString(chain.polymerType);
+            }
+        }
+
+        const QList<ImportIssue> cIssues = validateChain(chain, recIdx);
+        for (const auto& iss : cIssues) {
+            if (iss.code == QLatin1String("INVALID_CHAIN_CHEMISTRY")) {
+                bool hasBlockingForChain = false;
+                for (const auto& existing : result.issues) {
+                    if (existing.blocksCommit() && existing.location.recordIndex == recIdx) {
+                        hasBlockingForChain = true;
+                        break;
+                    }
+                }
+                if (hasBlockingForChain) continue;
+            }
+            result.issues.append(iss);
+            if (iss.blocksCommit()) result.success = false;
+        }
+        m_parsedChains.append(chain);
+        ++recIdx;
+    }
+
+    if (m_parsedChains.isEmpty()) result.success = false;
+    result.chains = m_parsedChains;
+    m_unsupportedFeatures = result.unsupportedFeatures;
+    m_parseSuccess = result.success;
+    m_issues = result.issues;
+    return result;
+}
+
+ParseResult BiopolymerImportSession::parseIdtInternal(const QString& text) {
+    ParseResult result;
+    result.success = true;
+    ParsedChain chain;
+    chain.name = QStringLiteral("A");
+    chain.originalName = QStringLiteral("A");
+    chain.recordIndex = 0;
+    chain.recordId = QStringLiteral("IDT");
+    chain.headerLocation = SourceLocation{1, 1, 0, QStringLiteral("IDT")};
+    chain.bodyLocation = SourceLocation{1, 1, 0, QStringLiteral("IDT")};
+
+    bool sawDna = false;
+    bool sawRna = false;
+    bool saw5Phos = false;
+    bool saw3Phos = false;
+    bool phosOk = true;
+    int lineNum = 0;
+    for (const QString& line : text.split(QLatin1Char('\n'))) {
+        ++lineNum;
+        const QString trimmedLine = line.trimmed();
+        if (trimmedLine.startsWith(QStringLiteral("Scale:"), Qt::CaseInsensitive) ||
+            trimmedLine.startsWith(QStringLiteral("Purification:"), Qt::CaseInsensitive)) {
+            continue;
+        }
+        int i = 0;
+        int col = 1;
+        while (i < line.size() && line[i].isSpace() && line[i] != QLatin1Char('\r')) {
+            ++i;
+            ++col;
+        }
+        if (line.mid(i).startsWith(QStringLiteral("IDT:"), Qt::CaseInsensitive)) {
+            i += 4;
+            col += 4;
+        }
+        while (i < line.size()) {
+            const QChar ch = line[i];
+            if (ch == QLatin1Char('\r')) { ++i; continue; }
+            if (ch.isSpace()) { ++i; ++col; continue; }
+            if (ch == QLatin1Char('/')) {
+                const int end = line.indexOf(QLatin1Char('/'), i + 1);
+                if (end < 0) {
+                    result.success = false;
+                    result.hasUnsupportedChemistry = true;
+                    result.issues.append({
+                        ImportIssueSeverity::Error, QStringLiteral("UNSUPPORTED_IDT_MODIFICATION"),
+                        QStringLiteral("Unterminated IDT modification tag"),
+                        SourceLocation{lineNum, col, 0, QStringLiteral("IDT")},
+                        QStringLiteral("Use /5Phos/ or /3Phos/ only in Release 1")
+                    });
+                    break;
+                }
+                const QString tag = line.mid(i, end - i + 1);
+                if (tag.compare(QLatin1String("/5Phos/"), Qt::CaseInsensitive) == 0) {
+                    if (!saw5Phos && !saw3Phos && chain.monomers.isEmpty()) {
+                        saw5Phos = true;
+                    } else {
+                        result.success = false;
+                        result.hasUnsupportedChemistry = true;
+                        result.unsupportedFeatures.insert(QStringLiteral("IDT_MISPLACED_5PHOS"));
+                        phosOk = false;
+                        chain.isValid = false;
+                        chain.invalidityReason = QStringLiteral("Misplaced or duplicate /5Phos/ marker");
+                        result.issues.append({
+                            ImportIssueSeverity::Error, QStringLiteral("UNSUPPORTED_IDT_MODIFICATION"),
+                            QStringLiteral("Misplaced or duplicate IDT '/5Phos/' marker"),
+                            SourceLocation{lineNum, col, 0, QStringLiteral("IDT")},
+                            QStringLiteral("Place a single '/5Phos/' marker only at the 5' start of the strand")
+                        });
+                    }
+                } else if (tag.compare(QLatin1String("/3Phos/"), Qt::CaseInsensitive) == 0) {
+                    if (!saw3Phos && !chain.monomers.isEmpty()) {
+                        saw3Phos = true;
+                    } else {
+                        result.success = false;
+                        result.hasUnsupportedChemistry = true;
+                        result.unsupportedFeatures.insert(QStringLiteral("IDT_MISPLACED_3PHOS"));
+                        phosOk = false;
+                        chain.isValid = false;
+                        chain.invalidityReason = QStringLiteral("Misplaced or duplicate /3Phos/ marker");
+                        result.issues.append({
+                            ImportIssueSeverity::Error, QStringLiteral("UNSUPPORTED_IDT_MODIFICATION"),
+                            QStringLiteral("Misplaced or duplicate IDT '/3Phos/' marker"),
+                            SourceLocation{lineNum, col, 0, QStringLiteral("IDT")},
+                            QStringLiteral("Place a single '/3Phos/' marker only at the 3' end of the strand")
+                        });
+                    }
+                } else {
+                    result.success = false;
+                    result.hasUnsupportedChemistry = true;
+                    result.unsupportedFeatures.insert(QStringLiteral("IDT_") + tag);
+                    result.issues.append({
+                        ImportIssueSeverity::Error, QStringLiteral("UNSUPPORTED_IDT_MODIFICATION"),
+                        QStringLiteral("Unsupported IDT modification '%1'").arg(tag),
+                        SourceLocation{lineNum, col, 0, QStringLiteral("IDT")},
+                        QStringLiteral("Only linear DNA/RNA with optional /5Phos/ and /3Phos/ supported in Release 1")
+                    });
+                }
+                col += (end - i + 1);
+                i = end + 1;
+                continue;
+            }
+            if (ch == QLatin1Char('*') || ch == QLatin1Char('+') || ch == QLatin1Char('m')) {
+                result.success = false;
+                result.hasUnsupportedChemistry = true;
+                result.unsupportedFeatures.insert(QStringLiteral("IDT_MOD_") + QString(ch));
+                result.issues.append({
+                    ImportIssueSeverity::Error, QStringLiteral("UNSUPPORTED_IDT_MODIFICATION"),
+                    QStringLiteral("Unsupported IDT modification marker '%1'").arg(ch),
+                    SourceLocation{lineNum, col, 0, QStringLiteral("IDT")},
+                    QStringLiteral("Remove phosphorothioate/LNA/2'-OMe modifications for Release 1")
+                });
+                ++i; ++col;
+                continue;
+            }
+            if (ch == QLatin1Char('r') && i + 1 < line.size()) {
+                const QChar b = line[i + 1].toUpper();
+                const QString sym(1, b);
+                if (isValidMonomerForType(sym, PolymerType::RNA)) {
+                    if (saw3Phos) {
+                        result.success = false;
+                        result.hasUnsupportedChemistry = true;
+                        result.unsupportedFeatures.insert(QStringLiteral("IDT_MISPLACED_3PHOS"));
+                        phosOk = false;
+                        chain.isValid = false;
+                        chain.invalidityReason = QStringLiteral("Residue after /3Phos/ marker");
+                        result.issues.append({
+                            ImportIssueSeverity::Error, QStringLiteral("UNSUPPORTED_IDT_MODIFICATION"),
+                            QStringLiteral("IDT nucleotide '%1' appears after '/3Phos/' marker").arg(line.mid(i, 2)),
+                            SourceLocation{lineNum, col, 0, QStringLiteral("IDT")},
+                            QStringLiteral("Place '/3Phos/' only at the 3' end of the strand")
+                        });
+                    }
+                    sawRna = true;
+                    ParsedMonomer pm;
+                    pm.symbol = sym;
+                    pm.originalSymbol = line.mid(i, 2);
+                    pm.position = chain.monomers.size() + 1;
+                    pm.location = SourceLocation{lineNum, col, 0, QStringLiteral("IDT")};
+                    pm.isSupported = true;
+                    chain.monomers.append(pm);
+                    i += 2; col += 2;
+                    continue;
+                }
+            }
+            const QString sym(1, ch.toUpper());
+            if (sym == QLatin1String("T")) sawDna = true;
+            else if (sym == QLatin1String("U")) sawRna = true;
+            else if (isValidMonomerForType(sym, PolymerType::DNA)) sawDna = true;
+
+            if (!isValidMonomerForType(sym, PolymerType::DNA) && !isValidMonomerForType(sym, PolymerType::RNA)) {
+                result.success = false;
+                result.hasUnsupportedChemistry = true;
+                result.issues.append({
+                    ImportIssueSeverity::Error, QStringLiteral("UNSUPPORTED_IDT_MODIFICATION"),
+                    QStringLiteral("Unsupported IDT symbol '%1'").arg(sym),
+                    SourceLocation{lineNum, col, 0, QStringLiteral("IDT")},
+                    QStringLiteral("Use A,C,G,T or rA,rC,rG,rU")
+                });
+                ++i; ++col;
+                continue;
+            }
+            if (saw3Phos) {
+                result.success = false;
+                result.hasUnsupportedChemistry = true;
+                result.unsupportedFeatures.insert(QStringLiteral("IDT_MISPLACED_3PHOS"));
+                phosOk = false;
+                chain.isValid = false;
+                chain.invalidityReason = QStringLiteral("Residue after /3Phos/ marker");
+                result.issues.append({
+                    ImportIssueSeverity::Error, QStringLiteral("UNSUPPORTED_IDT_MODIFICATION"),
+                    QStringLiteral("IDT nucleotide '%1' appears after '/3Phos/' marker").arg(sym),
+                    SourceLocation{lineNum, col, 0, QStringLiteral("IDT")},
+                    QStringLiteral("Place '/3Phos/' only at the 3' end of the strand")
+                });
+            }
+            ParsedMonomer pm;
+            pm.symbol = sym;
+            pm.originalSymbol = QString(ch);
+            pm.position = chain.monomers.size() + 1;
+            pm.location = SourceLocation{lineNum, col, 0, QStringLiteral("IDT")};
+            pm.isSupported = true;
+            chain.monomers.append(pm);
+            ++i; ++col;
+        }
+    }
+
+    if (phosOk && !chain.monomers.isEmpty()) {
+        chain.has5PrimePhosphate = saw5Phos;
+        chain.has3PrimePhosphate = saw3Phos;
+    }
+
+    if (sawDna && sawRna) {
+        result.success = false;
+        result.hasUnsupportedChemistry = true;
+        result.issues.append({
+            ImportIssueSeverity::Error, QStringLiteral("UNSUPPORTED_IDT_MODIFICATION"),
+            QStringLiteral("Mixed DNA and RNA residues in one IDT strand are not supported in Release 1"),
+            chain.headerLocation,
+            QStringLiteral("Use pure DNA or pure RNA sequence")
+        });
+    }
+    chain.polymerType = sawRna ? PolymerType::RNA : PolymerType::DNA;
+    chain.polymerTypeStr = BiopolymerState::polymerTypeToString(chain.polymerType);
+
+    const QList<ImportIssue> cIssues = validateChain(chain, 0);
+    for (const auto& iss : cIssues) {
+        if (iss.code == QLatin1String("INVALID_CHAIN_CHEMISTRY")) {
+            bool hasBlockingForChain = false;
+            for (const auto& existing : result.issues) {
+                if (existing.blocksCommit() && existing.location.recordIndex == 0) {
+                    hasBlockingForChain = true;
+                    break;
+                }
+            }
+            if (hasBlockingForChain) continue;
+        }
+        result.issues.append(iss);
+        if (iss.blocksCommit()) result.success = false;
+    }
+    m_parsedChains.append(chain);
+    result.chains = m_parsedChains;
+    m_unsupportedFeatures = result.unsupportedFeatures;
+    m_parseSuccess = result.success;
+    m_issues = result.issues;
+    return result;
+}
+
+ParseResult BiopolymerImportSession::parseAxoLabsInternal(const QString& text) {
+    ParseResult result;
+    result.success = true;
+    ParsedChain chain;
+    chain.name = QStringLiteral("A");
+    chain.originalName = QStringLiteral("A");
+    chain.recordIndex = 0;
+    chain.recordId = QStringLiteral("AxoLabs");
+    chain.headerLocation = SourceLocation{1, 1, 0, QStringLiteral("AxoLabs")};
+    chain.bodyLocation = SourceLocation{1, 1, 0, QStringLiteral("AxoLabs")};
+
+    QString body = text;
+    int bodyStartOffset = 0;
+    if (body.trimmed().startsWith(QStringLiteral("AxoLabs:"), Qt::CaseInsensitive)) {
+        const int idx = body.indexOf(QLatin1Char(':'));
+        body = body.mid(idx + 1);
+        bodyStartOffset += idx + 1;
+    }
+    const QString trimmed = body.trimmed();
+    if (trimmed.startsWith(QStringLiteral("5'-")) && trimmed.endsWith(QStringLiteral("-3'"))) {
+        const int idx = body.indexOf(QStringLiteral("5'-"));
+        body = body.mid(idx + 3, trimmed.size() - 6);
+        bodyStartOffset += idx + 3;
+    }
+
+    bool sawDna = false;
+    bool sawRna = false;
+    bool saw5Phos = false;
+    bool saw3Phos = false;
+    bool phosOk = true;
+    int i = 0;
+    int lineNum = 1;
+    int col = 1;
+    lineAndColAt(text, bodyStartOffset, lineNum, col);
+    while (i < body.size()) {
+        const QChar ch = body[i];
+        if (ch == QLatin1Char('\n')) { ++lineNum; col = 1; ++i; continue; }
+        if (ch == QLatin1Char('\r')) { ++i; continue; }
+        if (ch.isSpace() || ch == QLatin1Char('-')) { ++i; ++col; continue; }
+        if (ch == QLatin1Char('p')) {
+            if (chain.monomers.isEmpty()) {
+                if (!saw5Phos) {
+                    saw5Phos = true;
+                } else {
+                    result.success = false;
+                    result.hasUnsupportedChemistry = true;
+                    result.unsupportedFeatures.insert(QStringLiteral("AXOLABS_MISPLACED_PHOS"));
+                    phosOk = false;
+                    chain.isValid = false;
+                    chain.invalidityReason = QStringLiteral("Duplicate 5' phosphate marker 'p'");
+                    result.issues.append({
+                        ImportIssueSeverity::Error, QStringLiteral("UNSUPPORTED_AXOLABS_MODIFICATION"),
+                        QStringLiteral("Duplicate 5' phosphate marker 'p' in AxoLabs strand"),
+                        SourceLocation{lineNum, col, 0, QStringLiteral("AxoLabs")},
+                        QStringLiteral("Use at most one leading 'p' for a 5'-phosphate")
+                    });
+                }
+            } else {
+                if (!saw3Phos) {
+                    saw3Phos = true;
+                } else {
+                    result.success = false;
+                    result.hasUnsupportedChemistry = true;
+                    result.unsupportedFeatures.insert(QStringLiteral("AXOLABS_MISPLACED_PHOS"));
+                    phosOk = false;
+                    chain.isValid = false;
+                    chain.invalidityReason = QStringLiteral("Duplicate 3' phosphate marker 'p'");
+                    result.issues.append({
+                        ImportIssueSeverity::Error, QStringLiteral("UNSUPPORTED_AXOLABS_MODIFICATION"),
+                        QStringLiteral("Duplicate 3' phosphate marker 'p' in AxoLabs strand"),
+                        SourceLocation{lineNum, col, 0, QStringLiteral("AxoLabs")},
+                        QStringLiteral("Use at most one trailing 'p' for a 3'-phosphate")
+                    });
+                }
+            }
+            ++i; ++col;
+            continue;
+        }
+        if (ch == QLatin1Char('s')) {
+            result.success = false;
+            result.hasUnsupportedChemistry = true;
+            result.unsupportedFeatures.insert(QStringLiteral("AXOLABS_PS"));
+            result.issues.append({
+                ImportIssueSeverity::Error, QStringLiteral("UNSUPPORTED_AXOLABS_MODIFICATION"),
+                QStringLiteral("Phosphorothioate linkage 's' is not supported in Release 1"),
+                SourceLocation{lineNum, col, 0, QStringLiteral("AxoLabs")},
+                QStringLiteral("Use unmodified phosphodiester strands")
+            });
+            ++i; ++col;
+            continue;
+        }
+        if (ch == QLatin1Char('d') && i + 1 < body.size()) {
+            const QString sym(1, body[i + 1].toUpper());
+            if (isValidMonomerForType(sym, PolymerType::DNA)) {
+                if (saw3Phos) {
+                    result.success = false;
+                    result.hasUnsupportedChemistry = true;
+                    result.unsupportedFeatures.insert(QStringLiteral("AXOLABS_MISPLACED_PHOS"));
+                    phosOk = false;
+                    chain.isValid = false;
+                    chain.invalidityReason = QStringLiteral("Internal or misplaced phosphate marker 'p'");
+                    result.issues.append({
+                        ImportIssueSeverity::Error, QStringLiteral("UNSUPPORTED_AXOLABS_MODIFICATION"),
+                        QStringLiteral("Internal or misplaced AxoLabs phosphate marker 'p' before '%1'").arg(body.mid(i, 2)),
+                        SourceLocation{lineNum, col, 0, QStringLiteral("AxoLabs")},
+                        QStringLiteral("Place 'p' only at the 5' start or 3' end of the strand")
+                    });
+                }
+                sawDna = true;
+                ParsedMonomer pm;
+                pm.symbol = sym;
+                pm.originalSymbol = body.mid(i, 2);
+                pm.position = chain.monomers.size() + 1;
+                pm.location = SourceLocation{lineNum, col, 0, QStringLiteral("AxoLabs")};
+                pm.isSupported = true;
+                chain.monomers.append(pm);
+                i += 2; col += 2;
+                continue;
+            }
+        }
+        if (i + 1 < body.size() && body[i + 1] == QLatin1Char('f')) {
+            result.success = false;
+            result.hasUnsupportedChemistry = true;
+            result.unsupportedFeatures.insert(QStringLiteral("AXOLABS_2F"));
+            result.issues.append({
+                ImportIssueSeverity::Error, QStringLiteral("UNSUPPORTED_AXOLABS_MODIFICATION"),
+                QStringLiteral("2'-F modification '%1' is not supported in Release 1").arg(body.mid(i, 2)),
+                SourceLocation{lineNum, col, 0, QStringLiteral("AxoLabs")},
+                QStringLiteral("Use unmodified A,C,G,U or dA,dC,dG,dT")
+            });
+            i += 2; col += 2;
+            continue;
+        }
+        if (ch.isLower()) {
+            result.success = false;
+            result.hasUnsupportedChemistry = true;
+            result.unsupportedFeatures.insert(QStringLiteral("AXOLABS_2OME"));
+            result.issues.append({
+                ImportIssueSeverity::Error, QStringLiteral("UNSUPPORTED_AXOLABS_MODIFICATION"),
+                QStringLiteral("2'-OMe nucleotide '%1' is not supported in Release 1").arg(ch),
+                SourceLocation{lineNum, col, 0, QStringLiteral("AxoLabs")},
+                QStringLiteral("Use uppercase unmodified A,C,G,U or dA,dC,dG,dT")
+            });
+            ++i; ++col;
+            continue;
+        }
+        const QString sym(1, ch);
+        if (isValidMonomerForType(sym, PolymerType::RNA)) {
+            if (saw3Phos) {
+                result.success = false;
+                result.hasUnsupportedChemistry = true;
+                result.unsupportedFeatures.insert(QStringLiteral("AXOLABS_MISPLACED_PHOS"));
+                phosOk = false;
+                chain.isValid = false;
+                chain.invalidityReason = QStringLiteral("Internal or misplaced phosphate marker 'p'");
+                result.issues.append({
+                    ImportIssueSeverity::Error, QStringLiteral("UNSUPPORTED_AXOLABS_MODIFICATION"),
+                    QStringLiteral("Internal or misplaced AxoLabs phosphate marker 'p' before '%1'").arg(sym),
+                    SourceLocation{lineNum, col, 0, QStringLiteral("AxoLabs")},
+                    QStringLiteral("Place 'p' only at the 5' start or 3' end of the strand")
+                });
+            }
+            sawRna = true;
+            ParsedMonomer pm;
+            pm.symbol = sym;
+            pm.originalSymbol = QString(ch);
+            pm.position = chain.monomers.size() + 1;
+            pm.location = SourceLocation{lineNum, col, 0, QStringLiteral("AxoLabs")};
+            pm.isSupported = true;
+            chain.monomers.append(pm);
+            ++i; ++col;
+            continue;
+        }
+        result.success = false;
+        result.hasUnsupportedChemistry = true;
+        result.issues.append({
+            ImportIssueSeverity::Error, QStringLiteral("UNSUPPORTED_AXOLABS_MODIFICATION"),
+            QStringLiteral("Unsupported AxoLabs token '%1'").arg(ch),
+            SourceLocation{lineNum, col, 0, QStringLiteral("AxoLabs")},
+            QStringLiteral("Use unmodified A,C,G,U or dA,dC,dG,dT")
+        });
+        ++i; ++col;
+    }
+
+    if (phosOk && !chain.monomers.isEmpty()) {
+        chain.has5PrimePhosphate = saw5Phos;
+        chain.has3PrimePhosphate = saw3Phos;
+    }
+
+    if (sawDna && sawRna) {
+        result.success = false;
+        result.hasUnsupportedChemistry = true;
+        result.issues.append({
+            ImportIssueSeverity::Error, QStringLiteral("UNSUPPORTED_AXOLABS_MODIFICATION"),
+            QStringLiteral("Mixed DNA and RNA residues in one AxoLabs strand are not supported in Release 1"),
+            chain.headerLocation,
+            QStringLiteral("Use pure DNA or pure RNA sequence")
+        });
+    }
+    chain.polymerType = sawDna ? PolymerType::DNA : PolymerType::RNA;
+    chain.polymerTypeStr = BiopolymerState::polymerTypeToString(chain.polymerType);
+
+    const QList<ImportIssue> cIssues = validateChain(chain, 0);
+    for (const auto& iss : cIssues) {
+        if (iss.code == QLatin1String("INVALID_CHAIN_CHEMISTRY")) {
+            bool hasBlockingForChain = false;
+            for (const auto& existing : result.issues) {
+                if (existing.blocksCommit() && existing.location.recordIndex == 0) {
+                    hasBlockingForChain = true;
+                    break;
+                }
+            }
+            if (hasBlockingForChain) continue;
+        }
+        result.issues.append(iss);
+        if (iss.blocksCommit()) result.success = false;
+    }
+    m_parsedChains.append(chain);
+    result.chains = m_parsedChains;
+    m_unsupportedFeatures = result.unsupportedFeatures;
+    m_parseSuccess = result.success;
+    m_issues = result.issues;
+    return result;
+}
+
 // ========== Validation ==========
 
 QList<ImportIssue> BiopolymerImportSession::validateChain(const ParsedChain& chain, 
@@ -813,6 +1846,14 @@ QList<ImportIssue> BiopolymerImportSession::validateChain(const ParsedChain& cha
             chain.headerLocation,
             "Add at least one monomer to the chain"
         });
+        if (!chain.isValid && !chain.invalidityReason.isEmpty()) {
+            issues.append({
+                ImportIssueSeverity::Error, QStringLiteral("INVALID_CHAIN_CHEMISTRY"),
+                chain.invalidityReason,
+                chain.headerLocation,
+                QStringLiteral("Correct unsupported or misplaced chemistry markers")
+            });
+        }
         return issues;
     }
     
@@ -845,6 +1886,27 @@ QList<ImportIssue> BiopolymerImportSession::validateChain(const ParsedChain& cha
         expectedPosition = monomer.position + 1;
     }
     
+    if ((chain.has5PrimePhosphate || chain.has3PrimePhosphate) &&
+        chain.polymerType != PolymerType::DNA && chain.polymerType != PolymerType::RNA) {
+        issues.append({
+            ImportIssueSeverity::Error, QStringLiteral("INVALID_TERMINAL_PHOSPHATE"),
+            QStringLiteral("5'/3' terminal phosphate flags are only supported on DNA and RNA chains"),
+            chain.headerLocation,
+            QStringLiteral("Remove terminal phosphate markers or use a DNA/RNA polymer type")
+        });
+    }
+
+    if (!chain.isValid) {
+        issues.append({
+            ImportIssueSeverity::Error, QStringLiteral("INVALID_CHAIN_CHEMISTRY"),
+            chain.invalidityReason.isEmpty()
+                ? QStringLiteral("Chain '%1' failed chemistry validation").arg(chain.name)
+                : chain.invalidityReason,
+            chain.headerLocation,
+            QStringLiteral("Correct unsupported or misplaced chemistry markers")
+        });
+    }
+
     return issues;
 }
 
@@ -888,7 +1950,19 @@ QList<ImportIssue> BiopolymerImportSession::validate(const ImportOptions& option
         for (int i = 0; i < m_parsedChains.size(); i++) {
             const ParsedChain& chain = m_parsedChains[i];
             QList<ImportIssue> chainIssues = validateChain(chain, i);
-            issues.append(chainIssues);
+            for (const ImportIssue& ci : chainIssues) {
+                if (ci.code == QLatin1String("INVALID_CHAIN_CHEMISTRY")) {
+                    bool hasBlockingForChain = false;
+                    for (const ImportIssue& existing : issues) {
+                        if (existing.blocksCommit() && existing.location.recordIndex == i) {
+                            hasBlockingForChain = true;
+                            break;
+                        }
+                    }
+                    if (hasBlockingForChain) continue;
+                }
+                issues.append(ci);
+            }
             
             for (int j = 0; j < chain.monomers.size(); j++) {
                 const ParsedMonomer& monomer = chain.monomers[j];
@@ -1034,6 +2108,36 @@ QList<ParsedMonomer*> BiopolymerImportSession::ambiguousSymbols() {
     return result;
 }
 
+void BiopolymerImportSession::recomputeParseEligibility() {
+    if (!m_isParsed || m_parsedChains.isEmpty()) {
+        m_parseSuccess = false;
+        return;
+    }
+    if (!m_options.allowPartialImport && !m_unsupportedFeatures.isEmpty()) {
+        m_parseSuccess = false;
+        return;
+    }
+    for (const ImportIssue& issue : m_issues) {
+        if (issue.blocksCommit()) {
+            m_parseSuccess = false;
+            return;
+        }
+    }
+    for (const ParsedChain& chain : m_parsedChains) {
+        if (chain.monomers.isEmpty()) {
+            m_parseSuccess = false;
+            return;
+        }
+        for (const ParsedMonomer& m : chain.monomers) {
+            if (!m.isSupported || (!m_options.autoResolveAmbiguous && m.isAmbiguous)) {
+                m_parseSuccess = false;
+                return;
+            }
+        }
+    }
+    m_parseSuccess = true;
+}
+
 bool BiopolymerImportSession::resolveAmbiguousSymbol(int chainIndex, int monomerIndex, 
                                                     const QString& resolvedSymbol) {
     if (chainIndex < 0 || chainIndex >= m_parsedChains.size()) {
@@ -1046,15 +2150,25 @@ bool BiopolymerImportSession::resolveAmbiguousSymbol(int chainIndex, int monomer
     }
     
     ParsedMonomer& monomer = chain.monomers[monomerIndex];
+    const QString normSym = resolvedSymbol.trimmed().toUpper();
+    if (normSym.isEmpty()) {
+        return false;
+    }
     
-    // Check if the resolved symbol is valid
-    if (!isValidAminoAcid(resolvedSymbol) && !isValidNucleotide(resolvedSymbol)) {
+    // Validate resolved symbol against the chain's polymer type
+    if (chain.polymerType != PolymerType::Unknown) {
+        if (!isValidMonomerForType(normSym, chain.polymerType)) {
+            return false;
+        }
+    } else if (!isValidMonomerForType(normSym, PolymerType::Peptide) &&
+               !isValidMonomerForType(normSym, PolymerType::DNA) &&
+               !isValidMonomerForType(normSym, PolymerType::RNA)) {
         return false;
     }
     
     // Update the monomer
-    monomer.resolvedSymbol = resolvedSymbol;
-    monomer.symbol = resolvedSymbol;
+    monomer.resolvedSymbol = normSym;
+    monomer.symbol = normSym;
     monomer.isAmbiguous = false;
     monomer.isSupported = true;
     
@@ -1065,75 +2179,66 @@ bool BiopolymerImportSession::resolveAmbiguousSymbol(int chainIndex, int monomer
             issue.location.line == monomer.location.line &&
             issue.location.column == monomer.location.column &&
             issue.code == "AMBIGUOUS_SYMBOL") {
-            // Skip this issue
             continue;
         }
         newIssues.append(issue);
     }
     m_issues = newIssues;
     
-    // Check if we need to update polymer type
-    if (isValidNucleotide(resolvedSymbol)) {
-        bool hasPeptide = false;
-        for (const ParsedMonomer& m : chain.monomers) {
-            if (isValidAminoAcid(m.symbol) || isValidAminoAcid(m.resolvedSymbol)) {
-                hasPeptide = true;
-                break;
-            }
-        }
-        
-        if (!hasPeptide) {
-            chain.polymerType = PolymerType::DNA;
-            chain.polymerTypeStr = "DNA";
-        }
+    // Only infer polymer type if it was Unknown; never coerce RNA/Peptide to DNA
+    if (chain.polymerType == PolymerType::Unknown) {
+        QString seq;
+        for (const ParsedMonomer& m : chain.monomers) seq.append(m.symbol);
+        chain.polymerType = inferChainPolymerType(seq, PolymerType::Unknown);
+        chain.polymerTypeStr = BiopolymerState::polymerTypeToString(chain.polymerType);
     }
-    
+    recomputeParseEligibility();
+    ++m_draftRevision;
     return true;
 }
 
 int BiopolymerImportSession::autoResolveAllAmbiguous() {
     int resolvedCount = 0;
+    QSet<QPair<int, QPair<int, int>>> resolvedLocations;
     
-    for (auto& chain : m_parsedChains) {
+    for (int ci = 0; ci < m_parsedChains.size(); ++ci) {
+        ParsedChain& chain = m_parsedChains[ci];
         for (auto& monomer : chain.monomers) {
             if (monomer.isAmbiguous && !monomer.isSupported) {
-                QString resolved = resolveAmbiguousSymbol(monomer.originalSymbol, 
-                                                         chain.polymerType);
+                const QString resolved = resolveAmbiguousSymbol(monomer.originalSymbol, chain.polymerType);
                 if (!resolved.isEmpty()) {
                     monomer.resolvedSymbol = resolved;
                     monomer.symbol = resolved;
                     monomer.isAmbiguous = false;
                     monomer.isSupported = true;
-                    resolvedCount++;
-                    
-                    // Update polymer type if needed
-                    if (isValidNucleotide(resolved)) {
-                        bool hasPeptide = false;
-                        for (const ParsedMonomer& m : chain.monomers) {
-                            if (isValidAminoAcid(m.symbol) || isValidAminoAcid(m.resolvedSymbol)) {
-                                hasPeptide = true;
-                                break;
-                            }
-                        }
-                        
-                        if (!hasPeptide) {
-                            chain.polymerType = PolymerType::DNA;
-                            chain.polymerTypeStr = "DNA";
-                        }
-                    }
+                    resolvedLocations.insert(qMakePair(ci, qMakePair(monomer.location.line, monomer.location.column)));
+                    ++resolvedCount;
                 }
             }
         }
+        if (chain.polymerType == PolymerType::Unknown) {
+            QString seq;
+            for (const ParsedMonomer& m : chain.monomers) seq.append(m.symbol);
+            chain.polymerType = inferChainPolymerType(seq, PolymerType::Unknown);
+            chain.polymerTypeStr = BiopolymerState::polymerTypeToString(chain.polymerType);
+        }
     }
     
-    // Rebuild issues
-    m_issues.clear();
-    m_parseSuccess = true;
-    for (int i = 0; i < m_parsedChains.size(); i++) {
-        QList<ImportIssue> chainIssues = validateChain(m_parsedChains[i], i);
-        m_issues.append(chainIssues);
+    if (!resolvedLocations.isEmpty()) {
+        QList<ImportIssue> keptIssues;
+        keptIssues.reserve(m_issues.size());
+        for (const ImportIssue& issue : m_issues) {
+            if (issue.code == "AMBIGUOUS_SYMBOL" &&
+                resolvedLocations.contains(qMakePair(issue.location.recordIndex,
+                                                     qMakePair(issue.location.line, issue.location.column)))) {
+                continue;
+            }
+            keptIssues.append(issue);
+        }
+        m_issues = keptIssues;
+        ++m_draftRevision;
     }
-    
+    recomputeParseEligibility();
     return resolvedCount;
 }
 
@@ -1141,64 +2246,52 @@ int BiopolymerImportSession::autoResolveAllAmbiguous() {
 
 ImportPreview BiopolymerImportSession::generatePreview() const {
     ImportPreview preview;
-    
-    if (!m_isParsed || !m_parseSuccess) {
+
+    if (!m_isParsed) {
         preview.commitBlocked = true;
         return preview;
     }
-    
+
     preview.chainCount = m_parsedChains.size();
-    
+
     for (const ParsedChain& chain : m_parsedChains) {
         PreviewChain previewChain;
         previewChain.name = chain.name;
         previewChain.polymerType = chain.polymerType;
         previewChain.residueCount = chain.monomers.size();
-        
-        // Estimate atoms and bonds
+
         int atomCount = 0;
-        int bondCount = 0;
-        
+        const IndigoMonomerAdapter adapter;
         for (const ParsedMonomer& monomer : chain.monomers) {
-            // Rough estimate: amino acids ~10-20 atoms, nucleotides ~20-30 atoms
-            if (isValidAminoAcid(monomer.symbol) || isValidAminoAcid(monomer.resolvedSymbol)) {
-                atomCount += 15;  // Average for amino acid
-            } else if (isValidNucleotide(monomer.symbol) || isValidNucleotide(monomer.resolvedSymbol)) {
-                atomCount += 25;  // Average for nucleotide
-            } else {
-                atomCount += 10;  // Unknown
-            }
+            const QString sym = monomer.resolvedSymbol.isEmpty() ? monomer.symbol : monomer.resolvedSymbol;
+            const MonomerTemplate* tpl = adapter.templateForSymbol(sym, chain.polymerType);
+            atomCount += (tpl && !tpl->atomLabels.isEmpty()) ? tpl->atomLabels.size() : 10;
         }
-        
-        // Bonds: roughly atoms - 1 for backbone + side chain bonds
-        bondCount = atomCount - chain.monomers.size();
-        
+        const int bondCount = std::max(0, atomCount - static_cast<int>(chain.monomers.size()));
+
         previewChain.estimatedAtomCount = atomCount;
         previewChain.hasErrors = false;
         previewChain.hasWarnings = false;
-        
-        // Check for issues
+
         for (const ImportIssue& issue : m_issues) {
-            if (issue.location.recordId == chain.recordId) {
-                if (issue.blocksCommit()) {
-                    previewChain.hasErrors = true;
-                } else {
-                    previewChain.hasWarnings = true;
-                }
+            const bool matches = (issue.location.recordIndex >= 0)
+                ? (issue.location.recordIndex == chain.recordIndex)
+                : (!issue.location.recordId.isEmpty() && issue.location.recordId == chain.recordId);
+            if (matches) {
+                if (issue.blocksCommit()) previewChain.hasErrors = true;
+                else previewChain.hasWarnings = true;
             }
         }
-        
+
         preview.chains.append(previewChain);
         preview.residueCount += previewChain.residueCount;
         preview.estimatedAtomCount += previewChain.estimatedAtomCount;
         preview.estimatedBondCount += bondCount;
     }
-    
-    // Check for blocking issues
+
     preview.commitBlocked = !canCommit();
     preview.blockingIssues = this->blockingIssues();
     preview.warnings = this->warnings();
-    
     return preview;
 }
 
@@ -1233,44 +2326,54 @@ bool BiopolymerImportSession::commitToState(BiopolymerState& state,
     return commitToState(state, molecule, nullptr);
 }
 
-bool BiopolymerImportSession::commitToState(BiopolymerState& state, 
+bool BiopolymerImportSession::commitToState(BiopolymerState& state,
                                            EditableMolecule& molecule,
                                            const ProgressCallback& progress) const {
-    if (!canCommit()) {
+    if (!canCommit() || m_parsedChains.isEmpty()) {
         return false;
     }
-    
-    if (m_parsedChains.isEmpty()) {
-        return false;
-    }
-    
-    int totalSteps = m_parsedChains.size() * 2; // Create chains + create residues
-    int currentStep = 0;
-    
-    // Clear existing biopolymer state if we're replacing
-    // Note: This is handled by the caller for Replace mode
-    
-    for (const ParsedChain& chain : m_parsedChains) {
+
+    const MoleculeSnapshot beforeMol = molecule.snapshot();
+    const BiopolymerState beforeBio(state);
+    const IndigoMonomerAdapter adapter;
+
+    const int totalSteps = m_parsedChains.size();
+    for (int idx = 0; idx < m_parsedChains.size(); ++idx) {
+        const ParsedChain& chain = m_parsedChains[idx];
         if (progress) {
-            progress(currentStep, totalSteps, QString("Creating chain '%1'").arg(chain.name));
+            progress(idx, totalSteps, QStringLiteral("Expanding chain '%1'").arg(chain.name));
         }
-        
-        int chainId = commitChain(chain, state, molecule, progress, currentStep);
-        if (chainId < 0) {
+
+        QStringList symbols;
+        symbols.reserve(chain.monomers.size());
+        for (const ParsedMonomer& monomer : chain.monomers) {
+            const QString sym = monomer.resolvedSymbol.isEmpty() ? monomer.symbol : monomer.resolvedSymbol;
+            symbols.append(sym);
+        }
+
+        ChainExpansionOptions opts;
+        opts.chainName = chain.name;
+        opts.has5PrimePhosphate = chain.has5PrimePhosphate;
+        opts.has3PrimePhosphate = chain.has3PrimePhosphate;
+        opts.bondLength = 1.5;
+        opts.centerX = 0.0;
+        opts.centerY = static_cast<double>(idx) * 24.0;
+
+        const ChainExpansionResult expanded = adapter.expandChain(molecule, state, chain.polymerType, symbols, opts);
+        if (!expanded.success) {
+            molecule.restore(beforeMol);
+            state = beforeBio;
             return false;
         }
     }
-    
-    // Set import provenance
+
     ImportProvenance provenance;
     provenance.sourceFormat = ImportFormatRegistry::formatName(m_format);
     provenance.sourceText = m_sourceText;
     provenance.importTime = QDateTime::currentDateTime();
     provenance.unsupportedFeatures = m_unsupportedFeatures;
     provenance.fullyMapped = true;
-    
     state.setImportProvenance(provenance);
-    
     return true;
 }
 
@@ -1445,6 +2548,7 @@ ImportOptions BiopolymerImportSession::options() const {
 
 void BiopolymerImportSession::setOptions(const ImportOptions& options) {
     m_options = options;
+    ++m_draftRevision;
     clearParseState();
 }
 
@@ -1459,6 +2563,7 @@ void BiopolymerImportSession::reset() {
     m_formatExplicit = false;
     m_isParsed = false;
     m_parseSuccess = false;
+    ++m_draftRevision;
 }
 
 // ========== Helper Methods ==========
@@ -1484,6 +2589,20 @@ QList<ImportIssue> BiopolymerImportSession::warnings() const {
 }
 
 // ========== Static Validation Methods ==========
+
+bool BiopolymerImportSession::isValidMonomerForType(const QString& symbol, PolymerType type) {
+    if (!BiopolymerState::isPolymerTypeSupported(type)) return false;
+    static const IndigoMonomerAdapter adapter;
+    const MonomerTemplate* tpl = adapter.templateForSymbol(symbol, type);
+    return tpl != nullptr && !tpl->ambiguous;
+}
+
+bool BiopolymerImportSession::isAmbiguousSymbolForType(const QString& symbol, PolymerType type) {
+    if (!BiopolymerState::isPolymerTypeSupported(type)) return false;
+    static const IndigoMonomerAdapter adapter;
+    const MonomerTemplate* tpl = adapter.templateForSymbol(symbol, type);
+    return tpl != nullptr && tpl->ambiguous;
+}
 
 bool BiopolymerImportSession::isValidAminoAcid(const QString& symbol) {
     static const QSet<QString> validAminoAcids = {
@@ -1537,9 +2656,9 @@ QString BiopolymerImportSession::resolveAmbiguousSymbol(const QString& symbol,
     QString upper = symbol.toUpper();
     
     if (polymerType == PolymerType::Peptide || polymerType == PolymerType::Unknown) {
-        if (upper == "X") return "Ala";
-        if (upper == "B") return "Asn"; // Asn or Asp
-        if (upper == "Z") return "Gln"; // Gln or Glu
+        if (upper == "X") return "A"; // Ala
+        if (upper == "B") return "N"; // Asn (Asn or Asp)
+        if (upper == "Z") return "Q"; // Gln (Gln or Glu)
     } else if (polymerType == PolymerType::DNA || polymerType == PolymerType::RNA) {
         if (upper == "N") return "A";
         if (upper == "X") return "A";
@@ -1580,6 +2699,24 @@ QMap<ImportFormat, ImportFormatRegistry::FormatInfo>& ImportFormatRegistry::regi
             QStringLiteral("Simple"),
             [](const QString& text, const ImportOptions& options) {
                 return BiopolymerImportSession::parseSimple(text, options);
+            }
+        });
+        m.insert(ImportFormat::HELM, {
+            QStringLiteral("HELM"),
+            [](const QString& text, const ImportOptions& options) {
+                return BiopolymerImportSession::parseHelm(text, options);
+            }
+        });
+        m.insert(ImportFormat::IDT, {
+            QStringLiteral("IDT"),
+            [](const QString& text, const ImportOptions& options) {
+                return BiopolymerImportSession::parseIdt(text, options);
+            }
+        });
+        m.insert(ImportFormat::AxoLabs, {
+            QStringLiteral("AxoLabs"),
+            [](const QString& text, const ImportOptions& options) {
+                return BiopolymerImportSession::parseAxoLabs(text, options);
             }
         });
         return m;

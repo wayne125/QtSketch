@@ -29,6 +29,7 @@ Item {
     property alias imageFileDialog: imageFileDialog
     property alias msOpenDialog: msOpenDialog
     property alias msExportDialog: msExportDialog
+    property alias stoichiometryCsvSaveDialog: stoichiometryCsvSaveDialog
 
     FileDialog {
         id: openDialog
@@ -51,6 +52,10 @@ Item {
         fileMode: FileDialog.SaveFile
         nameFilters: ["QtSketch Project (*.qtsketch)", "Molfile (*.mol)", "Reaction (*.rxn)", "SDF (*.sdf)", "Ketcher JSON (*.ket)", "PNG image (*.png)", "SVG image (*.svg)", "All files (*)"]
         onAccepted: {
+            if (win.activeCanvas) {
+                win.activeCanvas.commitInlineTextEdit()
+                win.activeCanvas._commitNudge()
+            }
             // A name typed without a known extension takes the extension of the chosen
             // file type; without this it was written as a MOL file whatever the type.
             let selectedFile = saveDialog.selectedFile
@@ -128,6 +133,10 @@ Item {
         defaultSuffix: "pdf"
         nameFilters: ["PDF document (*.pdf)"]
         onAccepted: {
+            if (win.activeCanvas) {
+                win.activeCanvas.commitInlineTextEdit()
+                win.activeCanvas._commitNudge()
+            }
             let targetUrl = selectedFile.toString()
             if (!targetUrl.toLowerCase().endsWith(".pdf")) targetUrl += ".pdf"
             win.pendingRenderUrl = targetUrl
@@ -142,6 +151,10 @@ Item {
         defaultSuffix: "svg"
         nameFilters: ["SVG image (*.svg)"]
         onAccepted: {
+            if (win.activeCanvas) {
+                win.activeCanvas.commitInlineTextEdit()
+                win.activeCanvas._commitNudge()
+            }
             let targetUrl = selectedFile.toString()
             if (!targetUrl.toLowerCase().endsWith(".svg")) targetUrl += ".svg"
             win.pendingRenderUrl = targetUrl
@@ -156,6 +169,10 @@ Item {
         defaultSuffix: "pdf"
         nameFilters: ["PDF document (*.pdf)"]
         onAccepted: {
+            if (win.activeCanvas) {
+                win.activeCanvas.commitInlineTextEdit()
+                win.activeCanvas._commitNudge()
+            }
             let targetUrl = selectedFile.toString()
             if (!targetUrl.toLowerCase().endsWith(".pdf")) targetUrl += ".pdf"
             win.pendingRenderUrl = targetUrl
@@ -245,6 +262,37 @@ Item {
             win.msPanelVisible = true
             if (win.activeSketch && win.activeSketch.ms) {
                 win.activeSketch.ms.exportMzmlToUrl(selectedFile, true, true, true)
+            }
+        }
+    }
+
+    FileDialog {
+        id: stoichiometryCsvSaveDialog
+        title: "Export Reaction Stoichiometry (CSV)"
+        fileMode: FileDialog.SaveFile
+        defaultSuffix: "csv"
+        nameFilters: ["CSV (*.csv)", "All files (*)"]
+        property string pendingCsvText: ""
+        onAccepted: {
+            let targetUrl = stoichiometryCsvSaveDialog.selectedFile
+            const typed = targetUrl.toString()
+            const exts = selectedNameFilter.extensions
+            if (!/\.csv$/i.test(typed) && exts && exts.length > 0 && exts[0] !== "*" && exts[0] !== "") {
+                const withExt = Qt.url(typed + "." + exts[0])
+                if (win.fileIO.exists(withExt)) {
+                    win.messageDialogsGroup.workerErrorDialog.errorText =
+                        "Export CSV: " + withExt + " already exists. Type the full file name, with its .csv extension, to replace it."
+                    win.messageDialogsGroup.workerErrorDialog.severe = false
+                    win.messageDialogsGroup.workerErrorDialog.open()
+                    return
+                }
+                targetUrl = withExt
+            }
+            if (!win.fileIO.write(targetUrl, pendingCsvText)) {
+                win.messageDialogsGroup.workerErrorDialog.errorText =
+                    "Export CSV failed: could not write " + targetUrl + "."
+                win.messageDialogsGroup.workerErrorDialog.severe = false
+                win.messageDialogsGroup.workerErrorDialog.open()
             }
         }
     }

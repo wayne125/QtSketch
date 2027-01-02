@@ -1,5 +1,6 @@
 // src/app/molecule/DocumentState.cpp
 #include "DocumentState.h"
+#include "ReactionAnalysis.h"
 #include "../IndigoLoad.h"
 #include <memory>
 #include <algorithm>
@@ -10,6 +11,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QJsonArray>
+#include <QColor>
 #include "indigo.h"
 #include <optional>
 #include "BondAngleSuggester.h"
@@ -18,6 +20,7 @@
 #include "BiopolymerEditCommandWrapper.h"
 #include "BiopolymerWorkspace.h"
 #include "IndigoMonomerAdapter.h"
+#include "ProjectFile.h"
 
 // RAII guard for m_inCommand: execute/undo/redo previously set the flag true, ran an
 // arbitrary EditCommand closure, then set it false -- if that closure ever threw (Indigo
@@ -203,6 +206,17 @@ void DocumentState::executeCommand(EditCommand cmd) {
     if (m_inCommand || !cmd.execute || !cmd.invert) return;
     // Record any active live move, rotate, or scale before the next edit mutates objects.
     commitPendingLiveTransform();
+    auto liveBaseline = std::exchange(m_pendingCommittedLiveDragBio, std::nullopt);
+    const bool checkBio = hasBiopolymerData() && cmd.affectsChemistry && !cmd.biopolymerAuthoritative;
+    std::optional<LiveDragBioBaseline> localBaseline;
+    if (checkBio && !liveBaseline.has_value()) {
+        localBaseline.emplace(m_biopolymerState,
+                              captureBiopolymerChemSnapshot(),
+                              std::make_shared<MoleculeSnapshot>(m_molecule.snapshot()));
+    }
+    LiveDragBioBaseline* activeBaseline = liveBaseline.has_value()
+                                              ? &(*liveBaseline)
+                                              : (localBaseline.has_value() ? &(*localBaseline) : nullptr);
     const EditableMolecule::IdCounters before = m_molecule.idCounters();
     // Rewind the id counters for the re-run so redo hands out the same ids
     // the later history steps refer to.
@@ -234,6 +248,25 @@ void DocumentState::executeCommand(EditCommand cmd) {
     if (m_historyPointer + 1 < static_cast<int>(m_history.size())) {
         m_history.resize(m_historyPointer + 1);
     }
+    if (checkBio && activeBaseline) {
+        if (reconcileBiopolymerAfterChemicalEdit(activeBaseline->beforeBio,
+                                                 activeBaseline->beforeChem,
+                                                 activeBaseline->beforeMolSnap)) {
+            auto beforeBioSnap = std::make_shared<BiopolymerState>(activeBaseline->beforeBio);
+            auto afterBioSnap = std::make_shared<BiopolymerState>(m_biopolymerState);
+            std::function<void()> origExec = std::move(cmd.execute);
+            std::function<void()> origInv = std::move(cmd.invert);
+            cmd.execute = [this, origExec, afterBioSnap]() {
+                origExec();
+                setBiopolymerStateAuthoritative(*afterBioSnap);
+            };
+            cmd.invert = [this, origInv, beforeBioSnap]() {
+                origInv();
+                setBiopolymerStateAuthoritative(*beforeBioSnap);
+            };
+        }
+    }
+    syncAndClampBiopolymerHighWater();
     resetAllDragState();
     reconcileSelectionAfterCommand();
     const bool affectsChem = cmd.affectsChemistry;
@@ -264,6 +297,7 @@ void DocumentState::undo() {
         InCommandGuard guard(m_inCommand);
         m_history[m_historyPointer].invert();
     }
+    syncAndClampBiopolymerHighWater();
     --m_historyPointer;
     m_selection.clear();
     resetAllDragState();
@@ -288,6 +322,7 @@ void DocumentState::redo() {
         InCommandGuard guard(m_inCommand);
         m_history[m_historyPointer].execute();
     }
+    syncAndClampBiopolymerHighWater();
     m_selection.clear();
     resetAllDragState();
     m_dirty = true;
@@ -373,6 +408,7 @@ void DocumentState::clearHistory() {
 }
 
 void DocumentState::markContentReplaced() {
+    m_annotationLinks.clear();
     ++m_editRevision;
     ++m_chemistryRevision;
 }
@@ -427,7 +463,7 @@ void DocumentState::applyDrawingStyleWithRescale(const DrawingStyle& style) {
         // We need to capture old state for undo
         DrawingStyle oldStyle = m_drawingStyle;
         
-        // Save old atom positions
+        // Save old atom positions and annotation placement anchors
         QHash<AtomId, QPointF> oldPositions;
         for (AtomId id : m_molecule.atomIds()) {
             double x, y;
@@ -435,12 +471,18 @@ void DocumentState::applyDrawingStyleWithRescale(const DrawingStyle& style) {
                 oldPositions[id] = QPointF(x, y);
             }
         }
+        const QList<AnnotationLink> oldLinks = m_annotationLinks;
         
         // Create the command
         EditCommand cmd;
         cmd.execute = [this, newStyle, scaleFactor, centroid]() {
             // Rescale all coordinates
             m_molecule.scaleAllCoordinates(scaleFactor, centroid.x(), centroid.y());
+            for (AnnotationLink& link : m_annotationLinks) {
+                link.placedAt = QPointF(
+                    centroid.x() + (link.placedAt.x() - centroid.x()) * scaleFactor,
+                    centroid.y() + (link.placedAt.y() - centroid.y()) * scaleFactor);
+            }
 
             // modelToMmScale is fixed for the document's lifetime (newStyle already
             // carries the document's true scale, seeded via SettingsService's
@@ -450,13 +492,14 @@ void DocumentState::applyDrawingStyleWithRescale(const DrawingStyle& style) {
             // re-capture a legacy scale here, that would cancel the rescale out.
             m_drawingStyle = newStyle;
         };
-        cmd.invert = [this, oldStyle, oldPositions, scaleFactor, centroid]() {
+        cmd.invert = [this, oldStyle, oldPositions, oldLinks, scaleFactor, centroid]() {
             // Restore old positions
             for (auto it = oldPositions.constBegin(); it != oldPositions.constEnd(); ++it) {
                 m_molecule.setAtomPos(it.key(), it.value().x(), it.value().y());
             }
             // Arrows, pluses, texts, images and brackets were scaled with the atoms.
             m_molecule.scaleExtensionGeometry(1.0 / scaleFactor, centroid.x(), centroid.y());
+            m_annotationLinks = oldLinks;
             
             // Restore old style
             m_drawingStyle = oldStyle;
@@ -466,7 +509,7 @@ void DocumentState::applyDrawingStyleWithRescale(const DrawingStyle& style) {
     } else {
         // Bond length not changing, apply the style (non-bond-length changes like font,
         // lineWidth, monochrome are wrapped in undo/dirty tracking inside setDrawingStyle)
-        setDrawingStyle(style);
+        setDrawingStyle(newStyle);
     }
 }
 
@@ -1151,18 +1194,20 @@ void DocumentState::setCheckIssues(const QString& jsonMap) {
 }
 
 void DocumentState::clearCanvas() {
+    commitPendingLiveTransform();
     const EditableMolecule& mol = m_molecule;
     const bool blank = mol.atomCount() == 0 && mol.textAnnotationIds().isEmpty() && mol.rxnArrowIds().isEmpty()
         && mol.rxnPlusIds().isEmpty() && mol.multitailArrowIds().isEmpty() && mol.imageIds().isEmpty()
         && mol.rgroupNumbers().isEmpty() && mol.bracketCount() == 0 && mol.name().isEmpty()
         && mol.sdfFields().isEmpty() && mol.stereoFlagsType() == QStringLiteral("abs") && mol.stereoFlagsGroupId() == 0
-        && m_biopolymerState.chainCount() == 0 && m_bioView.monomers().isEmpty();
+        && !m_biopolymerState.hasBiopolymerData() && m_annotationLinks.isEmpty();
     if (blank) return;
     deserializeMol(QString());
 }
 
 void DocumentState::loadBenzene() {
     m_molecule.loadFrom(QString());
+    m_annotationLinks.clear();
     m_selection.clear();
     m_history.clear();
     m_historyPointer = -1;
@@ -1173,31 +1218,519 @@ void DocumentState::loadBenzene() {
     ++m_chemistryRevision;
 }
 
-void DocumentState::buildBioSequenceView(const QString& sequenceText, const QString& seqType) {
-    m_bioView.buildSequenceView(sequenceText, seqType);
-}
-
-void DocumentState::addBioMonomer(const QString& symbol, const QString& seqType) {
-    m_bioView.addMonomer(symbol, seqType);
-}
-
-void DocumentState::deleteBioMonomer(int id) {
-    m_bioView.deleteMonomer(id);
-}
-
-QList<BioMonomer> DocumentState::bioMonomers() const { return m_bioView.monomers(); }
-QList<BioBond> DocumentState::bioBonds() const { return m_bioView.bonds(); }
-QString DocumentState::bioSeqType() const { return m_bioView.seqType(); }
-
 // ========== Biopolymer State (M0-M7) ==========
 
 BiopolymerState& DocumentState::biopolymerState() { return m_biopolymerState; }
 
 const BiopolymerState& DocumentState::biopolymerState() const { return m_biopolymerState; }
 
-BiopolymerSequenceView& DocumentState::bioView() { return m_bioView; }
+void DocumentState::syncAndClampBiopolymerHighWater() {
+    m_bioIdHighWater = BiopolymerIdCounters::maxOf(m_bioIdHighWater, m_biopolymerState.biopolymerIdCounters());
+    m_biopolymerState.clampIdCounters(m_bioIdHighWater);
+}
 
-const BiopolymerSequenceView& DocumentState::bioView() const { return m_bioView; }
+void DocumentState::setBiopolymerStateAuthoritative(const BiopolymerState& state) {
+    m_biopolymerState = state;
+    syncAndClampBiopolymerHighWater();
+}
+
+DocumentState::BiopolymerChemSnapshot DocumentState::captureBiopolymerChemSnapshot() const {
+    BiopolymerChemSnapshot snap;
+    if (!m_biopolymerState.hasBiopolymerData()) return snap;
+
+    // Build atom -> incident bonds index once in O(E).
+    QHash<AtomId, QList<BiopolymerIncidentBond>> adj;
+    for (BondId bid : m_molecule.bondIds()) {
+        AtomId a = -1, b = -1;
+        if (!m_molecule.bondEndpoints(bid, a, b)) continue;
+        const int order = m_molecule.bondOrder(bid);
+        adj[a].append({bid, b, order});
+        adj[b].append({bid, a, order});
+    }
+
+    QSet<int> touchedFragments;
+    const QList<int> allResIds = m_biopolymerState.allResidueIds();
+    for (int rid : allResIds) {
+        const BiopolymerResidue* res = m_biopolymerState.residue(rid);
+        if (!res) continue;
+        for (AtomId aid : res->ownedAtomIds) {
+            double x = 0.0, y = 0.0;
+            if (!m_molecule.atomPos(aid, x, y)) continue;
+            BiopolymerAtomChemRecord rec;
+            rec.symbol = m_molecule.atomSymbol(aid);
+            rec.charge = m_molecule.atomCharge(aid);
+            rec.isotope = m_molecule.atomIsotope(aid);
+            rec.radical = m_molecule.atomRadical(aid);
+            rec.explicitValence = m_molecule.atomExplicitValence(aid);
+            rec.stereoType = m_molecule.stereocenterType(aid);
+            rec.stereoGroup = m_molecule.stereocenterGroup(aid);
+            auto incidents = adj.value(aid);
+            std::sort(incidents.begin(), incidents.end(), [](const BiopolymerIncidentBond& l, const BiopolymerIncidentBond& r) {
+                if (l.bondId != r.bondId) return l.bondId < r.bondId;
+                return l.neighbor < r.neighbor;
+            });
+            rec.incidentBonds = incidents;
+            snap.atoms.insert(aid, rec);
+            if (rec.stereoType > 0) {
+                for (const BiopolymerIncidentBond& ib : incidents) {
+                    if (ib.order == 1) {
+                        snap.stereoBondDirections.insert(ib.bondId, m_molecule.bondStereoDirection(ib.bondId));
+                    }
+                }
+            }
+            const int frag = m_molecule.atomFragmentIndex(aid);
+            if (frag >= 0) touchedFragments.insert(frag);
+        }
+    }
+
+    for (AtomId aid : m_molecule.atomIds()) {
+        const int frag = m_molecule.atomFragmentIndex(aid);
+        if (touchedFragments.contains(frag)) {
+            double x = 0.0, y = 0.0;
+            if (m_molecule.atomPos(aid, x, y)) {
+                snap.positions.insert(aid, QPointF(x, y));
+                snap.fragmentByAtom.insert(aid, frag);
+            }
+            if (snap.atoms.contains(aid)) {
+                snap.fragmentAtoms.insert(aid, snap.atoms.value(aid));
+            } else {
+                BiopolymerAtomChemRecord rec;
+                rec.symbol = m_molecule.atomSymbol(aid);
+                rec.charge = m_molecule.atomCharge(aid);
+                rec.isotope = m_molecule.atomIsotope(aid);
+                rec.radical = m_molecule.atomRadical(aid);
+                rec.explicitValence = m_molecule.atomExplicitValence(aid);
+                rec.stereoType = m_molecule.stereocenterType(aid);
+                rec.stereoGroup = m_molecule.stereocenterGroup(aid);
+                auto incidents = adj.value(aid);
+                std::sort(incidents.begin(), incidents.end(), [](const BiopolymerIncidentBond& l, const BiopolymerIncidentBond& r) {
+                    if (l.bondId != r.bondId) return l.bondId < r.bondId;
+                    return l.neighbor < r.neighbor;
+                });
+                rec.incidentBonds = incidents;
+                snap.fragmentAtoms.insert(aid, rec);
+            }
+        }
+    }
+
+    for (const BiopolymerConnection& conn : m_biopolymerState.allConnections()) {
+        if (conn.bondId < 0) continue;
+        AtomId a = -1, b = -1;
+        if (!m_molecule.bondEndpoints(conn.bondId, a, b)) continue;
+        snap.bonds.insert(conn.bondId, {std::min(a, b), std::max(a, b), m_molecule.bondOrder(conn.bondId)});
+    }
+
+    return snap;
+}
+
+void DocumentState::captureLiveDragBioBaselineIfNeeded() {
+    if (!hasBiopolymerData()) {
+        m_bioBeforeLiveDrag.reset();
+        return;
+    }
+    m_bioBeforeLiveDrag.emplace(m_biopolymerState,
+                                captureBiopolymerChemSnapshot(),
+                                std::make_shared<MoleculeSnapshot>(m_molecule.snapshot()));
+}
+
+bool DocumentState::reconcileBiopolymerAfterChemicalEdit(
+    const BiopolymerState& beforeBio,
+    const BiopolymerChemSnapshot& beforeChem,
+    const std::shared_ptr<MoleculeSnapshot>& beforeMolSnap) {
+    Q_UNUSED(beforeBio);
+    if (!m_biopolymerState.hasBiopolymerData()) return false;
+
+    const BiopolymerChemSnapshot afterChem = captureBiopolymerChemSnapshot();
+    bool changed = false;
+
+    // 1. Per-residue atom existence, chemical properties, and sorted incident-bond checks.
+    const QList<int> allResIds = m_biopolymerState.allResidueIds();
+    for (int rid : allResIds) {
+        const BiopolymerResidue* res = m_biopolymerState.residue(rid);
+        if (!res) continue;
+        const QList<AtomId> ownedCopy = res->ownedAtomIds;
+        const int ownerChainId = res->chainId;
+        QList<AtomId> deletedOwned;
+        bool residueChanged = false;
+        QString reason;
+        for (AtomId aid : ownedCopy) {
+            if (!afterChem.atoms.contains(aid)) {
+                deletedOwned.append(aid);
+                residueChanged = true;
+                reason = QStringLiteral("Mapped atom deleted");
+            } else if (!beforeChem.atoms.contains(aid) ||
+                       beforeChem.atoms.value(aid) != afterChem.atoms.value(aid)) {
+                residueChanged = true;
+                if (reason.isEmpty()) reason = QStringLiteral("Chemical structure of residue modified");
+            }
+        }
+        if (!deletedOwned.isEmpty()) {
+            m_biopolymerState.removeResidueAtoms(rid, deletedOwned);
+            changed = true;
+            if (m_biopolymerState.atomsOwnedByResidue(rid).isEmpty()) {
+                if (m_biopolymerState.invalidateChain(ownerChainId, QStringLiteral("Residue lost all mapped atoms"))) {
+                    changed = true;
+                }
+            }
+        }
+        if (residueChanged) {
+            if (m_biopolymerState.invalidateResidue(rid, reason)) changed = true;
+        }
+    }
+
+    // 2. Backbone connection bond integrity checks.
+    const QList<BiopolymerConnection> connsCopy = m_biopolymerState.allConnections();
+    for (const BiopolymerConnection& conn : connsCopy) {
+        if (conn.bondId < 0) continue;
+        const auto* fromRes = m_biopolymerState.residue(conn.fromResidueId);
+        const auto* toRes = m_biopolymerState.residue(conn.toResidueId);
+        bool ok = false;
+        bool bondGoneOrDetached = false;
+        if (!afterChem.bonds.contains(conn.bondId)) {
+            bondGoneOrDetached = true;
+        } else {
+            const BiopolymerBondChemRecord& afterBond = afterChem.bonds.value(conn.bondId);
+            const bool sameAsBefore = beforeChem.bonds.contains(conn.bondId) &&
+                                      beforeChem.bonds.value(conn.bondId) == afterBond;
+            const bool endsMatch = fromRes && toRes &&
+                                   ((fromRes->ownedAtomIds.contains(afterBond.a) && toRes->ownedAtomIds.contains(afterBond.b)) ||
+                                    (fromRes->ownedAtomIds.contains(afterBond.b) && toRes->ownedAtomIds.contains(afterBond.a)));
+            if (!endsMatch) bondGoneOrDetached = true;
+            ok = sameAsBefore && endsMatch && afterBond.order == 1;
+        }
+        if (!ok) {
+            const QString reason = QStringLiteral("Backbone connection broken or modified");
+            if (m_biopolymerState.invalidateResidue(conn.fromResidueId, reason)) changed = true;
+            if (m_biopolymerState.invalidateResidue(conn.toResidueId, reason)) changed = true;
+            if (fromRes && m_biopolymerState.invalidateChain(fromRes->chainId, reason)) changed = true;
+            if (toRes && m_biopolymerState.invalidateChain(toRes->chainId, reason)) changed = true;
+            if (bondGoneOrDetached) {
+                if (m_biopolymerState.removeResidueConnection(conn.fromResidueId, conn.toResidueId)) changed = true;
+            }
+        }
+    }
+
+    // 3. Stereocenter CIP check with rigid orientation-preserving similarity fast-path, decided per
+    // fragment. Only fragments that fail it are re-checked, and CIP runs on those fragments only.
+    QSet<int> stereoFragments;
+    QList<int> validStereoResidues;
+    for (int rid : allResIds) {
+        const BiopolymerResidue* res = m_biopolymerState.residue(rid);
+        if (!res || !res->isValid) continue;
+        bool hasStereo = false;
+        for (AtomId aid : res->ownedAtomIds) {
+            if (beforeChem.atoms.value(aid).stereoType > 0 || afterChem.atoms.value(aid).stereoType > 0) {
+                hasStereo = true;
+                if (beforeChem.fragmentByAtom.contains(aid)) {
+                    stereoFragments.insert(beforeChem.fragmentByAtom.value(aid));
+                }
+            }
+        }
+        if (hasStereo) validStereoResidues.append(rid);
+    }
+
+    if (!validStereoResidues.isEmpty()) {
+        QHash<int, QList<AtomId>> fragAtoms;          // before fragment -> its atoms
+        QHash<int, QSet<int>> afterFragsOf;           // before fragment -> after fragments of its atoms
+        for (auto it = beforeChem.fragmentByAtom.constBegin(); it != beforeChem.fragmentByAtom.constEnd(); ++it) {
+            if (!stereoFragments.contains(it.value())) continue;
+            fragAtoms[it.value()].append(it.key());
+            if (afterChem.fragmentByAtom.contains(it.key())) {
+                afterFragsOf[it.value()].insert(afterChem.fragmentByAtom.value(it.key()));
+            }
+        }
+        QSet<int> touchedFragments;
+        // Wedge directions at a stereo atom changed.
+        for (int rid : validStereoResidues) {
+            const BiopolymerResidue* res = m_biopolymerState.residue(rid);
+            if (!res) continue;
+            for (AtomId aid : res->ownedAtomIds) {
+                const int frag = beforeChem.fragmentByAtom.value(aid, -1);
+                QSet<BondId> bonds;
+                for (const BiopolymerIncidentBond& ib : beforeChem.atoms.value(aid).incidentBonds) bonds.insert(ib.bondId);
+                for (const BiopolymerIncidentBond& ib : afterChem.atoms.value(aid).incidentBonds) bonds.insert(ib.bondId);
+                for (BondId bid : bonds) {
+                    const bool inBefore = beforeChem.stereoBondDirections.contains(bid);
+                    const bool inAfter = afterChem.stereoBondDirections.contains(bid);
+                    if (inBefore != inAfter ||
+                        (inBefore && beforeChem.stereoBondDirections.value(bid) != afterChem.stereoBondDirections.value(bid))) {
+                        touchedFragments.insert(frag);
+                        break;
+                    }
+                }
+            }
+        }
+        // Fragment chemistry or membership changed.
+        for (auto fit = fragAtoms.constBegin(); fit != fragAtoms.constEnd(); ++fit) {
+            for (AtomId aid : fit.value()) {
+                if (!afterChem.fragmentAtoms.contains(aid) ||
+                    !(beforeChem.fragmentAtoms.value(aid) == afterChem.fragmentAtoms.value(aid))) {
+                    touchedFragments.insert(fit.key());
+                    break;
+                }
+            }
+        }
+        for (auto it = afterChem.fragmentByAtom.constBegin(); it != afterChem.fragmentByAtom.constEnd(); ++it) {
+            if (beforeChem.fragmentByAtom.contains(it.key())) continue;
+            for (auto fit = afterFragsOf.constBegin(); fit != afterFragsOf.constEnd(); ++fit) {
+                if (fit.value().contains(it.value())) touchedFragments.insert(fit.key());
+            }
+        }
+        // Orientation-preserving 2D similarity of each remaining fragment.
+        for (auto fit = fragAtoms.constBegin(); fit != fragAtoms.constEnd(); ++fit) {
+            if (touchedFragments.contains(fit.key())) continue;
+            const QList<AtomId>& ids = fit.value();
+            if (ids.size() <= 1) continue;
+            bool rigidOk = true;
+            QPointF c0(0.0, 0.0), c1(0.0, 0.0);
+            for (AtomId aid : ids) {
+                if (!afterChem.positions.contains(aid)) { rigidOk = false; break; }
+                c0 += beforeChem.positions.value(aid);
+                c1 += afterChem.positions.value(aid);
+            }
+            if (rigidOk) {
+                const double invN = 1.0 / static_cast<double>(ids.size());
+                c0 *= invN;
+                c1 *= invN;
+                double denom = 0.0, sumDot = 0.0, sumCross = 0.0;
+                for (AtomId aid : ids) {
+                    const QPointF p = beforeChem.positions.value(aid) - c0;
+                    const QPointF q = afterChem.positions.value(aid) - c1;
+                    denom += p.x() * p.x() + p.y() * p.y();
+                    sumDot += p.x() * q.x() + p.y() * q.y();
+                    sumCross += p.x() * q.y() - p.y() * q.x();
+                }
+                if (denom <= 1e-12) {
+                    for (AtomId aid : ids) {
+                        const QPointF q = afterChem.positions.value(aid) - c1;
+                        if (std::hypot(q.x(), q.y()) > 1e-3) { rigidOk = false; break; }
+                    }
+                } else {
+                    const double a = sumDot / denom;
+                    const double b = sumCross / denom;
+                    const double scale = std::hypot(a, b);
+                    if (scale <= 1e-4) {
+                        rigidOk = false;
+                    } else {
+                        const double tol = 1e-3 * std::max(1.0, scale);
+                        for (AtomId aid : ids) {
+                            const QPointF p = beforeChem.positions.value(aid) - c0;
+                            const QPointF q = afterChem.positions.value(aid) - c1;
+                            const double rx = a * p.x() - b * p.y();
+                            const double ry = b * p.x() + a * p.y();
+                            if (std::hypot(q.x() - rx, q.y() - ry) > tol) {
+                                rigidOk = false;
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+            if (!rigidOk) touchedFragments.insert(fit.key());
+        }
+
+        // Residues with a stereo atom in a touched fragment (or with no known fragment).
+        QList<int> residuesToCheck;
+        QSet<int> afterFrags;
+        for (int rid : validStereoResidues) {
+            const BiopolymerResidue* res = m_biopolymerState.residue(rid);
+            if (!res) continue;
+            bool touched = false;
+            for (AtomId aid : res->ownedAtomIds) {
+                if (beforeChem.atoms.value(aid).stereoType <= 0 && afterChem.atoms.value(aid).stereoType <= 0) continue;
+                const int frag = beforeChem.fragmentByAtom.value(aid, -1);
+                if (frag < 0 || touchedFragments.contains(frag)) { touched = true; break; }
+            }
+            if (!touched) continue;
+            residuesToCheck.append(rid);
+            for (AtomId aid : res->ownedAtomIds) {
+                if (afterChem.fragmentByAtom.contains(aid)) afterFrags.insert(afterChem.fragmentByAtom.value(aid));
+            }
+        }
+
+        if (!residuesToCheck.isEmpty() && beforeMolSnap && beforeMolSnap->isValid()) {
+            QSet<AtomId> beforeAtoms, afterAtoms;
+            for (int rid : residuesToCheck) {
+                const BiopolymerResidue* res = m_biopolymerState.residue(rid);
+                if (!res) continue;
+                for (AtomId aid : res->ownedAtomIds) {
+                    const int frag = beforeChem.fragmentByAtom.value(aid, -1);
+                    if (frag >= 0) {
+                        for (AtomId f : fragAtoms.value(frag)) beforeAtoms.insert(f);
+                    }
+                }
+            }
+            for (auto it = afterChem.fragmentByAtom.constBegin(); it != afterChem.fragmentByAtom.constEnd(); ++it) {
+                if (afterFrags.contains(it.value())) afterAtoms.insert(it.key());
+            }
+            const QHash<AtomId, int> afterCips = m_molecule.atomCipDescriptorsFor(afterAtoms);
+            const QHash<AtomId, int> beforeCips = m_molecule.atomCipDescriptorsFor(*beforeMolSnap, beforeAtoms);
+            for (int rid : residuesToCheck) {
+                const BiopolymerResidue* res = m_biopolymerState.residue(rid);
+                if (!res) continue;
+                for (AtomId aid : res->ownedAtomIds) {
+                    if (beforeCips.value(aid, 0) != afterCips.value(aid, 0)) {
+                        if (m_biopolymerState.invalidateResidue(rid, QStringLiteral("Stereochemistry altered"))) {
+                            changed = true;
+                        }
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    return changed;
+}
+
+bool DocumentState::importBiopolymerReplace(const BiopolymerImportSession& session, QString* outError) {
+    if (!session.canCommit()) {
+        if (outError) {
+            const auto blocking = session.blockingIssues();
+            *outError = blocking.isEmpty()
+                            ? QStringLiteral("Import draft has blocking validation errors")
+                            : blocking.first().toString();
+        }
+        return false;
+    }
+
+    commitPendingLiveTransform();
+    auto beforeMol = std::make_shared<MoleculeSnapshot>(m_molecule.snapshot());
+    auto beforeBio = std::make_shared<BiopolymerState>(m_biopolymerState);
+    const QList<AnnotationLink> beforeLinks = m_annotationLinks;
+    const EditableMolecule::IdCounters savedMolCounters = m_molecule.idCounters();
+    const BiopolymerIdCounters idFloor = BiopolymerIdCounters::maxOf(m_bioIdHighWater, m_biopolymerState.biopolymerIdCounters());
+
+    m_molecule.loadFrom(QString(), false, false);
+    m_molecule.setIdCounters(savedMolCounters);
+    BiopolymerState candidateBio;
+    candidateBio.clampIdCounters(idFloor);
+
+    if (!session.commitToState(candidateBio, m_molecule)) {
+        m_molecule.restore(*beforeMol);
+        if (outError) *outError = QStringLiteral("Failed to commit biopolymer import");
+        return false;
+    }
+
+    auto afterMol = std::make_shared<MoleculeSnapshot>(m_molecule.snapshot());
+    auto afterBio = std::make_shared<BiopolymerState>(candidateBio);
+    if (!m_molecule.restore(*beforeMol)) {
+        m_molecule.setIdCounters(savedMolCounters);
+        if (outError) *outError = QStringLiteral("Failed to restore pre-import molecule snapshot");
+        return false;
+    }
+
+    auto restoreOk = std::make_shared<bool>(false);
+    EditCommand cmd;
+    cmd.affectsChemistry = true;
+    cmd.biopolymerAuthoritative = true;
+    cmd.execute = [this, afterMol, afterBio, beforeMol, beforeBio, restoreOk]() {
+        *restoreOk = m_molecule.restore(*afterMol);
+        if (!*restoreOk) {
+            m_molecule.restore(*beforeMol);
+            setBiopolymerStateAuthoritative(*beforeBio);
+            return;
+        }
+        setBiopolymerStateAuthoritative(*afterBio);
+        m_annotationLinks.clear();
+        m_selection.clear();
+    };
+    cmd.invert = [this, beforeMol, beforeBio, beforeLinks]() {
+        m_molecule.restore(*beforeMol);
+        setBiopolymerStateAuthoritative(*beforeBio);
+        m_annotationLinks = beforeLinks;
+        m_selection.clear();
+    };
+    cmd.changed = [restoreOk]() { return *restoreOk; };
+    executeCommand(std::move(cmd));
+    if (!*restoreOk) {
+        if (outError) *outError = QStringLiteral("Failed to apply imported molecule snapshot");
+        return false;
+    }
+    return true;
+}
+
+bool DocumentState::applyBiopolymerPayloadReplace(const QJsonObject& payload, QString* outError) {
+    commitPendingLiveTransform();
+    auto beforeMol = std::make_shared<MoleculeSnapshot>(m_molecule.snapshot());
+    auto beforeBio = std::make_shared<BiopolymerState>(m_biopolymerState);
+    const QList<AnnotationLink> beforeLinks = m_annotationLinks;
+    const EditableMolecule::IdCounters savedMolCounters = m_molecule.idCounters();
+    const BiopolymerIdCounters idFloor =
+        BiopolymerIdCounters::maxOf(m_bioIdHighWater, m_biopolymerState.biopolymerIdCounters());
+
+    m_molecule.loadFrom(QString(), false, false);
+    m_molecule.setIdCounters(savedMolCounters);
+    DrawingStyle style = m_drawingStyle;
+    PageSettings page = m_pageSettings;
+    BiopolymerState candidateBio;
+    if (!ProjectFile::fromJsonWithBiopolymer(payload, m_molecule, style, page, candidateBio)) {
+        m_molecule.restore(*beforeMol);
+        m_molecule.setIdCounters(savedMolCounters);
+        if (outError) *outError = QStringLiteral("Failed to deserialize expanded biopolymer");
+        return false;
+    }
+    candidateBio.clampIdCounters(idFloor);
+
+    auto afterMol = std::make_shared<MoleculeSnapshot>(m_molecule.snapshot());
+    auto afterBio = std::make_shared<BiopolymerState>(candidateBio);
+    if (!m_molecule.restore(*beforeMol)) {
+        m_molecule.setIdCounters(savedMolCounters);
+        if (outError) *outError = QStringLiteral("Failed to restore pre-import molecule snapshot");
+        return false;
+    }
+
+    auto restoreOk = std::make_shared<bool>(false);
+    EditCommand cmd;
+    cmd.affectsChemistry = true;
+    cmd.biopolymerAuthoritative = true;
+    cmd.execute = [this, afterMol, afterBio, beforeMol, beforeBio, restoreOk]() {
+        *restoreOk = m_molecule.restore(*afterMol);
+        if (!*restoreOk) {
+            m_molecule.restore(*beforeMol);
+            setBiopolymerStateAuthoritative(*beforeBio);
+            return;
+        }
+        setBiopolymerStateAuthoritative(*afterBio);
+        m_annotationLinks.clear();
+        m_selection.clear();
+    };
+    cmd.invert = [this, beforeMol, beforeBio, beforeLinks]() {
+        m_molecule.restore(*beforeMol);
+        setBiopolymerStateAuthoritative(*beforeBio);
+        m_annotationLinks = beforeLinks;
+        m_selection.clear();
+    };
+    cmd.changed = [restoreOk]() { return *restoreOk; };
+    executeCommand(std::move(cmd));
+    if (!*restoreOk) {
+        if (outError) *outError = QStringLiteral("Failed to apply imported molecule snapshot");
+        return false;
+    }
+    return true;
+}
+
+bool DocumentState::importBiopolymerReplace(const QString& text,
+                                            const QString& format,
+                                            const ImportOptions& options,
+                                            QString* outError) {
+    BiopolymerImportSession session;
+    session.setOptions(options);
+    session.setSourceText(text);
+    if (!format.trimmed().isEmpty()) {
+        const ImportFormat fmt = ImportFormatRegistry::formatByName(format);
+        if (fmt != ImportFormat::Unknown) session.setFormat(fmt);
+    }
+    const ParseResult pr = session.parse();
+    if (!pr.success || !session.canCommit()) {
+        if (outError) {
+            const auto blocking = session.blockingIssues();
+            *outError = !blocking.isEmpty() ? blocking.first().toString() : pr.errorMessage;
+        }
+        return false;
+    }
+    return importBiopolymerReplace(session, outError);
+}
 
 BiopolymerWorkspace* DocumentState::bioWorkspace() {
     return m_bioWorkspace;
@@ -1732,6 +2265,104 @@ void DocumentState::setStereoFlags(const QString& type, int groupId) {
     executeCommand(std::move(cmd));
 }
 
+bool DocumentState::invertStereo() {
+    EditableMolecule& mol = m_molecule;
+    const bool hasSel = !m_selection.atoms.isEmpty() || !m_selection.bonds.isEmpty();
+    const QSet<AtomId> selAtoms = selectedAtomsWithGroupMembers();
+
+    QList<QPair<BondId, EditableMolecule::Direction>> changes;
+    const auto collect = [&](bool bondFallback) {
+        for (BondId bid : mol.bondIds()) {
+            if (mol.bondOrder(bid) != 1) continue;
+            const EditableMolecule::Direction dir = mol.bondStereoDirectionEnum(bid);
+            if (dir != EditableMolecule::Direction::Up && dir != EditableMolecule::Direction::Down) continue;
+            AtomId a = -1, b = -1;
+            if (!mol.bondEndpoints(bid, a, b)) continue;
+            bool include = false;
+            if (!hasSel) include = true;
+            else if (bondFallback) include = m_selection.bonds.contains(bid);
+            else if (selAtoms.contains(a)) include = true;
+            else if (selAtoms.isEmpty() && m_selection.bonds.contains(bid)) include = true;
+            if (!include) continue;
+            const auto flipped = (dir == EditableMolecule::Direction::Up)
+                ? EditableMolecule::Direction::Down
+                : EditableMolecule::Direction::Up;
+            changes.append({bid, flipped});
+        }
+    };
+
+    collect(false);
+    if (hasSel && changes.isEmpty() && !m_selection.bonds.isEmpty()) {
+        collect(true);
+    }
+    if (changes.isEmpty()) return false;
+
+    auto before = std::make_shared<MoleculeSnapshot>(mol.snapshot());
+    EditCommand cmd;
+    cmd.execute = [&mol, changes]() { mol.setBondStereos(changes); };
+    cmd.invert = [&mol, before]() { mol.restore(*before); };
+    executeCommand(std::move(cmd));
+    return true;
+}
+
+bool DocumentState::assignStereoGroup(const QString& groupKind, int groupNumber) {
+    EditableMolecule& mol = m_molecule;
+    const QString kind = groupKind.trimmed().toLower();
+    int newType = 0;
+    if (kind == QLatin1String("abs")) newType = 1;       // INDIGO_ABS
+    else if (kind == QLatin1String("or")) newType = 2;   // INDIGO_OR
+    else if (kind == QLatin1String("and")) newType = 3;  // INDIGO_AND
+    else return false;
+
+    const int grp = (newType == 1) ? 0 : std::max(1, groupNumber);
+    const bool hasSel = !m_selection.atoms.isEmpty() || !m_selection.bonds.isEmpty();
+    QList<AtomId> candidates;
+    if (hasSel) {
+        const QSet<AtomId> selSet = StructureScope::selectionAtoms(mol, m_selection);
+        candidates = selSet.values();
+        std::sort(candidates.begin(), candidates.end());
+    } else {
+        candidates = mol.atomIds();
+        std::sort(candidates.begin(), candidates.end());
+    }
+
+    struct SavedStereoGroup {
+        AtomId id;
+        int oldType;
+        int oldGroup;
+    };
+    QList<SavedStereoGroup> targets;
+    bool anyChanged = false;
+    for (AtomId id : candidates) {
+        const int curT = mol.stereocenterType(id);
+        if (curT != 1 && curT != 2 && curT != 3) continue;
+        const int curG = mol.stereocenterGroup(id);
+        targets.append({id, curT, curG});
+        if (curT != newType || (newType != 1 && curG != grp)) anyChanged = true;
+    }
+    if (targets.isEmpty()) return false;
+    if (!anyChanged) return true;
+
+    auto before = std::make_shared<MoleculeSnapshot>(mol.snapshot());
+    for (const SavedStereoGroup& t : targets) {
+        if (!mol.setStereocenterGroup(t.id, newType, grp)) {
+            mol.restore(*before);
+            return false;
+        }
+    }
+    auto after = std::make_shared<MoleculeSnapshot>(mol.snapshot());
+    mol.restore(*before);
+    EditCommand cmd;
+    cmd.execute = [&mol, after]() {
+        mol.restore(*after);
+    };
+    cmd.invert = [&mol, before]() {
+        mol.restore(*before);
+    };
+    executeCommand(std::move(cmd));
+    return true;
+}
+
 bool DocumentState::addRGroup(int rgroupNumber) {
     EditableMolecule& mol = m_molecule;
     if (mol.rgroupNumbers().contains(rgroupNumber)) return false;
@@ -1810,17 +2441,39 @@ void DocumentState::removeRGroupMember(int rgroupNumber, int fragId) {
     executeCommand(std::move(cmd));
 }
 
+static bool docTextAnnotationEquals(const TextAnnotation& a, const TextAnnotation& b) {
+    return a.content == b.content &&
+           a.bold == b.bold &&
+           a.italic == b.italic &&
+           a.underline == b.underline &&
+           a.fontFamily == b.fontFamily &&
+           std::abs(a.fontSize - b.fontSize) < 1e-9 &&
+           a.color == b.color &&
+           a.align == b.align;
+}
+
 TextId DocumentState::addText(const QString& plainStr, double x, double y, bool bold, bool italic) {
-    if (plainStr.trimmed().isEmpty() || !std::isfinite(x) || !std::isfinite(y)) return -1;
-    const double cx = std::clamp(x, kPlaceMinX, kPlaceMaxX);
-    const double cy = std::clamp(y, kPlaceMinY, kPlaceMaxY);
+    TextAnnotation ann;
+    ann.x = x;
+    ann.y = y;
+    ann.content = plainStr;
+    ann.bold = bold;
+    ann.italic = italic;
+    return addText(ann);
+}
+
+TextId DocumentState::addText(const TextAnnotation& ann) {
+    if (ann.content.trimmed().isEmpty() || !std::isfinite(ann.x) || !std::isfinite(ann.y)) return -1;
+    TextAnnotation clean = ann;
+    clean.x = std::clamp(ann.x, kPlaceMinX, kPlaceMaxX);
+    clean.y = std::clamp(ann.y, kPlaceMinY, kPlaceMaxY);
 
     auto idBox = std::make_shared<TextId>(-1);
     EditableMolecule& mol = m_molecule;
     EditCommand cmd;
-    cmd.execute = [&mol, idBox, plainStr, cx, cy, bold, italic]() {
-        *idBox = mol.addTextAnnotation(cx, cy, plainStr);
-        mol.setTextAnnotation(*idBox, plainStr, bold, italic);
+    cmd.affectsChemistry = false;
+    cmd.execute = [&mol, idBox, clean]() {
+        *idBox = mol.addTextAnnotation(clean);
     };
     cmd.invert = [&mol, idBox]() { mol.removeTextAnnotation(*idBox); };
     executeCommand(std::move(cmd));
@@ -1828,26 +2481,1042 @@ TextId DocumentState::addText(const QString& plainStr, double x, double y, bool 
 }
 
 void DocumentState::updateText(TextId id, const QString& plainStr, bool bold, bool italic) {
+    TextAnnotation cur;
+    if (!m_molecule.textAnnotation(id, cur)) return;
+    cur.content = plainStr;
+    cur.bold = bold;
+    cur.italic = italic;
+    updateText(id, cur);
+}
+
+static void normalizeDocTextAnnotationFields(TextAnnotation& ann) {
+    if (!std::isfinite(ann.fontSize) || ann.fontSize <= 0.0) {
+        ann.fontSize = 0.0;
+    } else {
+        ann.fontSize = std::clamp(ann.fontSize, 4.0, 144.0);
+    }
+    if (ann.align != QLatin1String("center") && ann.align != QLatin1String("right")) {
+        ann.align = QStringLiteral("left");
+    }
+    ann.fontFamily = ann.fontFamily.trimmed();
+    ann.color = ann.color.trimmed();
+    if (!ann.color.isEmpty() && !QColor::isValidColorName(ann.color)) {
+        ann.color.clear();
+    }
+}
+
+void DocumentState::updateText(TextId id, const TextAnnotation& updated) {
     EditableMolecule& mol = m_molecule;
-    double x = 0, y = 0; QString oldContent; bool oldBold = false, oldItalic = false;
-    if (!mol.textAnnotationContent(id, x, y, oldContent, oldBold, oldItalic)) return;
-    if (oldContent == plainStr && oldBold == bold && oldItalic == italic) return;
+    TextAnnotation oldAnn;
+    if (!mol.textAnnotation(id, oldAnn)) return;
+    normalizeDocTextAnnotationFields(oldAnn);
+    TextAnnotation nextAnn = updated;
+    nextAnn.x = oldAnn.x;
+    nextAnn.y = oldAnn.y;
+    normalizeDocTextAnnotationFields(nextAnn);
+    if (docTextAnnotationEquals(oldAnn, nextAnn)) return;
 
     EditCommand cmd;
-    cmd.execute = [&mol, id, plainStr, bold, italic]() { mol.setTextAnnotation(id, plainStr, bold, italic); };
-    cmd.invert = [&mol, id, oldContent, oldBold, oldItalic]() { mol.setTextAnnotation(id, oldContent, oldBold, oldItalic); };
+    cmd.affectsChemistry = false;
+    cmd.execute = [&mol, id, nextAnn]() { mol.setTextAnnotation(id, nextAnn); };
+    cmd.invert = [&mol, id, oldAnn]() { mol.setTextAnnotation(id, oldAnn); };
     executeCommand(std::move(cmd));
+}
+
+void DocumentState::setTextStyle(TextId id, const QVariantMap& patch) {
+    if (patch.isEmpty()) return;
+    TextAnnotation cur;
+    if (!m_molecule.textAnnotation(id, cur)) return;
+    if (patch.contains(QStringLiteral("bold"))) cur.bold = patch.value(QStringLiteral("bold")).toBool();
+    if (patch.contains(QStringLiteral("italic"))) cur.italic = patch.value(QStringLiteral("italic")).toBool();
+    if (patch.contains(QStringLiteral("underline"))) cur.underline = patch.value(QStringLiteral("underline")).toBool();
+    if (patch.contains(QStringLiteral("fontFamily"))) cur.fontFamily = patch.value(QStringLiteral("fontFamily")).toString();
+    if (patch.contains(QStringLiteral("fontSize"))) cur.fontSize = patch.value(QStringLiteral("fontSize")).toDouble();
+    if (patch.contains(QStringLiteral("color"))) cur.color = patch.value(QStringLiteral("color")).toString();
+    if (patch.contains(QStringLiteral("align"))) cur.align = patch.value(QStringLiteral("align")).toString();
+    updateText(id, cur);
+}
+
+void DocumentState::moveText(TextId id, double x, double y) {
+    if (!std::isfinite(x) || !std::isfinite(y)) return;
+    EditableMolecule& mol = m_molecule;
+    double oldX = 0, oldY = 0; QString content; bool bold = false, italic = false;
+    if (!mol.textAnnotationContent(id, oldX, oldY, content, bold, italic)) return;
+    const double cx = std::clamp(x, kPlaceMinX, kPlaceMaxX);
+    const double cy = std::clamp(y, kPlaceMinY, kPlaceMaxY);
+    if (std::abs(oldX - cx) < 1e-12 && std::abs(oldY - cy) < 1e-12) return;
+
+    EditCommand cmd;
+    cmd.affectsChemistry = false;
+    cmd.execute = [&mol, id, cx, cy]() { mol.setTextAnnotationPos(id, cx, cy); };
+    cmd.invert = [&mol, id, oldX, oldY]() { mol.setTextAnnotationPos(id, oldX, oldY); };
+    executeCommand(std::move(cmd));
+}
+
+static double annotationJaccard(const QList<AtomId>& a, const QList<AtomId>& b) {
+    if (a.isEmpty() || b.isEmpty()) return 0.0;
+    const QSet<AtomId> setA(a.begin(), a.end());
+    const QSet<AtomId> setB(b.begin(), b.end());
+    int inter = 0;
+    for (AtomId id : setA) {
+        if (setB.contains(id)) ++inter;
+    }
+    if (inter == 0) return 0.0;
+    const int uni = setA.size() + setB.size() - inter;
+    return static_cast<double>(inter) / static_cast<double>(uni);
+}
+
+QList<TextId> DocumentState::placeStructureAnnotations(AnnotationKind kind, const QList<AnnotationItem>& items) {
+    constexpr double kUserMovedTol = 0.05;
+    QList<TextId> resultIds;
+    resultIds.reserve(items.size());
+    if (items.isEmpty()) return resultIds;
+
+    const QList<AnnotationLink> beforeLinks = m_annotationLinks;
+    const QList<TextId> liveTextList = m_molecule.textAnnotationIds();
+    const QSet<TextId> liveTexts(liveTextList.begin(), liveTextList.end());
+
+    QList<AnnotationLink> nextLinks;
+    nextLinks.reserve(beforeLinks.size() + items.size());
+    for (const AnnotationLink& link : beforeLinks) {
+        if (liveTexts.contains(link.textId)) nextLinks.append(link);
+    }
+
+    const double effBL = StructureScope::effectiveBondLength(m_molecule, m_drawingStyle.bondLength);
+
+    struct CreateOp {
+        int linkIndex = -1;
+        int itemIndex = -1;
+        double x = 0.0;
+        double y = 0.0;
+        QString content;
+    };
+    struct UpdateOp {
+        TextId textId = -1;
+        TextAnnotation oldAnn;
+        QString newContent;
+    };
+    struct MoveOp {
+        TextId textId = -1;
+        double oldX = 0.0;
+        double oldY = 0.0;
+        double newX = 0.0;
+        double newY = 0.0;
+    };
+
+    QList<CreateOp> creates;
+    QList<UpdateOp> updates;
+    QList<MoveOp> moves;
+    QSet<int> claimedSameKind;
+    QSet<int> claimedPropShift;
+
+    auto findBestLink = [&](AnnotationKind k, const QList<AtomId>& atoms, const QSet<int>* exclude) -> int {
+        int bestIdx = -1;
+        double bestScore = 0.0;
+        for (int i = 0; i < nextLinks.size(); ++i) {
+            if (nextLinks[i].kind != k) continue;
+            if (exclude && exclude->contains(i)) continue;
+            const double score = annotationJaccard(nextLinks[i].lastAtomIds, atoms);
+            if (score > bestScore) {
+                bestScore = score;
+                bestIdx = i;
+            }
+        }
+        return bestIdx;
+    };
+
+    QList<int> itemToLinkIndex;
+    itemToLinkIndex.reserve(items.size());
+
+    for (int i = 0; i < items.size(); ++i) {
+        const AnnotationItem& item = items[i];
+        if (item.text.trimmed().isEmpty() || item.atomIds.isEmpty()) {
+            itemToLinkIndex.append(-1);
+            continue;
+        }
+
+        const QRectF bbox = StructureScope::visibleAtomBBox(m_molecule, item.atomIds);
+        if (!std::isfinite(bbox.left()) || !std::isfinite(bbox.right()) ||
+            !std::isfinite(bbox.top()) || !std::isfinite(bbox.bottom())) {
+            itemToLinkIndex.append(-1);
+            continue;
+        }
+
+        QList<AtomId> sortedAtoms = item.atomIds;
+        std::sort(sortedAtoms.begin(), sortedAtoms.end());
+        sortedAtoms.erase(std::unique(sortedAtoms.begin(), sortedAtoms.end()), sortedAtoms.end());
+
+        const double lh = std::max(0.0, item.lineHeight);
+        const double w = std::max(0.0, item.width);
+        const int lineCount = item.text.count(QLatin1Char('\n')) + 1;
+        const double blockH = lineCount * lh;
+        const double gap = effBL + 0.5 * lh;
+        const double maxX = std::max(kPlaceMinX, kPlaceMaxX - w);
+        const double maxY = std::max(kPlaceMinY, kPlaceMaxY - blockH);
+        const double slotX = std::clamp(bbox.center().x() - 0.5 * w, kPlaceMinX, maxX);
+
+        double slotY = bbox.bottom() + gap;
+        bool flippedAbove = false;
+        if (slotY > maxY && (bbox.top() - gap - blockH) >= kPlaceMinY) {
+            slotY = bbox.top() - gap - blockH;
+            flippedAbove = true;
+        } else {
+            slotY = std::clamp(slotY, kPlaceMinY, maxY);
+        }
+
+        if (kind == AnnotationKind::Properties) {
+            const int nameIdx = findBestLink(AnnotationKind::Name, sortedAtoms, nullptr);
+            if (nameIdx >= 0) {
+                double nx = 0.0, ny = 0.0;
+                QString nContent;
+                bool nBold = false, nItalic = false;
+                if (m_molecule.textAnnotationContent(nextLinks[nameIdx].textId, nx, ny, nContent, nBold, nItalic)) {
+                    const int nLines = nContent.count(QLatin1Char('\n')) + 1;
+                    if (ny + nLines * lh <= bbox.top() + 1e-6) {
+                        slotY = std::clamp(ny - 0.5 * lh - blockH, kPlaceMinY, maxY);
+                        flippedAbove = true;
+                    } else {
+                        double y2 = ny + nLines * lh + 0.5 * lh;
+                        if (y2 > maxY && (bbox.top() - gap - blockH) >= kPlaceMinY) {
+                            y2 = bbox.top() - gap - blockH;
+                            flippedAbove = true;
+                        } else {
+                            y2 = std::clamp(y2, kPlaceMinY, maxY);
+                        }
+                        slotY = y2;
+                    }
+                }
+            }
+        }
+
+        const int matchIdx = findBestLink(kind, sortedAtoms, &claimedSameKind);
+        double finalX = slotX;
+        double finalY = slotY;
+        bool itemUserMoved = false;
+
+        if (matchIdx >= 0) {
+            claimedSameKind.insert(matchIdx);
+            AnnotationLink& link = nextLinks[matchIdx];
+            TextAnnotation curAnn;
+            m_molecule.textAnnotation(link.textId, curAnn);
+            const double curX = curAnn.x;
+            const double curY = curAnn.y;
+
+            itemUserMoved = std::hypot(curX - link.placedAt.x(), curY - link.placedAt.y()) > kUserMovedTol;
+            if (itemUserMoved) {
+                finalX = curX;
+                finalY = curY;
+            } else if (std::abs(curX - slotX) > 1e-9 || std::abs(curY - slotY) > 1e-9) {
+                moves.append({link.textId, curX, curY, slotX, slotY});
+            }
+            if (curAnn.content != item.text) {
+                updates.append({link.textId, curAnn, item.text});
+            }
+            link.lastAtomIds = sortedAtoms;
+            if (!itemUserMoved) link.placedAt = QPointF(slotX, slotY);
+            itemToLinkIndex.append(matchIdx);
+        } else {
+            const int newLinkIdx = nextLinks.size();
+            nextLinks.append({-1, kind, sortedAtoms, QPointF(slotX, slotY)});
+            claimedSameKind.insert(newLinkIdx);
+            creates.append({newLinkIdx, i, slotX, slotY, item.text});
+            itemToLinkIndex.append(newLinkIdx);
+        }
+
+        if (kind == AnnotationKind::Name) {
+            const int propIdx = findBestLink(AnnotationKind::Properties, sortedAtoms, &claimedPropShift);
+            if (propIdx >= 0) {
+                claimedPropShift.insert(propIdx);
+                AnnotationLink& pLink = nextLinks[propIdx];
+                double px = 0.0, py = 0.0;
+                QString pContent;
+                bool pBold = false, pItalic = false;
+                if (m_molecule.textAnnotationContent(pLink.textId, px, py, pContent, pBold, pItalic)) {
+                    const bool propUserMoved =
+                        std::hypot(px - pLink.placedAt.x(), py - pLink.placedAt.y()) > kUserMovedTol;
+                    if (!propUserMoved) {
+                        const int pLines = pContent.count(QLatin1Char('\n')) + 1;
+                        const double pBlockH = pLines * lh;
+                        const double pMaxY = std::max(kPlaceMinY, kPlaceMaxY - pBlockH);
+                        const bool nameAbove = (finalY + lineCount * lh <= bbox.top() + 1e-6);
+                        double py2 = nameAbove
+                            ? std::clamp(finalY - 0.5 * lh - pBlockH, kPlaceMinY, pMaxY)
+                            : finalY + lineCount * lh + 0.5 * lh;
+                        if (!nameAbove && py2 > pMaxY && (bbox.top() - gap - pBlockH) >= kPlaceMinY) {
+                            py2 = bbox.top() - gap - pBlockH;
+                        } else if (!nameAbove) {
+                            py2 = std::clamp(py2, kPlaceMinY, pMaxY);
+                        }
+                        if (std::abs(py - py2) > 1e-9) {
+                            moves.append({pLink.textId, px, py, px, py2});
+                            pLink.placedAt = QPointF(px, py2);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    auto linksEqual = [](const QList<AnnotationLink>& a, const QList<AnnotationLink>& b) {
+        if (a.size() != b.size()) return false;
+        for (int i = 0; i < a.size(); ++i) {
+            if (a[i].textId != b[i].textId || a[i].kind != b[i].kind ||
+                a[i].lastAtomIds != b[i].lastAtomIds ||
+                std::abs(a[i].placedAt.x() - b[i].placedAt.x()) > 1e-12 ||
+                std::abs(a[i].placedAt.y() - b[i].placedAt.y()) > 1e-12) {
+                return false;
+            }
+        }
+        return true;
+    };
+
+    if (creates.isEmpty() && updates.isEmpty() && moves.isEmpty() && linksEqual(beforeLinks, nextLinks)) {
+        for (int idx : itemToLinkIndex) resultIds.append(idx >= 0 ? nextLinks[idx].textId : -1);
+        return resultIds;
+    }
+
+    auto createdIds = std::make_shared<QVector<TextId>>(creates.size(), -1);
+    EditableMolecule& mol = m_molecule;
+    EditCommand cmd;
+    cmd.affectsChemistry = false;
+    cmd.execute = [this, &mol, creates, updates, moves, createdIds, nextLinks]() {
+        QList<AnnotationLink> updatedLinks = nextLinks;
+        for (int c = 0; c < creates.size(); ++c) {
+            const CreateOp& op = creates[c];
+            const TextId tid = mol.addTextAnnotation(op.x, op.y, op.content);
+            (*createdIds)[c] = tid;
+            updatedLinks[op.linkIndex].textId = tid;
+        }
+        for (const UpdateOp& op : updates) {
+            TextAnnotation nextAnn = op.oldAnn;
+            nextAnn.content = op.newContent;
+            mol.setTextAnnotation(op.textId, nextAnn);
+        }
+        for (const MoveOp& op : moves) {
+            mol.setTextAnnotationPos(op.textId, op.newX, op.newY);
+        }
+        m_annotationLinks = updatedLinks;
+    };
+    cmd.invert = [this, &mol, creates, updates, moves, createdIds, beforeLinks]() {
+        for (int i = moves.size() - 1; i >= 0; --i) {
+            mol.setTextAnnotationPos(moves[i].textId, moves[i].oldX, moves[i].oldY);
+        }
+        for (int i = updates.size() - 1; i >= 0; --i) {
+            mol.setTextAnnotation(updates[i].textId, updates[i].oldAnn);
+        }
+        for (int c = creates.size() - 1; c >= 0; --c) {
+            if ((*createdIds)[c] >= 0) mol.removeTextAnnotation((*createdIds)[c]);
+        }
+        m_annotationLinks = beforeLinks;
+    };
+    executeCommand(std::move(cmd));
+
+    for (int idx : itemToLinkIndex) resultIds.append(idx >= 0 ? m_annotationLinks[idx].textId : -1);
+    return resultIds;
+}
+
+void DocumentState::remapAnnotationLinks(const QList<AnnotationLinkRemap>& remaps) {
+    if (remaps.isEmpty() || m_annotationLinks.isEmpty()) return;
+    for (AnnotationLink& link : m_annotationLinks) {
+        int bestIdx = -1;
+        double bestScore = 0.0;
+        for (int i = 0; i < remaps.size(); ++i) {
+            const double score = annotationJaccard(link.lastAtomIds, remaps[i].oldAtomIds);
+            if (score > bestScore) {
+                bestScore = score;
+                bestIdx = i;
+            }
+        }
+        if (bestIdx >= 0) {
+            QList<AtomId> sorted = remaps[bestIdx].newAtomIds;
+            std::sort(sorted.begin(), sorted.end());
+            sorted.erase(std::unique(sorted.begin(), sorted.end()), sorted.end());
+            link.lastAtomIds = sorted;
+        }
+    }
+}
+
+bool DocumentState::spliceStructures(const QList<StructureInfo>& oldStructures, const QString& molfile) {
+    if (oldStructures.isEmpty() || molfile.trimmed().isEmpty()) return false;
+    EditableMolecule probe(molfile);
+    if (!probe.isValid() || probe.atomCount() == 0) return false;
+
+    const double bl = m_drawingStyle.bondLength;
+    const QList<StructureInfo> probeStructs = StructureScope::structures(probe, bl);
+    if (probeStructs.isEmpty()) return false;
+
+    auto combinedRect = [](const QList<QRectF>& rects) -> QRectF {
+        double minX = std::numeric_limits<double>::infinity();
+        double maxX = -std::numeric_limits<double>::infinity();
+        double minY = std::numeric_limits<double>::infinity();
+        double maxY = -std::numeric_limits<double>::infinity();
+        bool any = false;
+        for (const QRectF& r : rects) {
+            if (!std::isfinite(r.left()) || !std::isfinite(r.right()) ||
+                !std::isfinite(r.top()) || !std::isfinite(r.bottom())) continue;
+            minX = std::min(minX, r.left());
+            maxX = std::max(maxX, r.right());
+            minY = std::min(minY, r.top());
+            maxY = std::max(maxY, r.bottom());
+            any = true;
+        }
+        return any ? QRectF(QPointF(minX, minY), QSizeF(maxX - minX, maxY - minY)) : QRectF();
+    };
+
+    QList<QRectF> oldVisibleRects;
+    QList<QRectF> oldRawRects;
+    oldVisibleRects.reserve(oldStructures.size());
+    oldRawRects.reserve(oldStructures.size());
+    for (const StructureInfo& s : oldStructures) {
+        oldVisibleRects.append(s.bbox);
+        oldRawRects.append(StructureScope::rawAtomBBox(m_molecule, s.atomIds));
+    }
+
+    const QRectF oldVisibleCombined = combinedRect(oldVisibleRects);
+    const QRectF oldRawCombined = combinedRect(oldRawRects);
+    const QRectF probeRawCombined = StructureScope::rawAtomBBox(probe, probe.atomIds());
+    if (!std::isfinite(oldVisibleCombined.center().x()) || !std::isfinite(oldVisibleCombined.center().y()) ||
+        !std::isfinite(oldRawCombined.center().x()) || !std::isfinite(oldRawCombined.center().y()) ||
+        !std::isfinite(probeRawCombined.center().x()) || !std::isfinite(probeRawCombined.center().y())) {
+        return false;
+    }
+
+    QSet<AtomId> oldAtomSet;
+    for (const StructureInfo& s : oldStructures) {
+        for (AtomId aid : s.atomIds) oldAtomSet.insert(aid);
+    }
+
+    struct SavedSGroup {
+        bool expanded = true;
+        QString label;
+        QPointF centroid;
+    };
+    QList<SavedSGroup> savedSGroups;
+    for (SGroupId sgId : m_molecule.sgroupIds()) {
+        const QList<AtomId> members = m_molecule.sgroupMemberAtomIds(sgId);
+        bool overlaps = false;
+        double sx = 0.0, sy = 0.0;
+        int n = 0;
+        for (AtomId aid : members) {
+            if (oldAtomSet.contains(aid)) overlaps = true;
+            double ax = 0.0, ay = 0.0;
+            if (m_molecule.atomPos(aid, ax, ay)) { sx += ax; sy += ay; ++n; }
+        }
+        if (overlaps) {
+            savedSGroups.append({
+                m_molecule.sgroupExpanded(sgId),
+                m_molecule.sgroupLabel(sgId),
+                n > 0 ? QPointF(sx / n, sy / n) : QPointF()
+            });
+        }
+    }
+
+    struct CrossBond {
+        AtomId insideId = -1;
+        AtomId outside = -1;
+        int order = 0;
+        QString insideSymbol;
+        QPointF insidePos;
+    };
+    QList<CrossBond> crossBonds;
+    for (BondId bid : m_molecule.bondIds()) {
+        AtomId a = -1, b = -1;
+        if (!m_molecule.bondEndpoints(bid, a, b)) continue;
+        const bool aIn = oldAtomSet.contains(a);
+        const bool bIn = oldAtomSet.contains(b);
+        if (aIn == bIn) continue;
+        const AtomId inside = aIn ? a : b;
+        const AtomId outside = aIn ? b : a;
+        double ix = 0.0, iy = 0.0;
+        if (!m_molecule.atomPos(inside, ix, iy)) continue;
+        crossBonds.append({inside, outside, m_molecule.bondOrder(bid), m_molecule.atomSymbol(inside), QPointF(ix, iy)});
+    }
+
+    struct SavedBondRC { int ordA = -1; int ordB = -1; int rc = 0; };
+    struct SavedQueryList { QList<int> atomicNumbers; bool notList = false; };
+    struct SavedScopedMeta {
+        QList<AtomId> oldOrder;
+        QStringList oldSymbols;
+        QHash<QPair<int, int>, int> oldBonds;
+        QMap<int, int> aams;
+        QMap<int, int> rxnRoles;
+        QMap<int, SavedQueryList> queryLists;
+        QList<SavedBondRC> bondRCs;
+    };
+    SavedScopedMeta savedMeta;
+    {
+        QList<AtomId> sortedOld(oldAtomSet.begin(), oldAtomSet.end());
+        std::sort(sortedOld.begin(), sortedOld.end());
+        QList<AtomId> metaOrder;
+        const StringResult metaSr = StructureScope::structureMolfile(m_molecule, sortedOld, false, &metaOrder, nullptr);
+        if (metaSr.success && !metaOrder.isEmpty()) {
+            savedMeta.oldOrder = metaOrder;
+            QHash<AtomId, int> oldToOrd;
+            for (int i = 0; i < metaOrder.size(); ++i) {
+                const AtomId aid = metaOrder[i];
+                oldToOrd.insert(aid, i);
+                savedMeta.oldSymbols.append(m_molecule.atomSymbol(aid));
+                const int aam = m_molecule.atomAAM(aid);
+                if (aam > 0) savedMeta.aams.insert(i, aam);
+                const int role = m_molecule.atomRxnRole(aid);
+                if (role >= 0) savedMeta.rxnRoles.insert(i, role);
+                const QList<int> ql = m_molecule.atomQueryListNumbers(aid);
+                if (!ql.isEmpty()) savedMeta.queryLists.insert(i, SavedQueryList{ql, m_molecule.atomQueryListIsNotList(aid)});
+            }
+            for (BondId bid : m_molecule.bondIds()) {
+                AtomId ea = -1, eb = -1;
+                if (!m_molecule.bondEndpoints(bid, ea, eb)) continue;
+                const int oa = oldToOrd.value(ea, -1), ob = oldToOrd.value(eb, -1);
+                if (oa < 0 || ob < 0) continue;
+                const int lo = std::min(oa, ob), hi = std::max(oa, ob);
+                savedMeta.oldBonds.insert(qMakePair(lo, hi), m_molecule.bondOrder(bid));
+                const int rc = m_molecule.bondReactingCenter(bid);
+                if (rc != 0) savedMeta.bondRCs.append({lo, hi, rc});
+            }
+        }
+    }
+
+    EditableMolecule& mol = m_molecule;
+    auto before = std::make_shared<MoleculeSnapshot>(mol.snapshot());
+    const QList<AnnotationLink> beforeLinks = m_annotationLinks;
+
+    for (AtomId aid : oldAtomSet) mol.removeAtom(aid);
+
+    const QPointF delta = oldRawCombined.center() - probeRawCombined.center();
+    const EditableMolecule::InsertResult ins = mol.insertStructure(
+        molfile, [delta](double x, double y) { return QPointF(x + delta.x(), y + delta.y()); });
+
+    if (ins.createdAtoms.isEmpty()) {
+        mol.restore(*before);
+        return false;
+    }
+
+    // Restore atom/bond extension metadata (AAM, rxnRole, queryList, reactingCenter) when
+    // the replacement preserves a verified 1:1 atom or heavy-atom correspondence.
+    const bool hasMeta = !savedMeta.aams.isEmpty() || !savedMeta.rxnRoles.isEmpty() ||
+                         !savedMeta.queryLists.isEmpty() || !savedMeta.bondRCs.isEmpty();
+    if (hasMeta && !savedMeta.oldOrder.isEmpty() && !ins.sourceIndexToNewAtomId.isEmpty()) {
+        QList<AtomId> newOrder;
+        newOrder.reserve(ins.sourceIndexToNewAtomId.size());
+        QStringList newSymbols;
+        QHash<AtomId, int> newToOrd;
+        bool contiguous = true;
+        for (int i = 0; i < ins.sourceIndexToNewAtomId.size(); ++i) {
+            const auto it = ins.sourceIndexToNewAtomId.constFind(i);
+            if (it == ins.sourceIndexToNewAtomId.constEnd()) { contiguous = false; break; }
+            newOrder.append(it.value());
+            newSymbols.append(mol.atomSymbol(it.value()));
+            newToOrd.insert(it.value(), i);
+        }
+        if (contiguous) {
+            auto keysMatch = [](const QHash<QPair<int, int>, int>& lhs, const QHash<QPair<int, int>, int>& rhs) {
+                if (lhs.size() != rhs.size()) return false;
+                for (auto it = lhs.constBegin(); it != lhs.constEnd(); ++it) {
+                    if (!rhs.contains(it.key())) return false;
+                }
+                return true;
+            };
+            auto ordersMatch = [](int a, int b) {
+                return a == b || (a == 4 && (b == 1 || b == 2)) || (b == 4 && (a == 1 || a == 2));
+            };
+            QVector<int> atomMap(savedMeta.oldSymbols.size(), -1);
+            bool ok = false;
+            if (newSymbols.size() == savedMeta.oldSymbols.size()) {
+                ok = true;
+                for (int i = 0; i < atomMap.size() && ok; ++i) {
+                    ok = (savedMeta.oldSymbols[i] == newSymbols[i]);
+                    atomMap[i] = i;
+                }
+                if (ok) {
+                    QHash<QPair<int, int>, int> newBonds;
+                    for (BondId bid : ins.createdBonds) {
+                        AtomId ea = -1, eb = -1;
+                        if (!mol.bondEndpoints(bid, ea, eb)) continue;
+                        const int na = newToOrd.value(ea, -1), nb = newToOrd.value(eb, -1);
+                        if (na < 0 || nb < 0) continue;
+                        newBonds.insert(qMakePair(std::min(na, nb), std::max(na, nb)), mol.bondOrder(bid));
+                    }
+                    ok = keysMatch(savedMeta.oldBonds, newBonds);
+                }
+            } else {
+                QList<int> oldHeavy, newHeavy;
+                for (int i = 0; i < savedMeta.oldSymbols.size(); ++i)
+                    if (savedMeta.oldSymbols[i] != QLatin1String("H")) oldHeavy.append(i);
+                for (int i = 0; i < newSymbols.size(); ++i)
+                    if (newSymbols[i] != QLatin1String("H")) newHeavy.append(i);
+                ok = (oldHeavy.size() == newHeavy.size());
+                for (int k = 0; ok && k < oldHeavy.size(); ++k) {
+                    ok = (savedMeta.oldSymbols[oldHeavy[k]] == newSymbols[newHeavy[k]]);
+                    if (ok) atomMap[oldHeavy[k]] = newHeavy[k];
+                }
+                if (ok) {
+                    QHash<QPair<int, int>, int> mappedOld, newBonds;
+                    for (auto it = savedMeta.oldBonds.constBegin(); it != savedMeta.oldBonds.constEnd(); ++it) {
+                        const int ma = atomMap[it.key().first], mb = atomMap[it.key().second];
+                        if (ma >= 0 && mb >= 0) mappedOld.insert(qMakePair(std::min(ma, mb), std::max(ma, mb)), it.value());
+                    }
+                    for (BondId bid : ins.createdBonds) {
+                        AtomId ea = -1, eb = -1;
+                        if (!mol.bondEndpoints(bid, ea, eb)) continue;
+                        const int na = newToOrd.value(ea, -1), nb = newToOrd.value(eb, -1);
+                        if (na < 0 || nb < 0 || newSymbols[na] == QLatin1String("H") || newSymbols[nb] == QLatin1String("H")) continue;
+                        newBonds.insert(qMakePair(std::min(na, nb), std::max(na, nb)), mol.bondOrder(bid));
+                    }
+                    ok = keysMatch(mappedOld, newBonds);
+                }
+            }
+            if (ok) {
+                for (auto it = savedMeta.aams.constBegin(); it != savedMeta.aams.constEnd(); ++it) {
+                    if (atomMap[it.key()] >= 0) mol.setAtomAAM(newOrder[atomMap[it.key()]], it.value());
+                }
+                for (auto it = savedMeta.rxnRoles.constBegin(); it != savedMeta.rxnRoles.constEnd(); ++it) {
+                    if (atomMap[it.key()] >= 0) mol.setAtomRxnRole(newOrder[atomMap[it.key()]], it.value());
+                }
+                for (auto it = savedMeta.queryLists.constBegin(); it != savedMeta.queryLists.constEnd(); ++it) {
+                    if (atomMap[it.key()] >= 0) {
+                        mol.setAtomQueryListFromNumbers(newOrder[atomMap[it.key()]], it.value().atomicNumbers, it.value().notList);
+                    }
+                }
+                for (const SavedBondRC& brc : savedMeta.bondRCs) {
+                    const int ma = atomMap[brc.ordA], mb = atomMap[brc.ordB];
+                    if (ma < 0 || mb < 0) continue;
+                    const BondId nbid = mol.findBond(newOrder[ma], newOrder[mb]);
+                    const int oldOrd = savedMeta.oldBonds.value(qMakePair(brc.ordA, brc.ordB));
+                    if (nbid >= 0 && ordersMatch(oldOrd, mol.bondOrder(nbid))) {
+                        mol.setBondReactingCenter(nbid, brc.rc);
+                    }
+                }
+            }
+        }
+    }
+
+    // Restore contracted state and M SMT display labels on recreated superatom S-groups.
+    if (!savedSGroups.isEmpty() && !ins.createdSGroups.isEmpty()) {
+        QSet<int> usedSaved;
+        for (SGroupId newSg : ins.createdSGroups) {
+            const QList<AtomId> members = mol.sgroupMemberAtomIds(newSg);
+            double sx = 0.0, sy = 0.0;
+            int n = 0;
+            for (AtomId aid : members) {
+                double ax = 0.0, ay = 0.0;
+                if (mol.atomPos(aid, ax, ay)) { sx += ax; sy += ay; ++n; }
+            }
+            const QPointF curCenter = n > 0 ? QPointF(sx / n, sy / n) : QPointF();
+            int bestIdx = -1;
+            double bestDist = std::numeric_limits<double>::infinity();
+            for (int i = 0; i < savedSGroups.size(); ++i) {
+                if (usedSaved.contains(i)) continue;
+                const QPointF d = curCenter - savedSGroups[i].centroid;
+                const double dist = std::hypot(d.x(), d.y());
+                if (dist < bestDist) {
+                    bestDist = dist;
+                    bestIdx = i;
+                }
+            }
+            if (bestIdx >= 0) {
+                usedSaved.insert(bestIdx);
+                mol.setSGroupExpanded(newSg, savedSGroups[bestIdx].expanded);
+                if (!savedSGroups[bestIdx].label.isEmpty()) {
+                    mol.setSGroupLabel(newSg, savedSGroups[bestIdx].label);
+                }
+            }
+        }
+    }
+
+    // Re-centre strictly over replacement atoms so unselected atoms (such as nearby
+    // counterions) keep their exact coordinates while replacement structures retain
+    // their original visible centres after superatom contraction is restored.
+    const QSet<AtomId> createdSet(ins.createdAtoms.begin(), ins.createdAtoms.end());
+    const QList<StructureInfo> createdStructs = StructureScope::structuresForAtoms(mol, createdSet, bl);
+
+    // Policy: keep unselected atoms (such as nearby counterions) at their exact coordinates and
+    // re-centre only the replacement structures onto their corresponding old visible centres,
+    // preserving the spatial relationship originally drawn on the canvas.
+    if (createdStructs.size() == oldStructures.size() && !createdStructs.isEmpty()) {
+        QSet<int> usedOld;
+        for (const StructureInfo& ns : createdStructs) {
+            int bestOld = -1;
+            double bestDist = std::numeric_limits<double>::infinity();
+            for (int i = 0; i < oldStructures.size(); ++i) {
+                if (usedOld.contains(i)) continue;
+                const QPointF d = ns.bbox.center() - oldStructures[i].bbox.center();
+                const double dist = std::hypot(d.x(), d.y());
+                if (dist < bestDist) {
+                    bestDist = dist;
+                    bestOld = i;
+                }
+            }
+            if (bestOld >= 0) {
+                usedOld.insert(bestOld);
+                const QPointF shift = oldStructures[bestOld].bbox.center() - ns.bbox.center();
+                if (std::abs(shift.x()) > 1e-9 || std::abs(shift.y()) > 1e-9) {
+                    for (AtomId aid : ns.atomIds) {
+                        double ax = 0.0, ay = 0.0;
+                        if (mol.atomPos(aid, ax, ay)) mol.setAtomPos(aid, ax + shift.x(), ay + shift.y());
+                    }
+                }
+            }
+        }
+    } else {
+        const QRectF curVisible = StructureScope::visibleAtomBBox(mol, ins.createdAtoms);
+        if (std::isfinite(curVisible.center().x()) && std::isfinite(curVisible.center().y())) {
+            const QPointF shift = oldVisibleCombined.center() - curVisible.center();
+            if (std::abs(shift.x()) > 1e-9 || std::abs(shift.y()) > 1e-9) {
+                for (AtomId aid : ins.createdAtoms) {
+                    double ax = 0.0, ay = 0.0;
+                    if (mol.atomPos(aid, ax, ay)) mol.setAtomPos(aid, ax + shift.x(), ay + shift.y());
+                }
+            }
+        }
+    }
+
+    // Restore cross-boundary bonds (for example, order-10 hydrogen bonds to unselected
+    // components) with a 1:1 mapping from each original inside atom to a distinct
+    // matching replacement atom. Reject the splice if any bond cannot be preserved.
+    if (!crossBonds.isEmpty()) {
+        const double maxMatchDist = std::max(0.75 * bl, 1.0);
+        struct InsideTarget {
+            AtomId insideId = -1;
+            QString symbol;
+            QPointF pos;
+        };
+        QList<InsideTarget> targets;
+        QSet<AtomId> seenInside;
+        for (const CrossBond& cb : crossBonds) {
+            if (!seenInside.contains(cb.insideId)) {
+                seenInside.insert(cb.insideId);
+                targets.append({cb.insideId, cb.insideSymbol, cb.insidePos});
+            }
+        }
+        struct MatchEdge {
+            AtomId newAtom = -1;
+            double dist = 0.0;
+        };
+        QVector<QList<MatchEdge>> adj(targets.size());
+        for (int ti = 0; ti < targets.size(); ++ti) {
+            for (AtomId newAid : ins.createdAtoms) {
+                if (mol.atomSymbol(newAid) != targets[ti].symbol) continue;
+                double nx = 0.0, ny = 0.0;
+                if (!mol.atomPos(newAid, nx, ny)) continue;
+                const double d = std::hypot(nx - targets[ti].pos.x(), ny - targets[ti].pos.y());
+                if (d <= maxMatchDist) adj[ti].append({newAid, d});
+            }
+            std::sort(adj[ti].begin(), adj[ti].end(), [](const MatchEdge& a, const MatchEdge& b) {
+                if (a.dist != b.dist) return a.dist < b.dist;
+                return a.newAtom < b.newAtom;
+            });
+        }
+        // Kuhn's augmenting-path bipartite matching guarantees finding a complete
+        // distinct assignment whenever one exists within maxMatchDist.
+        QHash<AtomId, int> ownerOfNew;
+        auto tryAugment = [&](auto&& self, int ti, QSet<AtomId>& visited) -> bool {
+            for (const MatchEdge& e : adj[ti]) {
+                if (visited.contains(e.newAtom)) continue;
+                visited.insert(e.newAtom);
+                if (!ownerOfNew.contains(e.newAtom) || self(self, ownerOfNew.value(e.newAtom), visited)) {
+                    ownerOfNew.insert(e.newAtom, ti);
+                    return true;
+                }
+            }
+            return false;
+        };
+        bool allMatched = true;
+        for (int ti = 0; ti < targets.size(); ++ti) {
+            QSet<AtomId> visited;
+            if (!tryAugment(tryAugment, ti, visited)) {
+                allMatched = false;
+                break;
+            }
+        }
+        if (!allMatched) {
+            mol.restore(*before);
+            m_annotationLinks = beforeLinks;
+            return false;
+        }
+        QHash<AtomId, AtomId> matchedInside;
+        for (auto it = ownerOfNew.constBegin(); it != ownerOfNew.constEnd(); ++it) {
+            matchedInside.insert(targets[it.value()].insideId, it.key());
+        }
+        for (const CrossBond& cb : crossBonds) {
+            const AtomId newInside = matchedInside.value(cb.insideId, -1);
+            if (newInside < 0 || mol.findBond(newInside, cb.outside) >= 0 ||
+                mol.addBond(newInside, cb.outside, cb.order) < 0) {
+                mol.restore(*before);
+                m_annotationLinks = beforeLinks;
+                return false;
+            }
+        }
+    }
+
+    // Compute salt-merged new structures overlapping the created atoms so annotation links
+    // stay synchronized with document-wide StructureScope::structures.
+    QList<StructureInfo> newStructs;
+    for (const StructureInfo& s : StructureScope::structures(mol, bl)) {
+        for (AtomId aid : s.atomIds) {
+            if (createdSet.contains(aid)) {
+                newStructs.append(s);
+                break;
+            }
+        }
+    }
+
+    // Remap annotation links from each old structure to its nearest new salt-merged structure.
+    QList<AnnotationLinkRemap> remaps;
+    for (const StructureInfo& os : oldStructures) {
+        int bestNew = -1;
+        double bestDist = std::numeric_limits<double>::infinity();
+        for (int j = 0; j < newStructs.size(); ++j) {
+            const QPointF d = newStructs[j].bbox.center() - os.bbox.center();
+            const double dist = std::hypot(d.x(), d.y());
+            if (dist < bestDist) {
+                bestDist = dist;
+                bestNew = j;
+            }
+        }
+        if (bestNew >= 0) remaps.append({os.atomIds, newStructs[bestNew].atomIds});
+    }
+    remapAnnotationLinks(remaps);
+    const QList<AnnotationLink> afterLinks = m_annotationLinks;
+
+    auto after = std::make_shared<MoleculeSnapshot>(mol.snapshot());
+    mol.restore(*before);
+    m_annotationLinks = beforeLinks;
+
+    const QList<AtomId> createdAtoms = ins.createdAtoms;
+    const QList<BondId> createdBonds = ins.createdBonds;
+    EditCommand cmd;
+    cmd.execute = [this, &mol, after, afterLinks, createdAtoms, createdBonds]() {
+        mol.restore(*after);
+        m_annotationLinks = afterLinks;
+        m_selection.clear();
+        for (AtomId a : createdAtoms) m_selection.atoms.insert(a);
+        for (BondId b : createdBonds) m_selection.bonds.insert(b);
+    };
+    cmd.invert = [this, &mol, before, beforeLinks]() {
+        mol.restore(*before);
+        m_annotationLinks = beforeLinks;
+    };
+    executeCommand(std::move(cmd));
+    return true;
+}
+
+DocumentState::CoordinateJobBuild DocumentState::buildCoordinateJob(const QString& kind) const {
+    CoordinateJobBuild out;
+    if (m_molecule.rxnArrowCount() > 0 || m_molecule.atomCount() == 0) {
+        out.status = CoordinateJobStatus::WholeDocFallback;
+        return out;
+    }
+
+    CoordinateJob job;
+    job.atomOrder = m_molecule.atomIdsInIndigoOrder();
+    job.elements.reserve(job.atomOrder.size());
+    for (AtomId aid : job.atomOrder) job.elements.append(m_molecule.atomSymbol(aid));
+
+    QList<StructureInfo> raw = StructureScope::rawComponents(m_molecule);
+    for (StructureInfo& comp : raw) {
+        comp.bbox = StructureScope::rawAtomBBox(m_molecule, comp.atomIds);
+    }
+
+    const bool isLayout = (kind == QStringLiteral("layout"));
+    bool isSel = false;
+    if (!isLayout) {
+        StructureScope::scopeStructures(m_molecule, m_selection, m_drawingStyle.bondLength, &isSel);
+    }
+
+    if (isLayout || !isSel) {
+        for (AtomId aid : job.atomOrder) job.movable.insert(aid);
+        job.recentre = raw;
+        job.targetBondLength = isLayout
+            ? StructureScope::effectiveBondLength(m_molecule, m_drawingStyle.bondLength)
+            : 0.0;
+        out.status = CoordinateJobStatus::Ready;
+        out.job = std::move(job);
+        out.isSelectionClean = false;
+        return out;
+    }
+
+    job.movable = StructureScope::movableCleanAtoms(m_molecule, m_selection);
+    if (job.movable.isEmpty()) {
+        out.status = CoordinateJobStatus::EmptySelectionNoOp;
+        out.isSelectionClean = true;
+        return out;
+    }
+
+    for (const StructureInfo& comp : raw) {
+        bool allMovable = true;
+        for (AtomId aid : comp.atomIds) {
+            if (!job.movable.contains(aid)) {
+                allMovable = false;
+                break;
+            }
+        }
+        if (allMovable) job.recentre.append(comp);
+    }
+    job.targetBondLength = 0.0;
+    out.status = CoordinateJobStatus::Ready;
+    out.job = std::move(job);
+    out.isSelectionClean = true;
+    return out;
+}
+
+bool DocumentState::applyCoordinateJob(const CoordinateJob& job, const QString& molfile) {
+    if (job.atomOrder.isEmpty() || molfile.trimmed().isEmpty()) return false;
+    EditableMolecule scratch(molfile);
+    if (!scratch.isValid()) return false;
+
+    const QList<AtomId> scratchOrder = scratch.atomIdsInIndigoOrder();
+    if (scratchOrder.size() != job.atomOrder.size() || job.elements.size() != job.atomOrder.size()) {
+        return false;
+    }
+    for (int i = 0; i < scratchOrder.size(); ++i) {
+        if (scratch.atomSymbol(scratchOrder[i]) != job.elements[i]) return false;
+    }
+    if (scratch.bondCount() != m_molecule.bondCount()) return false;
+
+    const int n = scratchOrder.size();
+    QVector<QPointF> newPos(n);
+    QHash<AtomId, int> idxByDocAtom;
+    QHash<AtomId, AtomId> docAtomForScratch;
+    idxByDocAtom.reserve(n);
+    docAtomForScratch.reserve(n);
+    for (int i = 0; i < n; ++i) {
+        double x = 0.0, y = 0.0;
+        if (!scratch.atomPos(scratchOrder[i], x, y) || !std::isfinite(x) || !std::isfinite(y)) {
+            return false;
+        }
+        newPos[i] = QPointF(x, y);
+        idxByDocAtom.insert(job.atomOrder[i], i);
+        docAtomForScratch.insert(scratchOrder[i], job.atomOrder[i]);
+    }
+
+    // Scale-then-translate for layout (Indigo layout always outputs ~1.0 bond length).
+    if (job.targetBondLength > 0.0) {
+        const double cleanedBL = StructureScope::effectiveBondLength(scratch, 0.0);
+        if (cleanedBL > 1e-6) {
+            const double factor = job.targetBondLength / cleanedBL;
+            if (std::abs(factor - 1.0) > 1e-6) {
+                double sx = 0.0, sy = 0.0;
+                for (const QPointF& p : newPos) { sx += p.x(); sy += p.y(); }
+                const QPointF c(sx / n, sy / n);
+                for (QPointF& p : newPos) {
+                    p.setX(c.x() + (p.x() - c.x()) * factor);
+                    p.setY(c.y() + (p.y() - c.y()) * factor);
+                }
+            }
+        }
+    }
+
+    // Re-centre each eligible component using raw atom min/max bbox to match buildCoordinateJob.
+    for (const StructureInfo& comp : job.recentre) {
+        double minX = std::numeric_limits<double>::infinity();
+        double maxX = -std::numeric_limits<double>::infinity();
+        double minY = std::numeric_limits<double>::infinity();
+        double maxY = -std::numeric_limits<double>::infinity();
+        bool any = false;
+        for (AtomId aid : comp.atomIds) {
+            auto it = idxByDocAtom.constFind(aid);
+            if (it == idxByDocAtom.constEnd()) continue;
+            const QPointF& p = newPos[it.value()];
+            minX = std::min(minX, p.x());
+            maxX = std::max(maxX, p.x());
+            minY = std::min(minY, p.y());
+            maxY = std::max(maxY, p.y());
+            any = true;
+        }
+        if (!any) continue;
+        const QPointF newCenter(0.5 * (minX + maxX), 0.5 * (minY + maxY));
+        const QPointF shift = comp.bbox.center() - newCenter;
+        for (AtomId aid : comp.atomIds) {
+            auto it = idxByDocAtom.constFind(aid);
+            if (it != idxByDocAtom.constEnd()) newPos[it.value()] += shift;
+        }
+    }
+
+    QHash<AtomId, QPointF> beforePos;
+    QHash<AtomId, QPointF> afterPos;
+    for (AtomId aid : job.movable) {
+        auto it = idxByDocAtom.constFind(aid);
+        if (it == idxByDocAtom.constEnd()) continue;
+        double ox = 0.0, oy = 0.0;
+        if (!m_molecule.atomPos(aid, ox, oy)) continue;
+        // V2000 molfiles round coordinates to 4 decimal places, so match that tolerance
+        // to avoid dirtying the document or pushing an undo entry on a no-op round-trip.
+        const QPointF np = newPos[it.value()];
+        if (std::abs(np.x() - ox) <= 1e-4 && std::abs(np.y() - oy) <= 1e-4) continue;
+        beforePos.insert(aid, QPointF(ox, oy));
+        afterPos.insert(aid, np);
+    }
+    QList<QPair<BondId, EditableMolecule::Direction>> beforeStereos;
+    QList<QPair<BondId, EditableMolecule::Direction>> afterStereos;
+    for (BondId sb : scratch.bondIdsInIndigoOrder()) {
+        AtomId sa = -1, sbEnd = -1;
+        if (!scratch.bondEndpoints(sb, sa, sbEnd)) return false;
+        const AtomId mappedA = docAtomForScratch.value(sa, -1);
+        const AtomId mappedB = docAtomForScratch.value(sbEnd, -1);
+        if (mappedA < 0 || mappedB < 0) return false;
+        const BondId db = m_molecule.findBond(mappedA, mappedB);
+        if (db < 0) return false;
+        if (!job.movable.contains(mappedA) && !job.movable.contains(mappedB)) continue;
+        const EditableMolecule::Direction oldDir = m_molecule.bondStereoDirectionEnum(db);
+        const EditableMolecule::Direction newDir = scratch.bondStereoDirectionEnum(sb);
+        if (newDir == oldDir) continue;
+        if (m_molecule.bondOrder(db) != 1) return false;
+        AtomId da = -1, dbEnd = -1;
+        if (!m_molecule.bondEndpoints(db, da, dbEnd)) return false;
+        if (newDir != EditableMolecule::Direction::None && (da != mappedA || dbEnd != mappedB)) {
+            return false;
+        }
+        beforeStereos.append({db, oldDir});
+        afterStereos.append({db, newDir});
+    }
+    if (afterPos.isEmpty() && afterStereos.isEmpty()) return true;
+
+    EditableMolecule& mol = m_molecule;
+    EditCommand cmd;
+    cmd.affectsChemistry = !afterStereos.isEmpty();
+    cmd.execute = [&mol, afterPos, afterStereos]() {
+        for (auto it = afterPos.constBegin(); it != afterPos.constEnd(); ++it) {
+            mol.setAtomPos(it.key(), it.value().x(), it.value().y());
+        }
+        if (!afterStereos.isEmpty()) {
+            mol.setBondStereos(afterStereos);
+        }
+    };
+    cmd.invert = [&mol, beforePos, beforeStereos]() {
+        for (auto it = beforePos.constBegin(); it != beforePos.constEnd(); ++it) {
+            mol.setAtomPos(it.key(), it.value().x(), it.value().y());
+        }
+        if (!beforeStereos.isEmpty()) {
+            mol.setBondStereos(beforeStereos);
+        }
+    };
+    executeCommand(std::move(cmd));
+    return true;
 }
 
 void DocumentState::deleteText(TextId id) {
     EditableMolecule& mol = m_molecule;
-    double x = 0, y = 0; QString content; bool bold = false, italic = false;
-    if (!mol.textAnnotationContent(id, x, y, content, bold, italic)) return;
+    TextAnnotation oldAnn;
+    if (!mol.textAnnotation(id, oldAnn)) return;
 
     auto before = std::make_shared<MoleculeSnapshot>(mol.snapshot()); // see deleteAtom
+    const QList<AnnotationLink> beforeLinks = m_annotationLinks;
+    QList<AnnotationLink> afterLinks;
+    afterLinks.reserve(beforeLinks.size());
+    for (const AnnotationLink& link : beforeLinks) {
+        if (link.textId != id) afterLinks.append(link);
+    }
+
     EditCommand cmd;
-    cmd.execute = [&mol, id]() { mol.removeTextAnnotation(id); };
-    cmd.invert = [&mol, before]() { mol.restore(*before); };
+    cmd.affectsChemistry = false;
+    cmd.execute = [this, &mol, id, afterLinks]() {
+        mol.removeTextAnnotation(id);
+        m_annotationLinks = afterLinks;
+    };
+    cmd.invert = [this, before, beforeLinks]() {
+        m_molecule.restore(*before);
+        m_annotationLinks = beforeLinks;
+    };
     executeCommand(std::move(cmd));
 }
 
@@ -1969,6 +3638,7 @@ void DocumentState::moveSelectionLive(double dx, double dy) {
         if (!m_scaleOrigPos.isEmpty()) commitScale();
 
         m_dirtyBeforeLiveDrag = m_dirty;
+        captureLiveDragBioBaselineIfNeeded();
         m_moveGestureActive = true;
         m_dragAtomIds = std::move(atomIds);
         m_dragArrowIds = std::move(arrowIds);
@@ -2060,9 +3730,11 @@ void DocumentState::commitMove() {
             self->applyMoveDelta(atomIds, arrowIds, plusIds, mtaIds, -dx, -dy);
         };
         resetMoveDragState();
+        m_pendingCommittedLiveDragBio = std::exchange(m_bioBeforeLiveDrag, std::nullopt);
         executeCommand(std::move(cmd));
     } else {
         if (m_moveGestureActive) m_dirty = m_dirtyBeforeLiveDrag;
+        m_bioBeforeLiveDrag.reset();
         resetMoveDragState();
     }
 }
@@ -2112,6 +3784,8 @@ bool DocumentState::rollbackLiveDrag() {
     if (mv || rt || sc) {
         m_dirty = m_dirtyBeforeLiveDrag;
     }
+    m_bioBeforeLiveDrag.reset();
+    m_pendingCommittedLiveDragBio.reset();
     return mv || rt || sc;
 }
 
@@ -2186,6 +3860,7 @@ void DocumentState::rotateSelectionLive(double angleDelta) {
         }
         if (!hasRadius) return;
         m_dirtyBeforeLiveDrag = m_dirty;
+        captureLiveDragBioBaselineIfNeeded();
         m_rotateOrigPos = pts;
         m_rotateCenterX = centerX;
         m_rotateCenterY = centerY;
@@ -2257,6 +3932,7 @@ void DocumentState::commitRotate() {
                 ++m_chemistryRevision;
             }
             m_dirty = m_dirtyBeforeLiveDrag;
+            m_bioBeforeLiveDrag.reset();
             m_rotateOrigPos.clear();
             m_rotateTotalAngle = 0.0;
             m_rotateCenterX = 0.0;
@@ -2292,10 +3968,12 @@ void DocumentState::commitRotate() {
         m_rotateTotalAngle = 0.0;
         m_rotateCenterX = 0.0;
         m_rotateCenterY = 0.0;
+        m_pendingCommittedLiveDragBio = std::exchange(m_bioBeforeLiveDrag, std::nullopt);
         executeCommand(std::move(cmd));
         return;
     }
     if (!m_rotateOrigPos.isEmpty()) m_dirty = m_dirtyBeforeLiveDrag;
+    m_bioBeforeLiveDrag.reset();
     m_rotateOrigPos.clear();
     m_rotateTotalAngle = 0.0;
     m_rotateCenterX = 0.0;
@@ -2315,6 +3993,7 @@ void DocumentState::scaleSelectionLive(double factor, double anchorX, double anc
         }
         if (!hasDistance) return;
         m_dirtyBeforeLiveDrag = m_dirty;
+        captureLiveDragBioBaselineIfNeeded();
         m_scaleOrigPos = pts;
         m_scaleAnchorX = anchorX;
         m_scaleAnchorY = anchorY;
@@ -2366,6 +4045,7 @@ void DocumentState::commitScale() {
                 ++m_chemistryRevision;
             }
             m_dirty = m_dirtyBeforeLiveDrag;
+            m_bioBeforeLiveDrag.reset();
             m_scaleOrigPos.clear();
             m_scaleAnchorX = 0.0;
             m_scaleAnchorY = 0.0;
@@ -2396,10 +4076,12 @@ void DocumentState::commitScale() {
         m_scaleAnchorX = 0.0;
         m_scaleAnchorY = 0.0;
         m_scaleTotalFactor = 1.0;
+        m_pendingCommittedLiveDragBio = std::exchange(m_bioBeforeLiveDrag, std::nullopt);
         executeCommand(std::move(cmd));
         return;
     }
     if (!m_scaleOrigPos.isEmpty()) m_dirty = m_dirtyBeforeLiveDrag;
+    m_bioBeforeLiveDrag.reset();
     m_scaleOrigPos.clear();
     m_scaleAnchorX = 0.0;
     m_scaleAnchorY = 0.0;
@@ -3625,21 +5307,22 @@ bool DocumentState::replaceWithReaction(const QString& rxnfile) {
     const ReactionLayoutPlan plan = buildReactionLayoutPlan(mol, rxnfile, m_drawingStyle.bondLength, kReactionLayoutMinX, kReactionLayoutMaxX);
     if (!plan.valid || !planFragmentsLoad(plan)) return false;
 
+    commitPendingLiveTransform();
     auto before = std::make_shared<MoleculeSnapshot>(mol.snapshot());
     auto beforeBio = std::make_shared<BiopolymerState>(m_biopolymerState);
-    const BiopolymerSequenceView beforeView = m_bioView;
+    const QList<AnnotationLink> beforeLinks = m_annotationLinks;
     EditCommand cmd;
     cmd.execute = [this, &mol, plan]() {
         mol.loadFrom(QString(), false, false);
+        m_annotationLinks.clear();
         m_biopolymerState = BiopolymerState();
-        m_bioView = BiopolymerSequenceView();
         m_selection.clear();
         placeReactionPlan(mol, plan, nullptr, nullptr, nullptr, nullptr, nullptr);
     };
-    cmd.invert = [this, &mol, before, beforeBio, beforeView]() {
+    cmd.invert = [this, &mol, before, beforeBio, beforeLinks]() {
         mol.restore(*before);
+        m_annotationLinks = beforeLinks;
         m_biopolymerState = *beforeBio;
-        m_bioView = beforeView;
     };
     executeCommand(std::move(cmd));
     return true;
@@ -4002,26 +5685,66 @@ bool DocumentState::deserializeMol(const QString& data, bool centerOnPage, bool 
         indigoFree(probe);
     }
 
+    commitPendingLiveTransform();
     auto before = std::make_shared<MoleculeSnapshot>(mol.snapshot());
     auto beforeBio = std::make_shared<BiopolymerState>(m_biopolymerState);
-    const BiopolymerSequenceView beforeView = m_bioView;
+    const QList<AnnotationLink> beforeLinks = m_annotationLinks;
     EditCommand cmd;
-    cmd.execute = [this, &mol, data, centerOnPage, preserveExtensions, sdfFields]() {
-        mol.loadFrom(data, preserveExtensions, preserveExtensions);
+    cmd.biopolymerAuthoritative = true;
+    cmd.execute = [this, &mol, data, centerOnPage, preserveExtensions, sdfFields, beforeLinks]() {
+        QHash<AtomId, AtomId> atomRemap;
+        mol.loadFrom(data, preserveExtensions, preserveExtensions,
+                     (preserveExtensions && !beforeLinks.isEmpty()) ? &atomRemap : nullptr);
         if (!preserveExtensions) {
+            m_annotationLinks.clear();
             mol.setSdfFields(sdfFields);
             m_biopolymerState = BiopolymerState();
-            m_bioView = BiopolymerSequenceView();
+            syncAndClampBiopolymerHighWater();
+        } else {
+            if (m_biopolymerState.hasBiopolymerData()) {
+                m_biopolymerState.invalidateAllMappingsUnmapped(
+                    QStringLiteral("Structure replaced without 1:1 atom mapping"));
+                syncAndClampBiopolymerHighWater();
+            }
+            if (!beforeLinks.isEmpty()) {
+                m_annotationLinks.clear();
+                if (!atomRemap.isEmpty()) {
+                    const QList<StructureInfo> newStructs = StructureScope::structures(mol, m_drawingStyle.bondLength);
+                    for (const AnnotationLink& link : beforeLinks) {
+                        QList<AtomId> mappedAtoms;
+                        for (AtomId oldAid : link.lastAtomIds) {
+                            const auto it = atomRemap.constFind(oldAid);
+                            if (it != atomRemap.constEnd()) mappedAtoms.append(it.value());
+                        }
+                        if (mappedAtoms.isEmpty()) continue;
+                        int bestIdx = -1;
+                        double bestScore = 0.0;
+                        for (int i = 0; i < newStructs.size(); ++i) {
+                            const double score = annotationJaccard(mappedAtoms, newStructs[i].atomIds);
+                            if (score > bestScore) {
+                                bestScore = score;
+                                bestIdx = i;
+                            }
+                        }
+                        if (bestIdx >= 0) {
+                            AnnotationLink updated = link;
+                            QList<AtomId> sorted = newStructs[bestIdx].atomIds;
+                            std::sort(sorted.begin(), sorted.end());
+                            sorted.erase(std::unique(sorted.begin(), sorted.end()), sorted.end());
+                            updated.lastAtomIds = sorted;
+                            m_annotationLinks.append(std::move(updated));
+                        }
+                    }
+                }
+            }
         }
         m_selection.clear();
         if (centerOnPage) centerMoleculeOnOrigin();
     };
-    cmd.invert = [this, &mol, before, beforeBio, beforeView, preserveExtensions]() {
+    cmd.invert = [this, &mol, before, beforeBio, beforeLinks]() {
         mol.restore(*before);
-        if (!preserveExtensions) {
-            m_biopolymerState = *beforeBio;
-            m_bioView = beforeView;
-        }
+        m_annotationLinks = beforeLinks;
+        setBiopolymerStateAuthoritative(*beforeBio);
     };
     executeCommand(std::move(cmd));
     return true;
@@ -4199,11 +5922,6 @@ bool DocumentState::importBiopolymerAsNew(const QString& sourceText, const QStri
     return importBiopolymerAsNew(sourceText, options, format);
 }
 
-bool DocumentState::importBiopolymerReplace(const QString& sourceText, const QString& format) {
-    ImportOptions options;
-    return importBiopolymerReplace(sourceText, options, format);
-}
-
 bool DocumentState::importBiopolymerAsNew(const QString& sourceText, 
                                           const ImportOptions& options,
                                           const QString& format) {
@@ -4246,14 +5964,18 @@ bool DocumentState::importBiopolymerFromSession(BiopolymerImportSession& session
     }
     
     // Snapshot full document state (including all extension data) for rollback / undo
+    commitPendingLiveTransform();
     auto beforeSnap = std::make_shared<MoleculeSnapshot>(m_molecule.snapshot());
     auto beforeBio = std::make_shared<BiopolymerState>(m_biopolymerState);
-    const BiopolymerSequenceView beforeView = m_bioView;
+    const QList<AnnotationLink> beforeLinks = m_annotationLinks;
 
     // Build the new content inside m_molecule itself: a scratch EditableMolecule has its own
     // Indigo session, so its snapshots cannot be restored into the document. Both modes start
     // from an empty molecule.
     auto nextBio = std::make_shared<BiopolymerState>();
+    const BiopolymerIdCounters idFloor =
+        BiopolymerIdCounters::maxOf(m_bioIdHighWater, m_biopolymerState.biopolymerIdCounters());
+    nextBio->clampIdCounters(idFloor);
     m_molecule.loadFrom(QString(), false, false);
     if (!session.commitToState(*nextBio, m_molecule)) {
         m_molecule.restore(*beforeSnap);
@@ -4262,8 +5984,8 @@ bool DocumentState::importBiopolymerFromSession(BiopolymerImportSession& session
 
     auto afterSnap = std::make_shared<MoleculeSnapshot>(m_molecule.snapshot());
     if (mode == BiopolymerImportMode::OpenAsNew) {
-        m_biopolymerState = *nextBio;
-        m_bioView = BiopolymerSequenceView();
+        m_annotationLinks.clear();
+        setBiopolymerStateAuthoritative(*nextBio);
         m_selection.clear();
         m_history.clear();
         m_historyPointer = -1;
@@ -4278,16 +6000,17 @@ bool DocumentState::importBiopolymerFromSession(BiopolymerImportSession& session
     m_molecule.restore(*beforeSnap);
 
     EditCommand cmd;
+    cmd.biopolymerAuthoritative = true;
     cmd.execute = [this, afterSnap, nextBio]() {
         m_molecule.restore(*afterSnap);
-        m_biopolymerState = *nextBio;
-        m_bioView = BiopolymerSequenceView();
+        m_annotationLinks.clear();
+        setBiopolymerStateAuthoritative(*nextBio);
         m_selection.clear();
     };
-    cmd.invert = [this, beforeSnap, beforeBio, beforeView]() {
+    cmd.invert = [this, beforeSnap, beforeBio, beforeLinks]() {
         m_molecule.restore(*beforeSnap);
-        m_biopolymerState = *beforeBio;
-        m_bioView = beforeView;
+        m_annotationLinks = beforeLinks;
+        setBiopolymerStateAuthoritative(*beforeBio);
     };
     executeCommand(std::move(cmd));
     return true;
@@ -4331,77 +6054,104 @@ QList<QString> DocumentState::supportedBiopolymerImportFormats() {
 // ========== Biopolymer Residue Editing Methods (M3) ==========
 
 int DocumentState::addBiopolymerChain(const QString& name, PolymerType type) {
+    commitPendingLiveTransform();
     BiopolymerStateMutator mutator(*this);
     auto [cmd, chainId] = mutator.addChain(name, type);
+    if (!cmd.execute || !cmd.invert) return -1;
     executeCommand(std::move(cmd));
     return chainId;
 }
 
 void DocumentState::removeBiopolymerChain(int chainId) {
+    commitPendingLiveTransform();
     BiopolymerStateMutator mutator(*this);
     EditCommand cmd = mutator.removeChain(chainId);
     executeCommand(std::move(cmd));
 }
 
 void DocumentState::renameBiopolymerChain(int chainId, const QString& newName) {
+    commitPendingLiveTransform();
     BiopolymerStateMutator mutator(*this);
     EditCommand cmd = mutator.renameChain(chainId, newName);
     executeCommand(std::move(cmd));
 }
 
 int DocumentState::addBiopolymerResidue(int chainId, const QString& symbol) {
+    commitPendingLiveTransform();
     BiopolymerStateMutator mutator(*this);
     auto [cmd, residueId] = mutator.addResidue(chainId, symbol);
+    if (!cmd.execute || !cmd.invert) return -1;
     executeCommand(std::move(cmd));
     return residueId;
 }
 
 int DocumentState::insertBiopolymerResidueBefore(int chainId, int beforeResidueId, const QString& symbol) {
+    commitPendingLiveTransform();
     BiopolymerStateMutator mutator(*this);
     auto [cmd, residueId] = mutator.insertResidueBefore(chainId, beforeResidueId, symbol);
+    if (!cmd.execute || !cmd.invert) return -1;
     executeCommand(std::move(cmd));
     return residueId;
 }
 
 int DocumentState::insertBiopolymerResidueAfter(int chainId, int afterResidueId, const QString& symbol) {
+    commitPendingLiveTransform();
     BiopolymerStateMutator mutator(*this);
     auto [cmd, residueId] = mutator.insertResidueAfter(chainId, afterResidueId, symbol);
+    if (!cmd.execute || !cmd.invert) return -1;
     executeCommand(std::move(cmd));
     return residueId;
 }
 
 void DocumentState::replaceBiopolymerResidue(int residueId, const QString& newSymbol) {
+    commitPendingLiveTransform();
     BiopolymerStateMutator mutator(*this);
     EditCommand cmd = mutator.replaceResidue(residueId, newSymbol);
     executeCommand(std::move(cmd));
 }
 
+QList<int> DocumentState::replaceBiopolymerResidueRange(int chainId, int startPosition, int endPosition,
+                                                        const QStringList& newSymbols) {
+    commitPendingLiveTransform();
+    BiopolymerStateMutator mutator(*this);
+    auto [cmd, newResIds] = mutator.replaceResidueRange(chainId, startPosition, endPosition, newSymbols);
+    if (!cmd.execute || !cmd.invert) return {};
+    executeCommand(std::move(cmd));
+    return newResIds;
+}
+
 void DocumentState::deleteBiopolymerResidue(int residueId) {
+    commitPendingLiveTransform();
     BiopolymerStateMutator mutator(*this);
     EditCommand cmd = mutator.deleteResidue(residueId);
     executeCommand(std::move(cmd));
 }
 
 void DocumentState::deleteBiopolymerResidueRange(int chainId, int startPosition, int endPosition) {
+    commitPendingLiveTransform();
     BiopolymerStateMutator mutator(*this);
     EditCommand cmd = mutator.deleteResidueRange(chainId, startPosition, endPosition);
     executeCommand(std::move(cmd));
 }
 
 int DocumentState::buildBiopolymerResidueFromTemplate(int chainId, const QString& symbol, double x, double y) {
+    commitPendingLiveTransform();
     BiopolymerStateMutator mutator(*this);
     auto [cmd, residueId] = mutator.buildResidueFromTemplate(chainId, symbol, x, y);
+    if (!cmd.execute || !cmd.invert) return -1;
     executeCommand(std::move(cmd));
     return residueId;
 }
 
 void DocumentState::connectBiopolymerResidues(int fromResidueId, int toResidueId, BondId bondId, const QString& connectionType) {
+    commitPendingLiveTransform();
     BiopolymerStateMutator mutator(*this);
     EditCommand cmd = mutator.connectResidues(fromResidueId, toResidueId, bondId, connectionType);
     executeCommand(std::move(cmd));
 }
 
 void DocumentState::setBiopolymerResidueAtoms(int residueId, const QList<AtomId>& atomIds) {
+    commitPendingLiveTransform();
     BiopolymerStateMutator mutator(*this);
     EditCommand cmd = mutator.setResidueAtoms(residueId, atomIds);
     executeCommand(std::move(cmd));
@@ -4435,6 +6185,22 @@ QList<int> DocumentState::biopolymerResidueIdsInChain(int chainId) const {
 
 QList<AtomId> DocumentState::biopolymerAtomsInResidue(int residueId) const {
     return m_biopolymerState.atomsOwnedByResidue(residueId);
+}
+
+QString DocumentState::analyzeReactionJson() const {
+    QList<ReactionNameLink> nameLinks;
+    for (const AnnotationLink& link : m_annotationLinks) {
+        if (link.kind != AnnotationKind::Name) continue;
+        double tx = 0.0, ty = 0.0;
+        QString content;
+        bool bold = false, italic = false;
+        if (m_molecule.textAnnotationContent(link.textId, tx, ty, content, bold, italic) &&
+            !content.trimmed().isEmpty()) {
+            nameLinks.append({link.lastAtomIds, content});
+        }
+    }
+    const ReactionAnalysisResult res = ReactionAnalysis::analyzeWithLinks(m_molecule, m_drawingStyle.bondLength, nameLinks);
+    return QString::fromUtf8(QJsonDocument(res.toJson()).toJson(QJsonDocument::Compact));
 }
 
 

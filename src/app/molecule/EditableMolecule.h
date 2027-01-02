@@ -114,6 +114,7 @@
 #include <QHash>
 #include <QList>
 #include <QMap>
+#include <QSet>
 #include <QPointF>
 #include <functional>
 #include "ExtensionData.h"
@@ -194,10 +195,12 @@ public:
     // entirely rather than surfacing it to the caller. Error StringResult if any id is unknown
     // or the resulting submolecule has zero atoms.
     // forNaming=true extracts from the same E/Z-safe clone molfileForNaming() uses.
-    // atomOrder, when given, receives the atom ids in the order the molfile lists them.
+    // atomOrder / bondOrder, when given, are cleared first and receive the atom / bond ids
+    // in the deterministic order the molfile lists them.
     StringResult submoleculeMolfile(const QList<AtomId>& atomIds, const QList<BondId>& bondIds,
                                     bool forNaming = false,
-                                    QList<AtomId>* atomOrder = nullptr) const;
+                                    QList<AtomId>* atomOrder = nullptr,
+                                    QList<BondId>* bondOrder = nullptr) const;
 
     // Replaces this object's content IN PLACE, in its OWN existing Indigo session (never
     // touches m_session) -- this is what keeps snapshot()/restore() undo-compatible across a
@@ -212,7 +215,8 @@ public:
     // each double bond's already-recorded "was E/Z ever deliberately specified" value instead
     // of re-deriving it from the incoming data's own (possibly layout-fabricated) coordinates.
     // False (the default) for a genuinely new document, where fresh capture is correct.
-    bool loadFrom(const QString& molfileOrSmiles, bool preserveEzIntent = false, bool preserveExtensionData = false);
+    bool loadFrom(const QString& molfileOrSmiles, bool preserveEzIntent = false,
+                  bool preserveExtensionData = false, QHash<AtomId, AtomId>* outAtomRemap = nullptr);
 
     QMap<int, int> ezIntentByBondOrder() const;
     void setEzIntentByBondOrder(const QMap<int, int>& ordToStereo);
@@ -276,6 +280,7 @@ public:
     void setName(const QString& n);
     QString name() const;
     int addTextAnnotation(double x, double y, const QString& content);
+    TextId addTextAnnotation(const TextAnnotation& ann);
     int textAnnotationCount() const;
     int addRxnArrow(double x1, double y1, double x2, double y2);
     int rxnArrowCount() const;
@@ -296,7 +301,10 @@ public:
     QList<TextId> textAnnotationIds() const;
     QList<ImageId> imageIds() const;
     bool textAnnotationContent(TextId id, double& x, double& y, QString& content, bool& bold, bool& italic) const;
+    bool textAnnotation(TextId id, TextAnnotation& out) const;
     bool setTextAnnotation(TextId id, const QString& content, bool bold, bool italic);
+    bool setTextAnnotation(TextId id, const TextAnnotation& ann);
+    bool setTextAnnotationPos(TextId id, double x, double y);
     bool imageData(ImageId id, double& x, double& y, double& w, double& h, QByteArray& pngData) const;
     bool rxnArrowEndpoints(RxnArrowId id, double& x1, double& y1, double& x2, double& y2) const;
     bool setRxnArrowEndpoints(RxnArrowId id, double x1, double y1, double x2, double y2);
@@ -404,6 +412,7 @@ public:
     // Indigo's own "0 if not a stereocenter" convention for these two calls.
     int stereocenterType(AtomId id) const;      // 0, or INDIGO_ABS/OR/AND/EITHER (indigo.h)
     int stereocenterGroup(AtomId id) const;     // AND/OR group number
+    bool setStereocenterGroup(AtomId id, int indigoType, int group = 0);
     int bondStereoDirection(BondId id) const;   // 0, or INDIGO_UP/DOWN/EITHER/CIS/TRANS
 
     // Semantic wedge/hash/either direction, independent of BOTH numeric encodings this feature
@@ -457,6 +466,13 @@ public:
     int atomCipDescriptor(AtomId id) const;
     // All atoms from one CIP run. Use this rather than the per-atom accessor in a loop.
     QHash<AtomId, int> allAtomCipDescriptors() const;
+    // CIP descriptors for the given atoms only. Every other atom is dropped before the CIP run,
+    // so pass whole connected components (CIP of an atom depends only on its own component).
+    // The snapshot overload reads a snapshot of this molecule without restoring it.
+    // When outRefused is non-null, it is set to true if the CIP ranking budget refused computation.
+    QHash<AtomId, int> atomCipDescriptorsFor(const QSet<AtomId>& atoms, bool* outRefused = nullptr) const;
+    QHash<AtomId, int> atomCipDescriptorsFor(const MoleculeSnapshot& snap, const QSet<AtomId>& atoms,
+                                             bool* outRefused = nullptr) const;
     QMap<BondId, QString> allBondCipLabels() const;
 
     int addDataSGroup(const QList<AtomId>& atoms, const QString& description, const QString& data);

@@ -122,6 +122,27 @@ private:
     static void invertWrapper(BiopolymerEditCommand* cmd, DocumentState& doc);
 };
 
+// ========== Preview / Commit Token ==========
+
+struct BiopolymerEditToken {
+    bool valid = false;
+    quint64 editRevision = 0;
+    quint64 chemistryRevision = 0;
+    BiopolymerIdCounters idHighWater;
+
+    bool matches(const DocumentState& doc) const;
+};
+
+struct BiopolymerEditPreview {
+    bool valid = false;
+    QString errorMessage;
+    QString summary;
+    BiopolymerEditToken token;
+    int chainId = -1;
+    QList<int> affectedResidueIds;
+    int netResidueDelta = 0;
+};
+
 // ========== Biopolymer State Mutator ==========
 
 // High-level interface for creating biopolymer edit commands.
@@ -130,6 +151,23 @@ class BiopolymerStateMutator {
 public:
     BiopolymerStateMutator(DocumentState& doc);
     ~BiopolymerStateMutator();
+
+    // Shared preview/commit token helpers
+    BiopolymerEditToken captureToken() const;
+    BiopolymerEditPreview previewInsertResidue(int chainId, int insertPosition1Based, const QString& symbol) const;
+    BiopolymerEditPreview previewReplaceResidueRange(int chainId, int startPosition1Based, int endPosition1Based,
+                                                     const QStringList& newSymbols) const;
+    BiopolymerEditPreview previewDeleteResidueRange(int chainId, int startPosition1Based, int endPosition1Based) const;
+    BiopolymerEditPreview previewRemoveChain(int chainId) const;
+
+    std::pair<EditCommand, int> commitInsertResidue(const BiopolymerEditToken& token, int chainId,
+                                                    int insertPosition1Based, const QString& symbol);
+    std::pair<EditCommand, QList<int>> commitReplaceResidueRange(const BiopolymerEditToken& token, int chainId,
+                                                                 int startPosition1Based, int endPosition1Based,
+                                                                 const QStringList& newSymbols);
+    EditCommand commitDeleteResidueRange(const BiopolymerEditToken& token, int chainId,
+                                         int startPosition1Based, int endPosition1Based);
+    EditCommand commitRemoveChain(const BiopolymerEditToken& token, int chainId);
     
     // Chain operations
     
@@ -161,6 +199,11 @@ public:
     
     // Replace a residue
     EditCommand replaceResidue(int residueId, const QString& newSymbol);
+
+    // Replace a 1-based inclusive range of residues with fresh ResidueIds above HWM
+    std::pair<EditCommand, QList<int>> replaceResidueRange(int chainId, int startPosition1Based,
+                                                           int endPosition1Based,
+                                                           const QStringList& newSymbols);
     
     // Delete a residue
     EditCommand deleteResidue(int residueId);

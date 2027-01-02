@@ -69,6 +69,11 @@ public:
     // Clear the scene
     void clear();
 
+    // Middle of an atom's map number / enhanced-stereo group marker, as an offset in points
+    // from the atom (y down). Public so tests can check placement against the bonds.
+    QPointF mapNumberOffsetPt(const AtomPrim& atom) const;
+    QPointF stereoLabelOffsetPt(const AtomPrim& atom) const;
+
 private:
     // Helper to create a QFont with the requested family
     QFont createFont(const QString& family, int pointSize, bool bold = false) const;
@@ -81,8 +86,9 @@ private:
                    const QString& text, Qt::Alignment align,
                    const QPointF& offsetPt = QPointF()) const;
 
-    // Middle of an atom's map number, as an offset in points from the atom.
-    QPointF mapNumberOffsetPt(const AtomPrim& atom) const;
+    // Directions (radians, model coordinates) of the bonds at an atom.
+    QList<double> bondAnglesAt(const AtomPrim& atom) const;
+    void paintStereoGroupLabel(QPainter* painter, const AtomPrim& atom, bool monochrome) const;
 
     // Helper for bond rendering
     QPointF computeDoubleBondOffset(const QPointF& start, const QPointF& end, double bondLength) const;

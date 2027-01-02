@@ -89,13 +89,24 @@ struct ExtendedConnectionStoreImpl : public AbstractExtendedConnectionStore {
             }
         }
     }
+
+    int nextExtendedConnectionId() const override {
+        return m_nextExtendedConnectionId;
+    }
+
+    void clampNextExtendedConnectionId(int minNextId) override {
+        m_nextExtendedConnectionId = std::max(m_nextExtendedConnectionId, std::max(1, minNextId));
+    }
 };
 
 ExtendedConnectionStoreImpl& ensureStore(BiopolymerState& state) {
+    const int stateFloor = state.biopolymerIdCounters().nextExtendedConnectionId;
     if (auto* existing = dynamic_cast<ExtendedConnectionStoreImpl*>(state.extendedConnectionStore())) {
+        existing->clampNextExtendedConnectionId(stateFloor);
         return *existing;
     }
     auto created = std::make_unique<ExtendedConnectionStoreImpl>();
+    created->clampNextExtendedConnectionId(stateFloor);
     auto* raw = created.get();
     state.setExtendedConnectionStore(std::move(created));
     return *raw;
@@ -323,6 +334,9 @@ BiopolymerCyclization& BiopolymerExtendedConnection::asCyclization() {
 ExtendedConnectionValidator::ExtendedConnectionValidator(const BiopolymerState& state)
     : m_state(state) {}
 
+ExtendedConnectionValidator::ExtendedConnectionValidator(const BiopolymerState& state, const EditableMolecule& molecule)
+    : m_state(state), m_molecule(&molecule) {}
+
 ExtendedConnectionValidator::~ExtendedConnectionValidator() = default;
 
 bool ExtendedConnectionValidator::validateDisulfide(const BiopolymerDisulfide& disulfide) const {
@@ -337,6 +351,17 @@ bool ExtendedConnectionValidator::validateDisulfide(const BiopolymerDisulfide& d
     
     if (!checkBondExistence(disulfide.bondId)) {
         return false;
+    }
+
+    if (m_molecule) {
+        AtomId a = -1, b = -1;
+        if (!m_molecule->bondEndpoints(disulfide.bondId, a, b)) return false;
+        const auto* r1 = m_state.residue(disulfide.residueId1);
+        const auto* r2 = m_state.residue(disulfide.residueId2);
+        if (!r1 || !r2) return false;
+        const bool match = (r1->ownedAtomIds.contains(a) && r2->ownedAtomIds.contains(b)) ||
+                           (r1->ownedAtomIds.contains(b) && r2->ownedAtomIds.contains(a));
+        if (!match) return false;
     }
     
     if (!areResiduesCompatibleForDisulfide(disulfide.residueId1, disulfide.residueId2)) {
@@ -367,6 +392,17 @@ bool ExtendedConnectionValidator::validateInterchain(const BiopolymerInterchainC
     
     if (!checkBondExistence(connection.bondId)) {
         return false;
+    }
+
+    if (m_molecule) {
+        AtomId a = -1, b = -1;
+        if (!m_molecule->bondEndpoints(connection.bondId, a, b)) return false;
+        const auto* r1 = m_state.residue(connection.residueId1);
+        const auto* r2 = m_state.residue(connection.residueId2);
+        if (!r1 || !r2) return false;
+        const bool match = (r1->ownedAtomIds.contains(a) && r2->ownedAtomIds.contains(b)) ||
+                           (r1->ownedAtomIds.contains(b) && r2->ownedAtomIds.contains(a));
+        if (!match) return false;
     }
     
     if (!areResiduesCompatibleForConnection(connection.residueId1, connection.residueId2)) {
@@ -706,15 +742,21 @@ bool ExtendedConnectionValidator::checkChainExistence(int chainId) const {
 }
 
 bool ExtendedConnectionValidator::checkAtomExistence(int atomId) const {
-    // For now, we can't check atom existence directly from BiopolymerState
-    // This would need access to the underlying molecule
-    return atomId >= 0;
+    if (atomId < 0) return false;
+    if (m_molecule) {
+        double x = 0.0, y = 0.0;
+        return m_molecule->atomPos(atomId, x, y);
+    }
+    return true;
 }
 
 bool ExtendedConnectionValidator::checkBondExistence(BondId bondId) const {
-    // For now, we can't check bond existence directly from BiopolymerState
-    // This would need access to the underlying molecule
-    return bondId >= 0;
+    if (bondId < 0) return false;
+    if (m_molecule) {
+        AtomId a = -1, b = -1;
+        return m_molecule->bondEndpoints(bondId, a, b);
+    }
+    return true;
 }
 
 bool ExtendedConnectionValidator::checkResidueType(int residueId, const QSet<QString>& allowedTypes) const {
@@ -1217,6 +1259,9 @@ int ExtendedConnectionManager::addExtendedConnection(const BiopolymerExtendedCon
         connectionId = allocateExtendedConnectionId();
     } else {
         s.m_nextExtendedConnectionId = std::max(s.m_nextExtendedConnectionId, connectionId + 1);
+        BiopolymerIdCounters floor = m_state.biopolymerIdCounters();
+        floor.nextExtendedConnectionId = s.m_nextExtendedConnectionId;
+        m_state.clampIdCounters(floor);
     }
     BiopolymerExtendedConnection newConnection = connection;
     newConnection.id = connectionId;
@@ -1403,7 +1448,8 @@ int ExtendedConnectionManager::allocateCyclizationId() {
 }
 
 int ExtendedConnectionManager::allocateExtendedConnectionId() {
-    return ensureStore(m_state).m_nextExtendedConnectionId++;
+    ensureStore(m_state);
+    return m_state.allocateExtendedConnectionId();
 }
 
 int ExtendedConnectionManager::nextDisulfideId() const {

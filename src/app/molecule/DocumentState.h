@@ -15,7 +15,7 @@
 // undo/redo.
 
 #include "EditableMolecule.h"
-#include "BiopolymerSequenceView.h"
+#include "StructureScope.h"
 #include "BiopolymerState.h"
 #include "BiopolymerImportSession.h"
 #include "TemplateLibrary.h"
@@ -25,6 +25,9 @@
 #include "DrawingStyle.h"
 #include "PageSettings.h"
 #include <QJsonObject>
+#include <QVariantMap>
+#include <memory>
+#include <optional>
 #include <vector>
 
 // Forward declaration for workspace (circular dependency)
@@ -204,16 +207,6 @@ public:
     // docs/superpowers/specs/2026-08-04-clear-canvas-load-benzene-cpp-design.md.
     void loadBenzene();
 
-    // src/worker/70-biopolymer.js's 4 functions, ported via BiopolymerSequenceView (sub-project
-    // 6d). None are undoable -- the real functions have no makeCmd/executeCommand either. See
-    // docs/superpowers/specs/2026-08-04-biopolymer-sequence-view-cpp-design.md.
-    void buildBioSequenceView(const QString& sequenceText, const QString& seqType);
-    void addBioMonomer(const QString& symbol, const QString& seqType = QString());
-    void deleteBioMonomer(int id);
-    QList<BioMonomer> bioMonomers() const;
-    QList<BioBond> bioBonds() const;
-    QString bioSeqType() const;
-
     // ========== Biopolymer State (M0-M7) ==========
     // New biopolymer editing system with explicit residue-to-atom mappings.
     // These methods provide access to the document-owned BiopolymerState.
@@ -221,10 +214,13 @@ public:
     // Access the biopolymer state
     BiopolymerState& biopolymerState();
     const BiopolymerState& biopolymerState() const;
-    
-    // Access the biopolymer sequence view
-    BiopolymerSequenceView& bioView();
-    const BiopolymerSequenceView& bioView() const;
+    BiopolymerIdCounters biopolymerIdHighWater() const { return m_bioIdHighWater; }
+    void syncAndClampBiopolymerHighWater();
+    void setBiopolymerStateAuthoritative(const BiopolymerState& state);
+    bool importBiopolymerReplace(const BiopolymerImportSession& session, QString* outError = nullptr);
+    bool applyBiopolymerPayloadReplace(const QJsonObject& payload, QString* outError = nullptr);
+    bool importBiopolymerReplace(const QString& text, const QString& format = QString(),
+                                 const ImportOptions& options = {}, QString* outError = nullptr);
     
     // Access the biopolymer workspace (synchronized view manager)
     // Note: Workspace is not owned by DocumentState, caller must manage lifetime
@@ -251,10 +247,6 @@ public:
     // Import biopolymer from text (Open as new document)
     // Returns true if import succeeded
     bool importBiopolymerAsNew(const QString& sourceText, const QString& format = QString());
-    
-    // Import biopolymer from text (Replace current document)
-    // Returns true if import succeeded, restores previous state on failure
-    bool importBiopolymerReplace(const QString& sourceText, const QString& format = QString());
     
     // Import biopolymer from text with options
     bool importBiopolymerAsNew(const QString& sourceText, const ImportOptions& options,
@@ -305,6 +297,10 @@ public:
     
     // Replace a residue
     void replaceBiopolymerResidue(int residueId, const QString& newSymbol);
+
+    // Replace a 1-based inclusive range of residues (allocates fresh ResidueIds above HWM)
+    QList<int> replaceBiopolymerResidueRange(int chainId, int startPosition, int endPosition,
+                                             const QStringList& newSymbols);
     
     // Delete a residue
     void deleteBiopolymerResidue(int residueId);
@@ -441,6 +437,8 @@ public:
     // Document-level stereo-display toggle (50-reactions.js's setStereoFlags). Defaults type to
     // "abs" and groupId to 0 exactly like the real function's `type || 'abs', groupId || 0`.
     void setStereoFlags(const QString& type, int groupId);
+    bool invertStereo();
+    bool assignStereoGroup(const QString& groupKind, int groupNumber);
 
     // R-groups (50-reactions.js: addRGroup/deleteRGroup/setRGroupLogic/addRGroupMember/
     // removeRGroupMember). addRGroupMember reads the current selection's atoms, maps each to its
@@ -456,8 +454,55 @@ public:
     // (returns -1) on an empty or whitespace-only string, matching the real
     // `if (!plainStr || !String(plainStr).trim()) return`.
     TextId addText(const QString& plainStr, double x, double y, bool bold, bool italic);
+    TextId addText(const TextAnnotation& ann);
     void updateText(TextId id, const QString& plainStr, bool bold, bool italic);
+    void updateText(TextId id, const TextAnnotation& updated);
+    void setTextStyle(TextId id, const QVariantMap& patch);
+    void moveText(TextId id, double x, double y);
     void deleteText(TextId id);
+
+    static constexpr double placeMinX() { return kPlaceMinX; }
+    static constexpr double placeMaxX() { return kPlaceMaxX; }
+    static constexpr double placeMinY() { return kPlaceMinY; }
+    static constexpr double placeMaxY() { return kPlaceMaxY; }
+
+    enum class AnnotationKind { Name, Properties };
+    struct AnnotationItem {
+        QList<AtomId> atomIds;   // the structure this text belongs to
+        QString text;            // may contain '\n'
+        double width = 0;        // rendered width of the widest line, model units (measured at scale=1.0)
+        double lineHeight = 0;   // model units per line (measured at scale=1.0: 1.25 * fontPx / bondLength)
+    };
+    struct AnnotationLinkRemap {
+        QList<AtomId> oldAtomIds;
+        QList<AtomId> newAtomIds;
+    };
+    // Places or updates one text per item, all inside ONE EditCommand (affectsChemistry = false).
+    // Returns the text ids in item order (-1 for skipped items).
+    QList<TextId> placeStructureAnnotations(AnnotationKind kind, const QList<AnnotationItem>& items);
+    // Rewrites lastAtomIds of links overlapping each entry's oldAtomIds to newAtomIds (highest non-zero Jaccard).
+    void remapAnnotationLinks(const QList<AnnotationLinkRemap>& remaps);
+
+    // Replaces oldStructures with molfile translated to their pre-job centre(s) inside ONE EditCommand
+    // (preserving contracted S-groups and remapping salt-merged annotation links).
+    // Returns false (no command) on an empty or unreadable molfile.
+    bool spliceStructures(const QList<StructureInfo>& oldStructures, const QString& molfile);
+
+    struct CoordinateJob {
+        QList<AtomId> atomOrder;       // document atoms in molfile order
+        QStringList elements;          // atomSymbol per atomOrder entry, for mismatch fallback
+        QSet<AtomId> movable;          // atoms whose new coordinates are taken
+        QList<StructureInfo> recentre; // raw components (with rawAtomBBox) translated back to pre-job centre
+        double targetBondLength = 0.0; // > 0 for layout: rescale cleaned coords before re-centring
+    };
+    enum class CoordinateJobStatus { Ready, WholeDocFallback, EmptySelectionNoOp };
+    struct CoordinateJobBuild {
+        CoordinateJobStatus status = CoordinateJobStatus::WholeDocFallback;
+        CoordinateJob job;
+        bool isSelectionClean = false;
+    };
+    CoordinateJobBuild buildCoordinateJob(const QString& kind) const;
+    bool applyCoordinateJob(const CoordinateJob& job, const QString& molfile);
 
     // Bracket selection (50-reactions.js's addBracketSelection): bbox over the current
     // selection's atoms (and bond endpoints), padded by 0.8, pushed onto EditableMolecule's
@@ -534,6 +579,12 @@ public:
     // yields 3x from the original, not 6x. Ported exactly from the real code.
     void scaleSelectionLive(double factor, double anchorX, double anchorY);
     void commitScale();
+
+    // Clears move, rotate AND scale gesture state, committing whichever live
+    // transform is actually active without clobbering m_bioBeforeLiveDrag.
+    // DELIBERATE DEVIATION from 10-state.js, which resets only four move vars
+    // in undo() and nothing at all in redo().
+    void commitPendingLiveTransform();
 
     // Structure-cleanup commands ported from src/worker/20-edit.js:753-834. Both operate on
     // the current selection's atoms only (never rxn-arrows/pluses/etc, unlike commitMove/
@@ -658,6 +709,10 @@ public:
     // no-op-on-invalid-id convention and setMoleculeName's own unchanged-value guard).
     void renameSGroup(SGroupId id, const QString& newLabel);
 
+    // Analyzes the canvas reaction (salt-merged components, Hill formula, MW, charge,
+    // elemental & charge conservation across primary reaction arrow) as compact JSON.
+    QString analyzeReactionJson() const;
+
 private:
     // Shared placement-computation core for insertFunctionalGroup (commits) and
     // getFunctionalGroupPreview (read-only preview) -- everything insertFunctionalGroup used to
@@ -740,12 +795,6 @@ private:
                         double dx, double dy);
     void resetMoveDragState();
 
-    // Clears move, rotate AND scale gesture state. DELIBERATE DEVIATION from
-    // 10-state.js, which resets only four move vars in undo() and nothing at
-    // all in redo(): stale rotate/scale snapshot state surviving an undo lets a
-    // later live call re-apply a transform computed from positions the undo has
-    // already invalidated, corrupting coordinates. Called by undo() and redo().
-    void commitPendingLiveTransform();
     bool rollbackMove();
     bool rollbackRotate();
     bool rollbackScale();
@@ -792,9 +841,76 @@ private:
     double chooseEmptySide(double qax, double qay, double qbx, double qby, AtomId excludeA, AtomId excludeB,
                            double cursorX, double cursorY) const;
 
+    struct AnnotationLink {
+        TextId textId = -1;
+        AnnotationKind kind = AnnotationKind::Name;
+        QList<AtomId> lastAtomIds;
+        QPointF placedAt;
+    };
+    QList<AnnotationLink> m_annotationLinks; // memory only, not serialized
+
+    struct BiopolymerIncidentBond {
+        BondId bondId = -1;
+        AtomId neighbor = -1;
+        int order = 0;
+        bool operator==(const BiopolymerIncidentBond& o) const {
+            return bondId == o.bondId && neighbor == o.neighbor && order == o.order;
+        }
+    };
+    struct BiopolymerAtomChemRecord {
+        QString symbol;
+        int charge = 0;
+        int isotope = 0;
+        int radical = 0;
+        int explicitValence = 0;
+        int stereoType = 0;
+        int stereoGroup = 0;
+        QList<BiopolymerIncidentBond> incidentBonds;
+        bool operator==(const BiopolymerAtomChemRecord& o) const {
+            return symbol == o.symbol && charge == o.charge && isotope == o.isotope &&
+                   radical == o.radical && explicitValence == o.explicitValence &&
+                   stereoType == o.stereoType && stereoGroup == o.stereoGroup &&
+                   incidentBonds == o.incidentBonds;
+        }
+        bool operator!=(const BiopolymerAtomChemRecord& o) const { return !(*this == o); }
+    };
+    struct BiopolymerBondChemRecord {
+        AtomId a = -1;
+        AtomId b = -1;
+        int order = 0;
+        bool operator==(const BiopolymerBondChemRecord& o) const {
+            return a == o.a && b == o.b && order == o.order;
+        }
+        bool operator!=(const BiopolymerBondChemRecord& o) const { return !(*this == o); }
+    };
+    struct BiopolymerChemSnapshot {
+        QHash<AtomId, BiopolymerAtomChemRecord> atoms;
+        QHash<BondId, BiopolymerBondChemRecord> bonds;
+        QHash<BondId, int> stereoBondDirections;
+        QHash<AtomId, QPointF> positions;
+        QHash<AtomId, int> fragmentByAtom;
+        QHash<AtomId, BiopolymerAtomChemRecord> fragmentAtoms;
+    };
+    struct LiveDragBioBaseline {
+        BiopolymerState beforeBio;
+        BiopolymerChemSnapshot beforeChem;
+        std::shared_ptr<MoleculeSnapshot> beforeMolSnap;
+        LiveDragBioBaseline(const BiopolymerState& bio,
+                            BiopolymerChemSnapshot chem,
+                            std::shared_ptr<MoleculeSnapshot> molSnap)
+            : beforeBio(bio), beforeChem(std::move(chem)), beforeMolSnap(std::move(molSnap)) {}
+    };
+    BiopolymerChemSnapshot captureBiopolymerChemSnapshot() const;
+    void captureLiveDragBioBaselineIfNeeded();
+    bool reconcileBiopolymerAfterChemicalEdit(const BiopolymerState& beforeBio,
+                                              const BiopolymerChemSnapshot& beforeChem,
+                                              const std::shared_ptr<MoleculeSnapshot>& beforeMolSnap);
+
     EditableMolecule m_molecule;
-    BiopolymerSequenceView m_bioView;
     BiopolymerState m_biopolymerState;
+    BiopolymerIdCounters m_bioIdHighWater;
+    std::optional<LiveDragBioBaseline> m_bioBeforeLiveDrag;
+    std::optional<LiveDragBioBaseline> m_pendingCommittedLiveDragBio;
     BiopolymerWorkspace* m_bioWorkspace = nullptr;
     std::vector<EditCommand> m_history;
     int m_historyPointer = -1;

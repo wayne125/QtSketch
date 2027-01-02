@@ -62,7 +62,17 @@ struct SgroupPrim {
     AtomId attachAtomId;   // -1 if none
 };
 
-struct TextPrim { int id; double x, y; QString content; bool bold, italic; };
+struct TextPrim {
+    int id = 0;
+    double x = 0, y = 0;
+    QString content;
+    bool bold = false, italic = false;
+    bool underline = false;
+    QString fontFamily;
+    double fontSize = 0.0;
+    QString color;
+    QString align = QStringLiteral("left");
+};
 struct ImagePrim { int id; double x, y, w, h; QByteArray bitmap; };
 struct RxnArrowPrim {
     int id;

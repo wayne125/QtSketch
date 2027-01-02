@@ -22,6 +22,7 @@ Item {
     property alias similarityDialog: similarityDialog
     property alias ionizeDialog: ionizeDialog
     property alias inchiLoadDialog: inchiLoadDialog
+    property alias nameToStructureDialog: nameToStructureDialog
     property alias shortcutsDialog: shortcutsDialog
     property alias rgroupPerMoleculeResultsDialog: rgroupPerMoleculeResultsDialog
 
@@ -64,6 +65,11 @@ Item {
         property string inputText: ""
         property bool isBold: false
         property bool isItalic: false
+        property bool isUnderline: false
+        property string fontFamily: ""
+        property real fontSize: 0
+        property string textColor: ""
+        property string textAlign: "left"
 
         ColumnLayout {
             width: parent.width
@@ -91,6 +97,17 @@ Item {
                         restoreMode: Binding.RestoreNone
                     }
                     onToggled: textDialog.isItalic = checked
+                    implicitWidth: 32
+                }
+                Button {
+                    text: "U"
+                    font.underline: true
+                    checkable: true
+                    Binding on checked {
+                        value: textDialog.isUnderline
+                        restoreMode: Binding.RestoreNone
+                    }
+                    onToggled: textDialog.isUnderline = checked
                     implicitWidth: 32
                 }
             }
@@ -124,12 +141,34 @@ Item {
             const sk = (targetDocId >= 0 ? DocumentManager.documentFor(targetDocId) : null) || win.activeSketch
             if (!sk) return
             const content = textDialogInput.text.trim()
+            const style = {
+                bold: isBold,
+                italic: isItalic,
+                underline: isUnderline,
+                color: textColor,
+                align: textAlign || "left"
+            }
+            if (textId >= 0 || fontFamily.length > 0) style.fontFamily = fontFamily
+            if (textId >= 0 || fontSize > 0) style.fontSize = fontSize
             if (textId >= 0) {
-                if (content.length > 0) sk.updateText(textId, content, isBold, isItalic)
+                if (content.length > 0) sk.updateTextStyled(textId, content, style)
                 else sk.deleteText(textId)
             } else if (content.length > 0) {
-                sk.addText(content, chemX, chemY, isBold, isItalic)
+                sk.addTextStyled(content, chemX, chemY, style)
             }
+        }
+        onClosed: {
+            textId = -1
+            chemX = 0
+            chemY = 0
+            inputText = ""
+            isBold = false
+            isItalic = false
+            isUnderline = false
+            fontFamily = ""
+            fontSize = 0
+            textColor = ""
+            textAlign = "left"
         }
     }
 
@@ -238,7 +277,7 @@ Item {
 
     TaskDialog {
         id: ionizeDialog
-        title: "Ionize at pH"
+        title: "Ionize at pH" + (Selection.hasChemistry(win.activeSketch) ? " (selection)" : "")
         standardButtons: Dialog.Ok | Dialog.Cancel
         width: Theme.dialogWidthSmall
 
@@ -254,7 +293,7 @@ Item {
         onAccepted: {
             // Accept a comma decimal separator ("7,4").
             const pH = parseFloat(ionizePhInput.text.replace(",", "."))
-            if (!isNaN(pH) && win.activeSketch && win.beginJob()) {
+            if (!isNaN(pH) && win.activeSketch && !win.refuseIfBusy()) {
                 win.pendingIonizePh = pH
                 win.activeSketch.requestSerialize("ionize")
             }
@@ -306,6 +345,55 @@ Item {
                 win._loadInputLabel = "Load from InChI"
                 win.tagAsync("load_input")
                 win.indigoSvc.layout(txt)
+            }
+        }
+    }
+
+    TaskDialog {
+        id: nameToStructureDialog
+        title: "Name \u2192 Structure"
+        standardButtons: Dialog.Ok | Dialog.Cancel
+        width: Theme.dialogWidthMedium
+
+        ColumnLayout {
+            width: parent.width
+            spacing: 8
+
+            TextField {
+                id: nameToStructureInput
+                Layout.fillWidth: true
+                placeholderText: "e.g. aspirin, THF, caffeine, heptane, or IUPAC name"
+                Keys.onReturnPressed: nameToStructureDialog.accept()
+            }
+
+            CheckBox {
+                id: pubchemFallbackCheck
+                text: "Allow online PubChem lookup if offline parser cannot resolve"
+                checked: !!(win && win.uiSettings && win.uiSettings.allowPubChemNameLookup)
+                onToggled: if (win && win.uiSettings) win.uiSettings.allowPubChemNameLookup = checked
+            }
+
+            Text {
+                Layout.fillWidth: true
+                textFormat: Text.PlainText
+                wrapMode: Text.WordWrap
+                text: "Checks the bundled offline dictionary and Indigo name parser first. When enabled above, unresolved names are sent to pubchem.ncbi.nlm.nih.gov over HTTPS."
+                color: Theme.textSecondary
+                font.pixelSize: Theme.fontSizeCaption
+            }
+        }
+
+        onOpened: {
+            nameToStructureInput.text = ""
+            if (win && win.uiSettings) pubchemFallbackCheck.checked = win.uiSettings.allowPubChemNameLookup
+            nameToStructureInput.forceActiveFocus()
+        }
+        onAccepted: {
+            const name = nameToStructureInput.text.trim()
+            if (name && win.beginJob()) {
+                win._loadInputLabel = "Name \u2192 Structure"
+                win.tagAsync("load_input")
+                win.indigoSvc.resolveNameToStructure(name, pubchemFallbackCheck.checked)
             }
         }
     }

@@ -992,31 +992,11 @@ QList<QString> ModificationManager::validateAll() const {
 // ========== Crosslink Management ==========
 
 bool ModificationManager::addDisulfideBond(int residueId1, int residueId2) {
-    const BiopolymerResidue* residue1 = m_state.residue(residueId1);
-    const BiopolymerResidue* residue2 = m_state.residue(residueId2);
-    
-    if (!residue1 || !residue2) {
-        return false;
-    }
-    
-    // Check if both residues are cysteine
-    if (residue1->identity.symbol != "C" && residue1->identity.symbol.toUpper() != "CYS") {
-        return false;
-    }
-    if (residue2->identity.symbol != "C" && residue2->identity.symbol.toUpper() != "CYS") {
-        return false;
-    }
-    
-    // Check if already connected
-    if (hasDisulfideBond(residueId1, residueId2)) {
-        return false;
-    }
-    
-    // Add the modification
-    int modId = nextModificationId();
-    BiopolymerModification mod = BiopolymerModification::createDisulfide(modId, residueId1, residueId2);
-    
-    return addModification(mod);
+    // Quarantined for Release 1 (M6): metadata-only disulfide edits must not run
+    // without atomic chemical S-S bond creation, undo/redo, and persistence.
+    Q_UNUSED(residueId1);
+    Q_UNUSED(residueId2);
+    return false;
 }
 
 bool ModificationManager::removeDisulfideBond(int residueId1, int residueId2) {

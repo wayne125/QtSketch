@@ -77,7 +77,11 @@ def toolpanel_has_no_text_icons():
     require('glyph: "S&S"' not in src)
 
 
-NEW_ICONS = ["select-ring.svg", "select-chain.svg", "text-numbering.svg", "pyridine.svg", "salts-solvents.svg"]
+NEW_ICONS = [
+    "select-ring.svg", "select-chain.svg", "text-numbering.svg", "pyridine.svg", "salts-solvents.svg",
+    "align.svg", "distribute.svg", "iupac-name.svg", "name-to-structure.svg", "tautomers.svg",
+    "invert-stereo.svg", "stereo-group.svg", "stereoisomers.svg", "check-balance.svg", "stoichiometry-table.svg",
+]
 
 
 @rule
@@ -114,9 +118,13 @@ def status_bar_not_monospace():
 
 
 @rule
-def no_settings_in_toolbar():
-    tb = read("MainToolbar.qml")
-    require("letterSpacing" not in tb and "pageSizeCombo" not in tb and "stereoFlagsCombo" not in tb)
+def document_settings_and_iupac_in_ribbon():
+    rb = read("RibbonBar.qml")
+    pp = read("PropertyPanel.qml")
+    for token in ("drawingStyleCombo", "stereoFlagCombo", "pageSizeCombo", '"iupac_name"'):
+        require(token in rb, f"missing {token} in RibbonBar.qml")
+    for token in ("drawingStyleCombo", "stereoFlagCombo", "pageSizeCombo", "IUPAC Name (beta)"):
+        require(token not in pp, f"stale {token} still in PropertyPanel.qml")
     require("pageSizeCombo" not in read("MainWindow.qml"))
 
 
@@ -185,6 +193,49 @@ def copy_as_image_uses_the_export_renderer():
     require("RenderScene scene" in read("src/v8_process.cpp").split("bool V8Process::copyAsImage()")[1])
 
 
+def qml_enclosing_block(src, marker):
+    """Text of the QML object block enclosing `marker`."""
+    idx = src.index(marker)
+    depth = 0
+    start = -1
+    for j in range(idx - 1, -1, -1):
+        c = src[j]
+        if c == "}":
+            depth += 1
+        elif c == "{":
+            if depth == 0:
+                start = j
+                break
+            depth -= 1
+    require(start >= 0, f"no enclosing block for {marker}")
+    depth = 0
+    for j in range(start, len(src)):
+        depth += {"{": 1, "}": -1}.get(src[j], 0)
+        if depth == 0:
+            return src[start:j + 1]
+    raise AssertionError(f"unclosed enclosing block for {marker}")
+
+
+@rule
+def ribbon_focus_and_popup_accessibility():
+    rb = read("RibbonBar.qml")
+    popup = qml_enclosing_block(rb, "id: filePopup")
+    require("focus: true" in popup, "filePopup must set focus: true so Escape closes it")
+    for btn_id in ("id: fileTabBtn", "id: tabBtn", "id: overflowBtn", "id: collapseBtn"):
+        block = qml_enclosing_block(rb, btn_id)
+        require("FocusRing {" in block, f"{btn_id} missing FocusRing")
+
+
+@rule
+def left_rail_flyouts_not_covered_by_scrollbar():
+    win = read("MainWindow.qml")
+    rail = qml_enclosing_block(win, "id: leftRailScroll")
+    require("leftRailVBar.visible ? leftRailVBar.width : 0" in rail,
+            "leftRailScroll must reserve a right gutter for leftRailVBar when visible")
+    flyout = read("components/FlyoutToolButton.qml")
+    require("id: cornerMouse" in flyout, "FlyoutToolButton.qml must define dedicated cornerMouse hit zone")
+
+
 @rule
 def tool_labels_cover_all_palette_tools():
     labels_js = read("js/ToolLabels.js")
@@ -197,13 +248,77 @@ def tool_labels_cover_all_palette_tools():
             require(tool_id in declared, f"{qml} tool {tool_id!r} missing from js/ToolLabels.js")
 
 
+@rule
+def canvas_text_editing_and_formatting_wired():
+    cc = read("ChemCanvas.qml")
+    for token in ("InlineTextEditor {", "TextFormatBar {", "selectedTextId", "startInlineTextEdit(", "moveText("):
+        require(token in cc, f"missing {token} in ChemCanvas.qml")
+    rb = read("RibbonBar.qml")
+    for token in ("ribbonFontFamilyCombo", "ribbonFontSizeCombo"):
+        require(token in rb, f"missing {token} in RibbonBar.qml")
+    mw = read("MainWindow.qml")
+    require("isEditingText" in mw and "selectedTextId" in mw, "MainWindow.qml must guard Ctrl+B/Ctrl+I when editing/selecting text")
+
+
+@rule
+def fluent_ribbon_modes_and_split_buttons_wired():
+    rb = read("RibbonBar.qml")
+    for token in ("property string ribbonMode", '"classic"', '"simplified"', '"minimized"', "isSplit: true", '"A+"', '"\\u03A9"'):
+        require(token in rb, f"missing {token} in RibbonBar.qml")
+    require("Layout.preferredHeight: implicitHeight" in rb, "RibbonBar root must bind Layout.preferredHeight to implicitHeight")
+    tab_block = qml_enclosing_block(rb, "id: tabStrip")
+    card_block = qml_enclosing_block(rb, "id: cardWrapper")
+    require("anchors {" in tab_block and "anchors {" in card_block, "tabStrip and cardWrapper must use anchored layout (no ColumnLayout height override)")
+    for rel in all_qml_files():
+        require(not re.search(r"pixelSize\s*:\s*[^;\r\n}]*\b\d+\.\d+\b", read(rel)),
+                f"fractional font.pixelSize literal in {rel} (QML requires int)")
+
+
+@rule
+def biopolymer_m4_workspace_and_m6_quarantine():
+    seq_view_path = os.path.join(ROOT, "BiopolymerSequenceView.qml")
+    require(not os.path.exists(seq_view_path), "BiopolymerSequenceView.qml must be retired")
+    mw = read("MainWindow.qml")
+    require("BiopolymerSequenceView" not in mw and "biopolymerSeqView" not in mw,
+            "MainWindow.qml still references retired BiopolymerSequenceView")
+    require(os.path.exists(os.path.join(ROOT, "BiopolymerWorkspacePane.qml")),
+            "BiopolymerWorkspacePane.qml missing")
+    require(os.path.exists(os.path.join(ROOT, "components", "BiopolymerImportExportDrawer.qml")),
+            "components/BiopolymerImportExportDrawer.qml missing")
+    require("BiopolymerWorkspacePane {" in mw,
+            "BiopolymerWorkspacePane must be instantiated in MainWindow.qml")
+    pane = read("BiopolymerWorkspacePane.qml")
+    for token in ("FocusRing {", "reuseItems: true", "BiopolymerUi.isSameRowAdjacent"):
+        require(token in pane, f"missing {token} in BiopolymerWorkspacePane.qml")
+    for label in ("Terminals", "Mods", "S-S"):
+        require(re.search(rf'text:\s*"{re.escape(label)}"[^\r\n}}]*enabled:\s*false[ \t]*(?:[;\r\n}}]|$)', pane),
+                f"M6 control {label!r} must remain disabled in Release 1")
+    drawer = read("components/BiopolymerImportExportDrawer.qml")
+    for token in ('"Schematic SVG"', '"Schematic PDF"'):
+        require(token in drawer, f"missing {token} in components/BiopolymerImportExportDrawer.qml")
+    for token in ("Theme.effectiveDurationFast", "Theme.selectionFeedbackDuration"):
+        require(token in pane, f"missing {token} in BiopolymerWorkspacePane.qml")
+    mw = read("MainWindow.qml")
+    require("flushPendingCanvasEdits(" in mw, "MainWindow.qml missing flushPendingCanvasEdits")
+    cp = read("CommandPalette.qml")
+    require("window.setRibbonMode(" in cp, "CommandPalette.qml must use window.setRibbonMode")
+    cc = read("ChemCanvas.qml")
+    require(re.search(r"if\s*\([^)]*movingImage\s*\|\|\s*movingText\s*\)\s*return", cc),
+            "ChemCanvas.qml onWheel must block zoom during movingText")
+    sp = read("StoichiometryPanel.qml")
+    require(sp.count("property bool _edited: false") >= 3,
+            "StoichiometryPanel.qml numeric editors must track _edited before committing")
+    require('enabled: rowRect.role !== "Product"\n' not in sp.split("// mmol")[0],
+            "StoichiometryPanel.qml Product equivField must remain enabled")
+
+
 def main():
     failed = 0
     for fn in RULES:
         try:
             fn()
             print(f"PASS {fn.__name__}")
-        except Exception as e:
+        except (AssertionError, OSError, ValueError, re.error) as e:
             print(f"FAIL {fn.__name__} - {e}")
             failed += 1
     return 1 if failed else 0

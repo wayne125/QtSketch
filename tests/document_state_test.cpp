@@ -6,11 +6,16 @@
 #include "app/molecule/SelectionState.h"
 #include "app/molecule/EditCommand.h"
 #include "app/molecule/DocumentState.h"
+#include "app/molecule/IndigoMonomerAdapter.h"
+#include "app/molecule/RenderPrimitives.h"
 #include "app/molecule/ProjectFile.h"
+#include "app/molecule/ReactionAnalysis.h"
 #include "app/molecule/TemplateLibrary.h"
 #include "indigo.h"
 #include <QFile>
 #include <QDir>
+#include <QJsonDocument>
+#include <QJsonArray>
 #include <QJsonObject>
 
 static int g_pass = 0, g_fail = 0;
@@ -3203,25 +3208,22 @@ static void test_loadBenzene() {
 }
 
 static void test_documentStateBioSequenceViewForwarding() {
-    std::printf("--- Test: DocumentState biopolymer sequence view forwarding ---\n");
+    std::printf("--- Test: M4 distinct Peptide + DNA chains (no A|GT concatenation) ---\n");
     DocumentState doc;
-    bool undoBefore = doc.canUndo();
-    bool dirtyBefore = doc.isDirty();
-
-    doc.buildBioSequenceView(QStringLiteral("ACDE"), QStringLiteral("PEPTIDE"));
-    CHECK(doc.bioMonomers().size() == 4, "buildBioSequenceView forwards correctly");
-    CHECK(doc.bioSeqType() == QStringLiteral("PEPTIDE"), "bioSeqType forwards correctly");
-
-    doc.addBioMonomer(QStringLiteral("F"));
-    CHECK(doc.bioMonomers().size() == 5, "addBioMonomer forwards correctly");
-    CHECK(doc.bioBonds().size() == 4, "bioBonds forwards correctly");
-
-    int lastId = doc.bioMonomers().last().id;
-    doc.deleteBioMonomer(lastId);
-    CHECK(doc.bioMonomers().size() == 4, "deleteBioMonomer forwards correctly");
-
-    CHECK(doc.canUndo() == undoBefore, "none of these calls pushed a history entry");
-    CHECK(doc.isDirty() == dirtyBefore, "none of these calls changed dirty state");
+    const IndigoMonomerAdapter adapter;
+    BiopolymerState bio;
+    ChainExpansionOptions pOpts; pOpts.chainName = QStringLiteral("Pep"); pOpts.centerX = 0.0;
+    ChainExpansionOptions dOpts; dOpts.chainName = QStringLiteral("Dna"); dOpts.centerX = 25.0;
+    const auto pRes = adapter.expandChain(doc.molecule(), bio, PolymerType::Peptide, {QStringLiteral("A")}, pOpts);
+    const auto dRes = adapter.expandChain(doc.molecule(), bio, PolymerType::DNA, {QStringLiteral("G"), QStringLiteral("T")}, dOpts);
+    CHECK(pRes.success && dRes.success, "mixed Peptide + DNA chains expand cleanly");
+    doc.setBiopolymerStateAuthoritative(bio);
+    CHECK(doc.biopolymerChainIds().size() == 2, "two distinct chains stored");
+    CHECK(doc.biopolymerChain(pRes.chainId)->polymerType == PolymerType::Peptide, "chain 1 remains Peptide");
+    CHECK(doc.biopolymerChain(dRes.chainId)->polymerType == PolymerType::DNA, "chain 2 remains DNA");
+    CHECK(doc.biopolymerResidueIdsInChain(pRes.chainId).size() == 1 &&
+              doc.biopolymerResidueIdsInChain(dRes.chainId).size() == 2,
+          "chains stay separate with no A|GT string concatenation");
 }
 
 static void test_setMoleculeName() {
@@ -5670,6 +5672,1795 @@ static void test_sweep7Regressions() {
     }
 }
 
+static void test_annotationPlacedCentredBelow() {
+    DocumentState doc;
+    QList<AtomId> atoms = doc.molecule().addBenzeneRing(0.0, 0.0);
+    QRectF bbox = StructureScope::visibleAtomBBox(doc.molecule(), atoms);
+    double effBL = StructureScope::effectiveBondLength(doc.molecule(), doc.drawingStyle().bondLength);
+    QList<TextId> ids = doc.placeStructureAnnotations(DocumentState::AnnotationKind::Name,
+        {{atoms, QStringLiteral("benzene"), 2.0, 0.4}});
+    CHECK(ids.size() == 1 && ids[0] >= 0, "annotationPlacedCentredBelow: created");
+    double x = 0, y = 0; QString c; bool b = false, it = false;
+    doc.molecule().textAnnotationContent(ids[0], x, y, c, b, it);
+    CHECK(std::abs(x - (bbox.center().x() - 1.0)) < 1e-9, "annotationPlacedCentredBelow: centred x");
+    CHECK(std::abs(y - (bbox.bottom() + effBL + 0.5 * 0.4)) < 1e-9, "annotationPlacedCentredBelow: slot1 y");
+    CHECK(c == QStringLiteral("benzene"), "annotationPlacedCentredBelow: content");
+}
+
+static void test_annotationReplacesNotStacks() {
+    DocumentState doc;
+    QList<AtomId> atoms = doc.molecule().addBenzeneRing(0.0, 0.0);
+    doc.placeStructureAnnotations(DocumentState::AnnotationKind::Name, {{atoms, QStringLiteral("first"), 2.0, 0.4}});
+    doc.placeStructureAnnotations(DocumentState::AnnotationKind::Name, {{atoms, QStringLiteral("second"), 2.0, 0.4}});
+    QList<TextId> all = doc.molecule().textAnnotationIds();
+    CHECK(all.size() == 1, "annotationReplacesNotStacks: single text");
+    double x = 0, y = 0; QString c; bool b = false, it = false;
+    doc.molecule().textAnnotationContent(all[0], x, y, c, b, it);
+    CHECK(c == QStringLiteral("second"), "annotationReplacesNotStacks: updated content");
+}
+
+static void test_annotationSurvivesAtomAdd() {
+    DocumentState doc;
+    QList<AtomId> atoms = doc.molecule().addBenzeneRing(0.0, 0.0);
+    doc.placeStructureAnnotations(DocumentState::AnnotationKind::Name, {{atoms, QStringLiteral("benzene"), 2.0, 0.4}});
+    AtomId me = doc.molecule().addAtom(QStringLiteral("C"), 3.0, 0.0);
+    doc.molecule().addBond(atoms[0], me, 1);
+    atoms.append(me);
+    doc.placeStructureAnnotations(DocumentState::AnnotationKind::Name, {{atoms, QStringLiteral("toluene"), 2.0, 0.4}});
+    QList<TextId> all = doc.molecule().textAnnotationIds();
+    CHECK(all.size() == 1, "annotationSurvivesAtomAdd: still single text");
+    double x = 0, y = 0; QString c; bool b = false, it = false;
+    doc.molecule().textAnnotationContent(all[0], x, y, c, b, it);
+    CHECK(c == QStringLiteral("toluene"), "annotationSurvivesAtomAdd: updated to toluene");
+}
+
+static void test_annotationRecreatedAfterUserDelete() {
+    DocumentState doc;
+    QList<AtomId> atoms = doc.molecule().addBenzeneRing(0.0, 0.0);
+    QList<TextId> ids = doc.placeStructureAnnotations(DocumentState::AnnotationKind::Name, {{atoms, QStringLiteral("first"), 2.0, 0.4}});
+    doc.deleteText(ids[0]);
+    CHECK(doc.molecule().textAnnotationIds().isEmpty(), "annotationRecreatedAfterUserDelete: deleted");
+    QList<TextId> ids2 = doc.placeStructureAnnotations(DocumentState::AnnotationKind::Name, {{atoms, QStringLiteral("second"), 2.0, 0.4}});
+    CHECK(ids2.size() == 1 && ids2[0] >= 0 && doc.molecule().textAnnotationIds().size() == 1,
+          "annotationRecreatedAfterUserDelete: recreated single text");
+}
+
+static void test_annotationKeepsUserMovedPosition() {
+    DocumentState doc;
+    QList<AtomId> atoms = doc.molecule().addBenzeneRing(0.0, 0.0);
+    QList<TextId> ids = doc.placeStructureAnnotations(DocumentState::AnnotationKind::Name, {{atoms, QStringLiteral("first"), 2.0, 0.4}});
+    double x0 = 0, y0 = 0; QString c; bool b = false, it = false;
+    doc.molecule().textAnnotationContent(ids[0], x0, y0, c, b, it);
+    doc.moveText(ids[0], x0 + 3.0, y0 + 3.0);
+    doc.placeStructureAnnotations(DocumentState::AnnotationKind::Name, {{atoms, QStringLiteral("second"), 2.0, 0.4}});
+    double x1 = 0, y1 = 0;
+    doc.molecule().textAnnotationContent(ids[0], x1, y1, c, b, it);
+    CHECK(std::abs(x1 - (x0 + 3.0)) < 1e-9 && std::abs(y1 - (y0 + 3.0)) < 1e-9,
+          "annotationKeepsUserMovedPosition: position preserved");
+    CHECK(c == QStringLiteral("second"), "annotationKeepsUserMovedPosition: content updated");
+}
+
+static void test_copyThenGenerateShiftsProperties() {
+    DocumentState doc;
+    QList<AtomId> atoms = doc.molecule().addBenzeneRing(0.0, 0.0);
+    QList<TextId> pIds = doc.placeStructureAnnotations(DocumentState::AnnotationKind::Properties,
+        {{atoms, QStringLiteral("Formula: C6H6\nMW: 78.11"), 2.5, 0.4}});
+    double px0 = 0, py0 = 0; QString pc; bool pb = false, pi = false;
+    doc.molecule().textAnnotationContent(pIds[0], px0, py0, pc, pb, pi);
+
+    QList<TextId> nIds = doc.placeStructureAnnotations(DocumentState::AnnotationKind::Name,
+        {{atoms, QStringLiteral("benzene"), 2.0, 0.4}});
+    double nx = 0, ny = 0; QString nc; bool nb = false, ni = false;
+    doc.molecule().textAnnotationContent(nIds[0], nx, ny, nc, nb, ni);
+    double px1 = 0, py1 = 0;
+    doc.molecule().textAnnotationContent(pIds[0], px1, py1, pc, pb, pi);
+    CHECK(std::abs(ny - py0) < 1e-9, "copyThenGenerateShiftsProperties: name at slot 1");
+    CHECK(std::abs(py1 - (ny + 1 * 0.4 + 0.5 * 0.4)) < 1e-9, "copyThenGenerateShiftsProperties: props at slot 2");
+
+    doc.undo();
+    CHECK(doc.molecule().textAnnotationIds().size() == 1, "copyThenGenerateShiftsProperties: undo removes name");
+    double pxUndo = 0, pyUndo = 0;
+    doc.molecule().textAnnotationContent(pIds[0], pxUndo, pyUndo, pc, pb, pi);
+    CHECK(std::abs(pyUndo - py0) < 1e-9, "copyThenGenerateShiftsProperties: undo restores props to slot 1");
+}
+
+static void test_generateAfterMovedNameAboveShiftsPropsAbove() {
+    DocumentState doc;
+    QList<AtomId> atoms = doc.molecule().addBenzeneRing(0.0, 0.0);
+    const QRectF bbox = StructureScope::visibleAtomBBox(doc.molecule(), atoms);
+
+    QList<TextId> nIds = doc.placeStructureAnnotations(DocumentState::AnnotationKind::Name,
+        {{atoms, QStringLiteral("benzene"), 2.0, 0.2}});
+    QList<TextId> pIds = doc.placeStructureAnnotations(DocumentState::AnnotationKind::Properties,
+        {{atoms, QStringLiteral("MW: 78.11"), 2.0, 0.2}});
+
+    const double movedNameY = bbox.top() - 0.5;
+    doc.moveText(nIds[0], 0.0, movedNameY);
+
+    doc.placeStructureAnnotations(DocumentState::AnnotationKind::Name,
+        {{atoms, QStringLiteral("benzene"), 2.0, 0.2}});
+
+    double px = 0.0, py = 0.0; QString pc; bool pb = false, pi = false;
+    doc.molecule().textAnnotationContent(pIds[0], px, py, pc, pb, pi);
+    CHECK(py + 0.2 <= movedNameY + 1e-6,
+          "generateAfterMovedNameAboveShiftsPropsAbove: props placed above moved name without overlapping structure");
+}
+
+static void test_copyThenGenerateUndoThenRegenerate() {
+    DocumentState doc;
+    QList<AtomId> atoms = doc.molecule().addBenzeneRing(0.0, 0.0);
+    QList<TextId> pIds = doc.placeStructureAnnotations(DocumentState::AnnotationKind::Properties,
+        {{atoms, QStringLiteral("MW: 78.11"), 2.0, 0.4}});
+    double px0 = 0, py0 = 0; QString pc; bool pb = false, pi = false;
+    doc.molecule().textAnnotationContent(pIds[0], px0, py0, pc, pb, pi);
+
+    doc.placeStructureAnnotations(DocumentState::AnnotationKind::Name, {{atoms, QStringLiteral("benzene"), 2.0, 0.4}});
+    doc.undo();
+    QList<TextId> nIds = doc.placeStructureAnnotations(DocumentState::AnnotationKind::Name,
+        {{atoms, QStringLiteral("benzene"), 2.0, 0.4}});
+    double nx = 0, ny = 0; QString nc; bool nb = false, ni = false;
+    doc.molecule().textAnnotationContent(nIds[0], nx, ny, nc, nb, ni);
+    double px2 = 0, py2 = 0;
+    doc.molecule().textAnnotationContent(pIds[0], px2, py2, pc, pb, pi);
+    CHECK(std::abs(py2 - (ny + 0.4 + 0.5 * 0.4)) < 1e-9,
+          "copyThenGenerateUndoThenRegenerate: props shifts cleanly to slot 2 after undo");
+}
+
+static void test_annotationBatchUndoRedo() {
+    DocumentState doc;
+    QList<AtomId> b1 = doc.molecule().addBenzeneRing(0.0, 0.0);
+    QList<AtomId> b2 = doc.molecule().addBenzeneRing(10.0, 0.0);
+    QList<TextId> ids = doc.placeStructureAnnotations(DocumentState::AnnotationKind::Name, {
+        {b1, QStringLiteral("left"), 1.0, 0.4},
+        {b2, QStringLiteral("right"), 1.0, 0.4}
+    });
+    CHECK(ids.size() == 2 && doc.molecule().textAnnotationIds().size() == 2, "annotationBatchUndoRedo: 2 created");
+    double x0 = 0, y0 = 0, x1 = 0, y1 = 0; QString c0, c1; bool bb = false, ii = false;
+    doc.molecule().textAnnotationContent(ids[0], x0, y0, c0, bb, ii);
+    doc.molecule().textAnnotationContent(ids[1], x1, y1, c1, bb, ii);
+
+    doc.undo();
+    CHECK(doc.molecule().textAnnotationIds().isEmpty(), "annotationBatchUndoRedo: undo removes both");
+    doc.redo();
+    CHECK(doc.molecule().textAnnotationIds().size() == 2, "annotationBatchUndoRedo: redo restores both");
+    double rx0 = 0, ry0 = 0, rx1 = 0, ry1 = 0; QString rc0, rc1;
+    CHECK(doc.molecule().textAnnotationContent(ids[0], rx0, ry0, rc0, bb, ii) &&
+          doc.molecule().textAnnotationContent(ids[1], rx1, ry1, rc1, bb, ii),
+          "annotationBatchUndoRedo: same text ids recreated");
+    CHECK(rc0 == c0 && rc1 == c1 && std::abs(rx0 - x0) < 1e-9 && std::abs(ry0 - y0) < 1e-9 &&
+          std::abs(rx1 - x1) < 1e-9 && std::abs(ry1 - y1) < 1e-9,
+          "annotationBatchUndoRedo: identical content and positions");
+
+    doc.placeStructureAnnotations(DocumentState::AnnotationKind::Name, {
+        {b1, QStringLiteral("left-2"), 1.0, 0.4},
+        {b2, QStringLiteral("right-2"), 1.0, 0.4}
+    });
+    CHECK(doc.molecule().textAnnotationIds().size() == 2, "annotationBatchUndoRedo: next placement updates in place");
+}
+
+static void test_annotationClampedAtPageBottom() {
+    DocumentState doc;
+    const double bottomTarget = DocumentState::placeMaxY() - 0.1;
+    AtomId a1 = doc.molecule().addAtom(QStringLiteral("C"), 0.0, bottomTarget - 1.5);
+    AtomId a2 = doc.molecule().addAtom(QStringLiteral("C"), 0.0, bottomTarget);
+    doc.molecule().addBond(a1, a2, 1);
+    const QList<AtomId> atoms = {a1, a2};
+    const QRectF bbox = StructureScope::visibleAtomBBox(doc.molecule(), atoms);
+    const double lh = 0.4;
+    const int lines = 2;
+    const double blockH = lines * lh;
+    QList<TextId> ids = doc.placeStructureAnnotations(DocumentState::AnnotationKind::Properties,
+        {{atoms, QStringLiteral("Formula: C2H6\nMW: 30.07"), 2.0, lh}});
+    double x = 0, y = 0; QString c; bool b = false, it = false;
+    doc.molecule().textAnnotationContent(ids[0], x, y, c, b, it);
+    CHECK(std::isfinite(x) && std::isfinite(y), "annotationClampedAtPageBottom: finite");
+    CHECK(y >= DocumentState::placeMinY() && y + blockH <= DocumentState::placeMaxY() + 1e-9,
+          "annotationClampedAtPageBottom: inside page bounds");
+    CHECK(y + blockH <= bbox.top() + 1e-9 || y >= bbox.bottom() - 1e-9,
+          "annotationClampedAtPageBottom: flipped above, no overlap with bbox");
+}
+
+static void test_annotationSurvivesWholeDocTransformPreserveExtensions() {
+    DocumentState doc;
+    QList<AtomId> oldAtoms = doc.molecule().addBenzeneRing(0.0, 0.0);
+    doc.placeStructureAnnotations(DocumentState::AnnotationKind::Name, {{oldAtoms, QStringLiteral("benzene"), 2.0, 0.4}});
+    StringResult mf = doc.molecule().toMolfile();
+    CHECK(mf.success, "annotationSurvivesWholeDocTransform: molfile ready");
+    CHECK(doc.deserializeMol(mf.value, false, /*preserveExtensions=*/true),
+          "annotationSurvivesWholeDocTransform: deserializeMol ok");
+    QList<AtomId> newAtoms = doc.molecule().atomIds();
+    doc.placeStructureAnnotations(DocumentState::AnnotationKind::Name, {{newAtoms, QStringLiteral("benzene-2"), 2.0, 0.4}});
+    CHECK(doc.molecule().textAnnotationIds().size() == 1,
+          "annotationSurvivesWholeDocTransform: updates in place without stacking");
+    doc.undo(); // undo name update
+    doc.undo(); // undo deserializeMol
+    doc.placeStructureAnnotations(DocumentState::AnnotationKind::Name, {{oldAtoms, QStringLiteral("benzene-orig"), 2.0, 0.4}});
+    CHECK(doc.molecule().textAnnotationIds().size() == 1,
+          "annotationSurvivesWholeDocTransform: undo restores links for original atoms");
+}
+
+static void test_annotationEmptyTextSkipped() {
+    DocumentState doc;
+    QList<AtomId> b1 = doc.molecule().addBenzeneRing(0.0, 0.0);
+    QList<AtomId> b2 = doc.molecule().addBenzeneRing(10.0, 0.0);
+    QList<TextId> ids = doc.placeStructureAnnotations(DocumentState::AnnotationKind::Name, {
+        {b1, QStringLiteral("   "), 1.0, 0.4},
+        {b2, QStringLiteral("right"), 1.0, 0.4}
+    });
+    CHECK(ids.size() == 2 && ids[0] == -1 && ids[1] >= 0, "annotationEmptyTextSkipped: returns -1 for empty");
+    CHECK(doc.molecule().textAnnotationIds().size() == 1, "annotationEmptyTextSkipped: only one text created");
+}
+
+static void test_spliceOneOfTwoStructures() {
+    DocumentState doc;
+    QList<AtomId> aAtoms = doc.molecule().addBenzeneRing(0.0, 0.0);
+    QList<AtomId> bAtoms = doc.molecule().addBenzeneRing(12.0, 0.0);
+    QHash<AtomId, QPointF> aOrig;
+    for (AtomId aid : aAtoms) {
+        double x = 0, y = 0; doc.molecule().atomPos(aid, x, y);
+        aOrig.insert(aid, QPointF(x, y));
+    }
+    auto structs = StructureScope::structures(doc.molecule(), doc.drawingStyle().bondLength);
+    CHECK(structs.size() == 2, "spliceOneOfTwoStructures: 2 structures");
+    StructureInfo bInfo = structs[1];
+    QList<AtomId> atomOrder;
+    StringResult res = StructureScope::structureMolfile(doc.molecule(), bInfo.atomIds, false, &atomOrder);
+    CHECK(res.success, "spliceOneOfTwoStructures: serialized B");
+    // Modify one bond order in B's molfile
+    EditableMolecule modifiedB(res.value);
+    QList<BondId> mbonds = modifiedB.bondIds();
+    modifiedB.setBondOrderValue(mbonds[0], modifiedB.bondOrder(mbonds[0]) == 2 ? 1 : 2);
+    StringResult modMf = modifiedB.toMolfile();
+    CHECK(doc.spliceStructures({bInfo}, modMf.value), "spliceOneOfTwoStructures: splice succeeded");
+
+    for (AtomId aid : aAtoms) {
+        double x = 0, y = 0;
+        CHECK(doc.molecule().atomPos(aid, x, y) &&
+              std::abs(x - aOrig[aid].x()) < 1e-9 && std::abs(y - aOrig[aid].y()) < 1e-9,
+              "spliceOneOfTwoStructures: A untouched");
+    }
+    auto afterStructs = StructureScope::structures(doc.molecule(), doc.drawingStyle().bondLength);
+    CHECK(afterStructs.size() == 2 && afterStructs[1].atomIds.size() == 6,
+          "spliceOneOfTwoStructures: B atom count unchanged");
+    CHECK(std::abs(afterStructs[1].bbox.center().x() - bInfo.bbox.center().x()) < 1e-6 &&
+          std::abs(afterStructs[1].bbox.center().y() - bInfo.bbox.center().y()) < 1e-6,
+          "spliceOneOfTwoStructures: B centre preserved");
+    QSet<AtomId> bAfterSet(afterStructs[1].atomIds.begin(), afterStructs[1].atomIds.end());
+    CHECK(doc.selection().atoms == bAfterSet && doc.selection().bonds.size() == 6,
+          "spliceOneOfTwoStructures: new B atoms and bonds selected");
+}
+
+static void test_spliceUndoRedo() {
+    DocumentState doc;
+    doc.molecule().addBenzeneRing(0.0, 0.0);
+    doc.molecule().addBenzeneRing(12.0, 0.0);
+    auto structs = StructureScope::structures(doc.molecule(), doc.drawingStyle().bondLength);
+    StructureInfo bInfo = structs[1];
+    QList<AtomId> origBIds = bInfo.atomIds;
+    StringResult res = StructureScope::structureMolfile(doc.molecule(), bInfo.atomIds, false, nullptr);
+    CHECK(doc.spliceStructures({bInfo}, res.value), "spliceUndoRedo: splice ok");
+    auto splicedB = StructureScope::structures(doc.molecule(), doc.drawingStyle().bondLength)[1].atomIds;
+    doc.undo();
+    auto undoneB = StructureScope::structures(doc.molecule(), doc.drawingStyle().bondLength)[1].atomIds;
+    CHECK(undoneB == origBIds, "spliceUndoRedo: undo restores original B atom ids");
+    doc.redo();
+    auto redoneB = StructureScope::structures(doc.molecule(), doc.drawingStyle().bondLength)[1].atomIds;
+    CHECK(redoneB == splicedB, "spliceUndoRedo: redo restores same spliced atom ids");
+}
+
+static void test_spliceRemapsAnnotationLinks() {
+    DocumentState doc;
+    // Create B first so its ids are lower, then add A later to ensure atomIds.first() changes when bonded.
+    QList<AtomId> bAtoms = doc.molecule().addBenzeneRing(12.0, 0.0);
+    doc.placeStructureAnnotations(DocumentState::AnnotationKind::Name, {{bAtoms, QStringLiteral("orig"), 2.0, 0.4}});
+    auto bInfo = StructureScope::structures(doc.molecule(), doc.drawingStyle().bondLength)[0];
+    StringResult res = StructureScope::structureMolfile(doc.molecule(), bInfo.atomIds, false, nullptr);
+    CHECK(doc.spliceStructures({bInfo}, res.value), "spliceRemapsAnnotationLinks: splice ok");
+    auto newB = StructureScope::structures(doc.molecule(), doc.drawingStyle().bondLength)[0].atomIds;
+    doc.placeStructureAnnotations(DocumentState::AnnotationKind::Name, {{newB, QStringLiteral("updated"), 2.0, 0.4}});
+    CHECK(doc.molecule().textAnnotationIds().size() == 1, "spliceRemapsAnnotationLinks: still single text");
+    double x = 0, y = 0; QString c; bool b = false, it = false;
+    doc.molecule().textAnnotationContent(doc.molecule().textAnnotationIds()[0], x, y, c, b, it);
+    CHECK(c == QStringLiteral("updated"), "spliceRemapsAnnotationLinks: content updated");
+}
+
+static void test_spliceRemapsSaltAnnotationLinks() {
+    DocumentState doc;
+    AtomId na = doc.molecule().addAtom(QStringLiteral("Na"), 0.0, 0.0); doc.molecule().setAtomCharge(na, 1);
+    AtomId cl = doc.molecule().addAtom(QStringLiteral("Cl"), 2.0, 0.0); doc.molecule().setAtomCharge(cl, -1);
+    auto structs = StructureScope::structures(doc.molecule(), doc.drawingStyle().bondLength);
+    CHECK(structs.size() == 1 && structs[0].atomIds.size() == 2, "spliceRemapsSaltAnnotationLinks: salt merged");
+    doc.placeStructureAnnotations(DocumentState::AnnotationKind::Name,
+        {{structs[0].atomIds, QStringLiteral("sodium chloride"), 3.0, 0.4}});
+    StringResult res = StructureScope::structureMolfile(doc.molecule(), structs[0].atomIds, false, nullptr);
+    CHECK(doc.spliceStructures({structs[0]}, res.value), "spliceRemapsSaltAnnotationLinks: splice ok");
+    auto newSalt = StructureScope::structures(doc.molecule(), doc.drawingStyle().bondLength);
+    CHECK(newSalt.size() == 1 && newSalt[0].atomIds.size() == 2, "spliceRemapsSaltAnnotationLinks: still 1 salt");
+    doc.placeStructureAnnotations(DocumentState::AnnotationKind::Name,
+        {{newSalt[0].atomIds, QStringLiteral("halite"), 2.0, 0.4}});
+    CHECK(doc.molecule().textAnnotationIds().size() == 1,
+          "spliceRemapsSaltAnnotationLinks: link remapped to salt without stacking");
+}
+
+static void test_splicePreservesContractedSuperatom() {
+    TemplateLibrary lib(
+        QStringLiteral(SKETCH_SOURCE_DIR "/templates/fg.sdf"),
+        QStringLiteral(SKETCH_SOURCE_DIR "/templates/library.sdf"),
+        QStringLiteral(SKETCH_SOURCE_DIR "/templates/salts-and-solvents.sdf"));
+    DocumentState doc;
+    AtomId c0 = doc.molecule().addAtom(QStringLiteral("C"), 0.0, 0.0);
+    doc.insertFunctionalGroup(lib, QStringLiteral("Boc"), 1.5, 0.0, c0, /*fullStructure=*/false);
+    auto sgsBefore = doc.molecule().sgroupIds();
+    CHECK(sgsBefore.size() == 1 && !doc.molecule().sgroupExpanded(sgsBefore[0]) &&
+          doc.molecule().sgroupLabel(sgsBefore[0]) == QStringLiteral("Boc"),
+          "splicePreservesContractedSuperatom: starts contracted Boc");
+    auto structs = StructureScope::structures(doc.molecule(), doc.drawingStyle().bondLength);
+    StringResult res = StructureScope::structureMolfile(doc.molecule(), structs[0].atomIds, false, nullptr);
+    CHECK(doc.spliceStructures(structs, res.value), "splicePreservesContractedSuperatom: splice ok");
+    auto sgsAfter = doc.molecule().sgroupIds();
+    CHECK(sgsAfter.size() == 1 && !doc.molecule().sgroupExpanded(sgsAfter[0]) &&
+          doc.molecule().sgroupLabel(sgsAfter[0]) == QStringLiteral("Boc"),
+          "splicePreservesContractedSuperatom: stays contracted with Boc label");
+}
+
+static void test_spliceContractedSuperatomPreservesVisibleCentre() {
+    TemplateLibrary lib(
+        QStringLiteral(SKETCH_SOURCE_DIR "/templates/fg.sdf"),
+        QStringLiteral(SKETCH_SOURCE_DIR "/templates/library.sdf"),
+        QStringLiteral(SKETCH_SOURCE_DIR "/templates/salts-and-solvents.sdf"));
+    DocumentState doc;
+    QList<AtomId> ring = doc.molecule().addBenzeneRing(0.0, 0.0);
+    doc.insertFunctionalGroup(lib, QStringLiteral("Boc"), 3.0, 0.0, ring[0], /*fullStructure=*/false);
+    const auto sgsBefore = doc.molecule().sgroupIds();
+    CHECK(sgsBefore.size() == 1 && !doc.molecule().sgroupExpanded(sgsBefore[0]),
+          "spliceContractedSuperatomPreservesVisibleCentre: starts contracted");
+
+    const double bl = doc.drawingStyle().bondLength;
+    const auto oldStructs = StructureScope::structures(doc.molecule(), bl);
+    CHECK(oldStructs.size() == 1, "spliceContractedSuperatomPreservesVisibleCentre: 1 structure");
+    const QPointF oldVisibleCenter = oldStructs[0].bbox.center();
+
+    const StringResult res = StructureScope::structureMolfile(doc.molecule(), oldStructs[0].atomIds, false, nullptr);
+    CHECK(res.success, "spliceContractedSuperatomPreservesVisibleCentre: serialized");
+    EditableMolecule shifted(res.value);
+    for (AtomId aid : shifted.atomIds()) {
+        double x = 0.0, y = 0.0;
+        if (shifted.atomPos(aid, x, y)) shifted.setAtomPos(aid, x + 12.0, y - 7.0);
+    }
+    CHECK(doc.spliceStructures(oldStructs, shifted.toMolfile().value),
+          "spliceContractedSuperatomPreservesVisibleCentre: splice ok");
+
+    const auto sgsAfter = doc.molecule().sgroupIds();
+    CHECK(sgsAfter.size() == 1 && !doc.molecule().sgroupExpanded(sgsAfter[0]),
+          "spliceContractedSuperatomPreservesVisibleCentre: stays contracted");
+    const auto newStructs = StructureScope::structures(doc.molecule(), bl);
+    CHECK(newStructs.size() == 1, "spliceContractedSuperatomPreservesVisibleCentre: still 1 structure");
+    const QPointF newVisibleCenter = newStructs[0].bbox.center();
+    CHECK(std::abs(newVisibleCenter.x() - oldVisibleCenter.x()) < 1e-5 &&
+          std::abs(newVisibleCenter.y() - oldVisibleCenter.y()) < 1e-5,
+          "spliceContractedSuperatomPreservesVisibleCentre: visible centre preserved");
+}
+
+static void test_spliceIonizeDoesNotMoveUnselectedCounterion() {
+    DocumentState doc;
+    AtomId aN = doc.molecule().addAtom(QStringLiteral("N"), 0.0, 0.0);
+    AtomId aC = doc.molecule().addAtom(QStringLiteral("C"), -1.5, 0.0);
+    doc.molecule().addBond(aN, aC, 1);
+
+    AtomId bO = doc.molecule().addAtom(QStringLiteral("O"), 20.0, 0.0);
+    AtomId bC = doc.molecule().addAtom(QStringLiteral("C"), 21.5, 0.0);
+    doc.molecule().addBond(bO, bC, 1);
+
+    AtomId cl = doc.molecule().addAtom(QStringLiteral("Cl"), 2.0, 0.5);
+    doc.molecule().setAtomCharge(cl, -1);
+
+    doc.addAtomToSelection(aN);
+    doc.addAtomToSelection(bO);
+
+    const double bl = doc.drawingStyle().bondLength;
+    const auto scoped = StructureScope::scopeStructures(doc.molecule(), doc.selection(), bl);
+    CHECK(scoped.size() == 2, "spliceIonizeDoesNotMoveUnselectedCounterion: 2 neutral structures selected");
+    const QPointF oldACenter = scoped[0].bbox.center();
+
+    QList<AtomId> unionAtoms = scoped[0].atomIds;
+    unionAtoms.append(scoped[1].atomIds);
+    std::sort(unionAtoms.begin(), unionAtoms.end());
+    QList<AtomId> atomOrder;
+    const StringResult res = StructureScope::structureMolfile(doc.molecule(), unionAtoms, false, &atomOrder);
+    CHECK(res.success, "spliceIonizeDoesNotMoveUnselectedCounterion: serialized");
+
+    EditableMolecule ionMol(res.value);
+    const QList<AtomId> rAtoms = ionMol.atomIdsInIndigoOrder();
+    const int nIdx = atomOrder.indexOf(aN);
+    const int acIdx = atomOrder.indexOf(aC);
+    CHECK(nIdx >= 0 && acIdx >= 0, "spliceIonizeDoesNotMoveUnselectedCounterion: mapped A atoms");
+    ionMol.setAtomCharge(rAtoms[nIdx], 1);
+    double ax = 0.0, ay = 0.0;
+    ionMol.atomPos(rAtoms[nIdx], ax, ay); ionMol.setAtomPos(rAtoms[nIdx], ax + 0.4, ay - 0.3);
+    ionMol.atomPos(rAtoms[acIdx], ax, ay); ionMol.setAtomPos(rAtoms[acIdx], ax + 0.4, ay - 0.3);
+
+    CHECK(doc.spliceStructures(scoped, ionMol.toMolfile().value),
+          "spliceIonizeDoesNotMoveUnselectedCounterion: splice ok");
+
+    double clX = 0.0, clY = 0.0;
+    CHECK(doc.molecule().atomPos(cl, clX, clY) &&
+          std::abs(clX - 2.0) < 1e-12 && std::abs(clY - 0.5) < 1e-12,
+          "spliceIonizeDoesNotMoveUnselectedCounterion: unselected Cl- did not move");
+
+    QList<AtomId> newAAtoms;
+    for (AtomId aid : doc.molecule().atomIds()) {
+        if (doc.molecule().atomSymbol(aid) == QStringLiteral("N") && doc.molecule().atomCharge(aid) == 1) {
+            newAAtoms.append(aid);
+            for (BondId bid : doc.molecule().bondIds()) {
+                AtomId u = -1, v = -1;
+                if (doc.molecule().bondEndpoints(bid, u, v)) {
+                    if (u == aid) newAAtoms.append(v);
+                    else if (v == aid) newAAtoms.append(u);
+                }
+            }
+        }
+    }
+    const QRectF newABBox = StructureScope::visibleAtomBBox(doc.molecule(), newAAtoms);
+    CHECK(newAAtoms.size() == 2 &&
+          std::abs(newABBox.center().x() - oldACenter.x()) < 1e-6 &&
+          std::abs(newABBox.center().y() - oldACenter.y()) < 1e-6,
+          "spliceIonizeDoesNotMoveUnselectedCounterion: A+ re-centred to old A centre");
+}
+
+static void test_splicePreservesHydrogenBondToUnselected() {
+    DocumentState doc;
+    QList<AtomId> ring = doc.molecule().addBenzeneRing(0.0, 0.0);
+    AtomId partner = doc.molecule().addAtom(QStringLiteral("O"), 4.0, 0.0);
+    BondId hb = doc.molecule().addBond(ring[0], partner, 10);
+    CHECK(hb >= 0, "splicePreservesHydrogenBondToUnselected: order-10 H-bond created");
+
+    doc.addAtomToSelection(ring[0]);
+    const double bl = doc.drawingStyle().bondLength;
+    const auto scoped = StructureScope::scopeStructures(doc.molecule(), doc.selection(), bl);
+    CHECK(scoped.size() == 1 && scoped[0].atomIds.size() == 6,
+          "splicePreservesHydrogenBondToUnselected: selects ring only");
+
+    const StringResult res = StructureScope::structureMolfile(doc.molecule(), scoped[0].atomIds, false, nullptr);
+    CHECK(res.success, "splicePreservesHydrogenBondToUnselected: serialized");
+    CHECK(doc.spliceStructures(scoped, res.value),
+          "splicePreservesHydrogenBondToUnselected: splice preserves H-bond");
+
+    bool foundHBond = false;
+    for (BondId bid : doc.molecule().bondIds()) {
+        AtomId a = -1, b = -1;
+        if (!doc.molecule().bondEndpoints(bid, a, b)) continue;
+        if (doc.molecule().bondOrder(bid) == 10 && (a == partner || b == partner)) {
+            foundHBond = true;
+            break;
+        }
+    }
+    CHECK(foundHBond, "splicePreservesHydrogenBondToUnselected: order-10 H-bond still attached to partner");
+}
+
+static void test_splicePreservesMultipleHydrogenBondsDistinctAtoms() {
+    DocumentState doc;
+    AtomId o1 = doc.molecule().addAtom(QStringLiteral("O"), 0.0, 0.0);
+    AtomId o2 = doc.molecule().addAtom(QStringLiteral("O"), 0.4, 0.0);
+    doc.molecule().addBond(o1, o2, 1);
+    AtomId partner = doc.molecule().addAtom(QStringLiteral("N"), 0.2, 2.5);
+    CHECK(doc.molecule().addBond(o1, partner, 10) >= 0 &&
+          doc.molecule().addBond(o2, partner, 10) >= 0,
+          "splicePreservesMultipleHydrogenBondsDistinctAtoms: two order-10 H-bonds created");
+
+    doc.addAtomToSelection(o1);
+    const double bl = doc.drawingStyle().bondLength;
+    const auto scoped = StructureScope::scopeStructures(doc.molecule(), doc.selection(), bl);
+    CHECK(scoped.size() == 1 && scoped[0].atomIds.size() == 2,
+          "splicePreservesMultipleHydrogenBondsDistinctAtoms: selects peroxide only");
+
+    const StringResult res = StructureScope::structureMolfile(doc.molecule(), scoped[0].atomIds, false, nullptr);
+    CHECK(res.success && doc.spliceStructures(scoped, res.value),
+          "splicePreservesMultipleHydrogenBondsDistinctAtoms: splice ok");
+
+    int hBondCount = 0;
+    for (BondId bid : doc.molecule().bondIds()) {
+        AtomId a = -1, b = -1;
+        if (doc.molecule().bondOrder(bid) == 10 &&
+            doc.molecule().bondEndpoints(bid, a, b) &&
+            (a == partner || b == partner)) {
+            ++hBondCount;
+        }
+    }
+    CHECK(hBondCount == 2,
+          "splicePreservesMultipleHydrogenBondsDistinctAtoms: both order-10 H-bonds preserved on distinct atoms");
+}
+
+static void test_spliceCrossBondAugmentingMatching() {
+    // Original attachment nitrogens at x=0.0 and x=0.7; flanking C anchors at -5.0 and +5.7 keep
+    // the component bbox centre unchanged when the N atoms shift to -0.5 and +0.3.
+    const double bl = DocumentState().drawingStyle().bondLength; // 1.5 -> maxMatchDist = 1.125
+    DocumentState doc2;
+    AtomId a1 = doc2.molecule().addAtom(QStringLiteral("N"), 0.0, 0.0);
+    AtomId a2 = doc2.molecule().addAtom(QStringLiteral("N"), 0.7, 0.0);
+    AtomId fl = doc2.molecule().addAtom(QStringLiteral("C"), -5.0, 0.0);
+    AtomId fr = doc2.molecule().addAtom(QStringLiteral("C"), 5.7, 0.0);
+    doc2.molecule().addBond(fl, a1, 1);
+    doc2.molecule().addBond(a1, a2, 1);
+    doc2.molecule().addBond(a2, fr, 1);
+    AtomId p2 = doc2.molecule().addAtom(QStringLiteral("O"), 0.35, 3.0);
+    CHECK(doc2.molecule().addBond(a1, p2, 10) >= 0 &&
+          doc2.molecule().addBond(a2, p2, 10) >= 0,
+          "spliceCrossBondAugmentingMatching: two order-10 H-bonds created");
+
+    doc2.addAtomToSelection(a1);
+    const auto scoped2 = StructureScope::scopeStructures(doc2.molecule(), doc2.selection(), bl);
+    QList<AtomId> atomOrder;
+    const StringResult res = StructureScope::structureMolfile(doc2.molecule(), scoped2[0].atomIds, false, &atomOrder);
+    CHECK(res.success, "spliceCrossBondAugmentingMatching: serialized");
+    EditableMolecule rep(res.value);
+    const QList<AtomId> rAtoms = rep.atomIdsInIndigoOrder();
+    rep.setAtomPos(rAtoms[atomOrder.indexOf(a1)], -0.5, 0.0);
+    rep.setAtomPos(rAtoms[atomOrder.indexOf(a2)], 0.3, 0.0);
+    // Greedy picks (a1:0.0 -> 0.3, d=0.3) and strands a2(0.7) with no unused candidate (-0.5 is d=1.2 > 1.125).
+    // Augmenting-path matching finds (a1 -> -0.5, d=0.5) and (a2 -> 0.3, d=0.4).
+    CHECK(doc2.spliceStructures(scoped2, rep.toMolfile().value),
+          "spliceCrossBondAugmentingMatching: augmenting-path succeeds where greedy fails");
+
+    int hBondCount = 0;
+    for (BondId bid : doc2.molecule().bondIds()) {
+        AtomId u = -1, v = -1;
+        if (doc2.molecule().bondOrder(bid) == 10 &&
+            doc2.molecule().bondEndpoints(bid, u, v) &&
+            (u == p2 || v == p2)) {
+            ++hBondCount;
+        }
+    }
+    CHECK(hBondCount == 2, "spliceCrossBondAugmentingMatching: both order-10 H-bonds restored");
+}
+
+static void test_preserveExtensionsRemapsDistinctStructures() {
+    DocumentState doc;
+    QList<AtomId> s1 = { doc.molecule().addAtom(QStringLiteral("C"), 0.0, 0.0) };
+    QList<AtomId> s2 = { doc.molecule().addAtom(QStringLiteral("N"), 4.0, 0.0) };
+    doc.placeStructureAnnotations(DocumentState::AnnotationKind::Name, {
+        {s1, QStringLiteral("methane"), 2.0, 0.4},
+        {s2, QStringLiteral("ammonia"), 2.0, 0.4}
+    });
+    CHECK(doc.molecule().textAnnotationIds().size() == 2,
+          "preserveExtensionsRemapsDistinctStructures: starts with 2 annotations");
+
+    // Reload with same atom order [C, N] but swapped coordinates (C at x=15, N at x=5).
+    // Verified atomRemap keeps methane linked to C and ammonia linked to N.
+    EditableMolecule next;
+    next.addAtom(QStringLiteral("C"), 15.0, 0.0);
+    next.addAtom(QStringLiteral("N"), 5.0, 0.0);
+    CHECK(doc.deserializeMol(next.toMolfile().value, false, true),
+          "preserveExtensionsRemapsDistinctStructures: preserveExtensions reload ok");
+
+    const auto newStructs = StructureScope::structures(doc.molecule(), doc.drawingStyle().bondLength);
+    CHECK(newStructs.size() == 2, "preserveExtensionsRemapsDistinctStructures: 2 new structures");
+    QList<AtomId> cAtoms, nAtoms;
+    for (const auto& st : newStructs) {
+        if (doc.molecule().atomSymbol(st.atomIds[0]) == QLatin1String("C")) cAtoms = st.atomIds;
+        else nAtoms = st.atomIds;
+    }
+    doc.placeStructureAnnotations(DocumentState::AnnotationKind::Name, {
+        {nAtoms, QStringLiteral("ammonia-2"), 2.0, 0.4},
+        {cAtoms, QStringLiteral("methane-2"), 2.0, 0.4}
+    });
+    CHECK(doc.molecule().textAnnotationIds().size() == 2,
+          "preserveExtensionsRemapsDistinctStructures: atomRemap updates both links without duplicating");
+    bool methaneOnC = false;
+    for (TextId tid : doc.molecule().textAnnotationIds()) {
+        TextAnnotation ann;
+        if (doc.molecule().textAnnotation(tid, ann) &&
+            ann.content == QLatin1String("methane-2")) {
+            methaneOnC = (ann.x > 10.0);
+        }
+    }
+    CHECK(methaneOnC, "preserveExtensionsRemapsDistinctStructures: methane annotation follows C to x=15");
+
+    // Reload with reversed atom order [N, C]: atomRemap is empty so links are cleared instead of mis-attaching.
+    EditableMolecule rev;
+    rev.addAtom(QStringLiteral("N"), 5.0, 0.0);
+    rev.addAtom(QStringLiteral("C"), 15.0, 0.0);
+    CHECK(doc.deserializeMol(rev.toMolfile().value, false, true),
+          "preserveExtensionsRemapsDistinctStructures: reversed reload ok");
+    const auto revStructs = StructureScope::structures(doc.molecule(), doc.drawingStyle().bondLength);
+    CHECK(revStructs.size() == 2, "preserveExtensionsRemapsDistinctStructures: 2 reversed structures");
+    doc.placeStructureAnnotations(DocumentState::AnnotationKind::Name, {
+        {revStructs[0].atomIds, QStringLiteral("ammonia-3"), 2.0, 0.4}
+    });
+    CHECK(doc.molecule().textAnnotationIds().size() == 3,
+          "preserveExtensionsRemapsDistinctStructures: reversed atom order clears links instead of mis-attaching");
+
+    // Scoped spliceStructures preserves AAM and rxnRole across verified 1:1 replacement.
+    DocumentState sdoc;
+    QList<AtomId> ring = sdoc.molecule().addBenzeneRing(0.0, 0.0);
+    sdoc.molecule().setAtomAAM(ring[0], 7);
+    sdoc.molecule().setAtomRxnRole(ring[0], 1);
+    sdoc.addAtomToSelection(ring[0]);
+    const auto scoped = StructureScope::scopeStructures(
+        sdoc.molecule(), sdoc.selection(), sdoc.drawingStyle().bondLength);
+    const StringResult sr = StructureScope::structureMolfile(sdoc.molecule(), scoped[0].atomIds, false, nullptr);
+    CHECK(sr.success && sdoc.spliceStructures(scoped, sr.value),
+          "preserveExtensionsRemapsDistinctStructures: spliceStructures metadata roundtrip ok");
+    int foundAam = 0;
+    int foundRole = -1;
+    for (AtomId aid : sdoc.molecule().atomIds()) {
+        if (sdoc.molecule().atomAAM(aid) == 7) foundAam = 7;
+        if (sdoc.molecule().atomRxnRole(aid) == 1) foundRole = 1;
+    }
+    CHECK(foundAam == 7 && foundRole == 1,
+          "preserveExtensionsRemapsDistinctStructures: spliceStructures preserves AAM and rxnRole");
+}
+
+static void test_spliceRejectsEmptyMolfile() {
+    DocumentState doc;
+    doc.molecule().addBenzeneRing(0.0, 0.0);
+    doc.molecule().addBenzeneRing(12.0, 0.0);
+    auto structs = StructureScope::structures(doc.molecule(), doc.drawingStyle().bondLength);
+    CHECK(structs.size() == 2 && doc.molecule().atomCount() == 12,
+          "spliceRejectsEmptyMolfile: two structures present");
+    CHECK(!doc.spliceStructures({structs[1]}, QString()), "spliceRejectsEmptyMolfile: empty string returns false");
+    CHECK(!doc.canUndo() && doc.molecule().atomCount() == 12,
+          "spliceRejectsEmptyMolfile: empty string leaves both structures and undo stack unchanged");
+
+    const StringResult emptyV2000 = EditableMolecule().toMolfile();
+    CHECK(emptyV2000.success && !emptyV2000.value.isEmpty(),
+          "spliceRejectsEmptyMolfile: 0-atom V2000 molfile is non-empty");
+    CHECK(!doc.spliceStructures({structs[1]}, emptyV2000.value),
+          "spliceRejectsEmptyMolfile: 0-atom V2000 returns false");
+    CHECK(!doc.canUndo() && doc.molecule().atomCount() == 12,
+          "spliceRejectsEmptyMolfile: 0-atom V2000 leaves both structures intact");
+}
+
+static void test_scopedSerializeIgnoresReactionArrows() {
+    DocumentState doc;
+    doc.molecule().addBenzeneRing(0.0, 0.0);
+    QList<AtomId> b2 = doc.molecule().addBenzeneRing(12.0, 0.0);
+    doc.molecule().addRxnArrow(5.0, 0.0, 7.0, 0.0);
+    SelectionState sel;
+    sel.atoms.insert(b2[0]);
+    bool isSel = false;
+    auto scope = StructureScope::scopeStructures(doc.molecule(), sel, doc.drawingStyle().bondLength, &isSel);
+    CHECK(isSel && scope.size() == 1, "scopedSerializeIgnoresReactionArrows: selects second molecule only");
+    StringResult res = StructureScope::structureMolfile(doc.molecule(), scope[0].atomIds, false, nullptr);
+    CHECK(res.success && !res.value.trimmed().startsWith(QStringLiteral("$RXN")),
+          "scopedSerializeIgnoresReactionArrows: outputs molfile, not $RXN");
+}
+
+static void test_scopedCheckIssuesRemapsAtomsAndBonds() {
+    DocumentState doc;
+    QList<AtomId> b1 = doc.molecule().addBenzeneRing(0.0, 0.0);
+    QList<AtomId> b2 = doc.molecule().addBenzeneRing(12.0, 0.0);
+    SelectionState sel;
+    sel.atoms.insert(b2[0]);
+    auto scope = StructureScope::scopeStructures(doc.molecule(), sel, doc.drawingStyle().bondLength, nullptr);
+    QList<AtomId> atomOrder;
+    QList<BondId> bondOrder;
+    StringResult res = StructureScope::structureMolfile(doc.molecule(), scope[0].atomIds, false, &atomOrder, &bondOrder);
+    CHECK(res.success && !atomOrder.isEmpty() && !bondOrder.isEmpty(),
+          "scopedCheckIssuesRemapsAtomsAndBonds: submolecule maps populated");
+
+    const QList<AtomId> docAtoms = doc.molecule().atomIdsInIndigoOrder();
+    const QList<BondId> docBonds = doc.molecule().bondIdsInIndigoOrder();
+    const int docAtomIdx = docAtoms.indexOf(atomOrder[0]);
+    const int docBondIdx = docBonds.indexOf(bondOrder[0]);
+    CHECK(docAtomIdx >= 0 && docBondIdx >= 0, "scopedCheckIssuesRemapsAtomsAndBonds: valid doc indices");
+
+    QJsonArray issues;
+    issues.append(QJsonObject{
+        {QStringLiteral("type"), QStringLiteral("valence")},
+        {QStringLiteral("target"), QStringLiteral("atom")},
+        {QStringLiteral("ids"), QJsonArray{docAtomIdx}}
+    });
+    issues.append(QJsonObject{
+        {QStringLiteral("type"), QStringLiteral("overlap_bond")},
+        {QStringLiteral("target"), QStringLiteral("bond")},
+        {QStringLiteral("ids"), QJsonArray{docBondIdx}}
+    });
+    doc.setCheckIssues(QString::fromUtf8(QJsonDocument(QJsonObject{{QStringLiteral("issues"), issues}}).toJson(QJsonDocument::Compact)));
+    CHECK(doc.molecule().atomCheckWarningText(atomOrder[0]) == QStringLiteral("valence") &&
+          doc.molecule().atomCheckWarningText(b1[0]).isEmpty(),
+          "scopedCheckIssuesRemapsAtomsAndBonds: atom warning hits second structure only");
+    CHECK(doc.molecule().bondCheckWarningText(bondOrder[0]) == QStringLiteral("overlap_bond"),
+          "scopedCheckIssuesRemapsAtomsAndBonds: bond warning hits second structure bond");
+}
+
+static void test_toMolfileMatchesAtomIdsInIndigoOrder() {
+    DocumentState doc;
+    QList<AtomId> b = doc.molecule().addBenzeneRing(0.0, 0.0);
+    AtomId n = doc.molecule().addAtom(QStringLiteral("N"), 5.0, 0.0);
+    doc.molecule().removeAtom(b[2]); // create sparse Indigo index hole
+    const QList<AtomId> order = doc.molecule().atomIdsInIndigoOrder();
+    StringResult mf = doc.molecule().toMolfile();
+    CHECK(mf.success, "toMolfileMatchesAtomIdsInIndigoOrder: serialized");
+    EditableMolecule scratch(mf.value);
+    const QList<AtomId> sOrder = scratch.atomIdsInIndigoOrder();
+    CHECK(sOrder.size() == order.size(), "toMolfileMatchesAtomIdsInIndigoOrder: same count");
+    bool symsMatch = (sOrder.size() == order.size());
+    for (int i = 0; i < order.size() && symsMatch; ++i) {
+        if (scratch.atomSymbol(sOrder[i]) != doc.molecule().atomSymbol(order[i])) symsMatch = false;
+    }
+    CHECK(symsMatch, "toMolfileMatchesAtomIdsInIndigoOrder: symbols match 1:1");
+    (void)n;
+}
+
+static void test_coordinateJobRecentresEachComponent() {
+    DocumentState doc;
+    doc.molecule().addBenzeneRing(0.0, 0.0);
+    doc.molecule().addBenzeneRing(12.0, 0.0);
+    auto build = doc.buildCoordinateJob(QStringLiteral("clean2d"));
+    CHECK(build.status == DocumentState::CoordinateJobStatus::Ready,
+          "coordinateJobRecentresEachComponent: Ready");
+    QList<StructureInfo> orig = StructureScope::rawComponents(doc.molecule());
+    for (auto& c : orig) c.bbox = StructureScope::rawAtomBBox(doc.molecule(), c.atomIds);
+
+    EditableMolecule shifted(doc.molecule().toMolfile().value);
+    for (AtomId aid : shifted.atomIds()) {
+        double x = 0, y = 0; shifted.atomPos(aid, x, y);
+        shifted.setAtomPos(aid, x + 10.0, y + 10.0);
+    }
+    CHECK(doc.applyCoordinateJob(build.job, shifted.toMolfile().value),
+          "coordinateJobRecentresEachComponent: applied");
+    QList<StructureInfo> after = StructureScope::rawComponents(doc.molecule());
+    for (int i = 0; i < 2; ++i) {
+        QRectF b = StructureScope::rawAtomBBox(doc.molecule(), after[i].atomIds);
+        CHECK(std::abs(b.center().x() - orig[i].bbox.center().x()) < 1e-6 &&
+              std::abs(b.center().y() - orig[i].bbox.center().y()) < 1e-6,
+              "coordinateJobRecentresEachComponent: component centred");
+    }
+}
+
+static void test_coordinateJobLayoutPreservesBondLength() {
+    DocumentState doc;
+    doc.molecule().addBenzeneRing(4.0, 2.0);
+    const double origBL = StructureScope::effectiveBondLength(doc.molecule(), doc.drawingStyle().bondLength);
+    QRectF origBox = StructureScope::rawAtomBBox(doc.molecule(), doc.molecule().atomIds());
+    auto build = doc.buildCoordinateJob(QStringLiteral("layout"));
+    CHECK(build.status == DocumentState::CoordinateJobStatus::Ready,
+          "coordinateJobLayoutPreservesBondLength: Ready");
+
+    // Simulate Indigo layout returning 1.0 bond-length coordinates shifted to origin.
+    EditableMolecule laidOut(doc.molecule().toMolfile().value);
+    QPointF c = laidOut.computeCentroid();
+    laidOut.scaleAllCoordinates(1.0 / origBL, c.x(), c.y());
+    CHECK(doc.applyCoordinateJob(build.job, laidOut.toMolfile().value),
+          "coordinateJobLayoutPreservesBondLength: applied");
+    const double afterBL = StructureScope::effectiveBondLength(doc.molecule(), doc.drawingStyle().bondLength);
+    QRectF afterBox = StructureScope::rawAtomBBox(doc.molecule(), doc.molecule().atomIds());
+    CHECK(std::abs(afterBL - origBL) < 1e-3,
+          "coordinateJobLayoutPreservesBondLength: bond length preserved");
+    CHECK(std::abs(afterBox.center().x() - origBox.center().x()) < 1e-6 &&
+          std::abs(afterBox.center().y() - origBox.center().y()) < 1e-6,
+          "coordinateJobLayoutPreservesBondLength: centre preserved");
+}
+
+static void test_coordinateJobLayoutPreservesStereocenterOnReflection() {
+    DocumentState doc;
+    AtomId cAtom = doc.molecule().addAtom(QStringLiteral("C"), 0.0, 1.0);
+    AtomId fAtom = doc.molecule().addAtom(QStringLiteral("F"), 0.0, 2.0);
+    AtomId clAtom = doc.molecule().addAtom(QStringLiteral("Cl"), -0.866, 0.5);
+    AtomId brAtom = doc.molecule().addAtom(QStringLiteral("Br"), 0.866, 0.5);
+    doc.molecule().addBond(cAtom, fAtom, 1);
+    doc.molecule().addBond(cAtom, clAtom, 1);
+    BondId cBrBond = doc.molecule().addBond(cAtom, brAtom, 1);
+    CHECK(doc.molecule().setBondStereo(cBrBond, EditableMolecule::Direction::Up),
+          "coordinateJobLayoutPreservesStereocenterOnReflection: set initial Up wedge");
+
+    const int origCip = doc.molecule().atomCipDescriptor(cAtom);
+    CHECK(origCip > 0, "coordinateJobLayoutPreservesStereocenterOnReflection: initial CIP defined");
+
+    auto build = doc.buildCoordinateJob(QStringLiteral("layout"));
+    CHECK(build.status == DocumentState::CoordinateJobStatus::Ready,
+          "coordinateJobLayoutPreservesStereocenterOnReflection: Ready");
+
+    EditableMolecule reflected(doc.molecule().toMolfile().value);
+    const QList<AtomId> rAtoms = reflected.atomIdsInIndigoOrder();
+    const QList<BondId> rBonds = reflected.bondIdsInIndigoOrder();
+    for (AtomId aid : rAtoms) {
+        double x = 0.0, y = 0.0;
+        if (reflected.atomPos(aid, x, y)) reflected.setAtomPos(aid, -x, y);
+    }
+    BondId rBrBond = -1;
+    for (BondId bid : rBonds) {
+        AtomId a = -1, b = -1;
+        if (reflected.bondEndpoints(bid, a, b) &&
+            ((reflected.atomSymbol(a) == QStringLiteral("C") && reflected.atomSymbol(b) == QStringLiteral("Br")) ||
+             (reflected.atomSymbol(b) == QStringLiteral("C") && reflected.atomSymbol(a) == QStringLiteral("Br")))) {
+            rBrBond = bid;
+            break;
+        }
+    }
+    CHECK(rBrBond >= 0 && reflected.setBondStereo(rBrBond, EditableMolecule::Direction::Down),
+          "coordinateJobLayoutPreservesStereocenterOnReflection: flipped wedge in reflected layout");
+    CHECK(reflected.atomCipDescriptor(rAtoms[0]) == origCip,
+          "coordinateJobLayoutPreservesStereocenterOnReflection: reflected layout preserves CIP");
+
+    CHECK(doc.applyCoordinateJob(build.job, reflected.toMolfile().value),
+          "coordinateJobLayoutPreservesStereocenterOnReflection: applied");
+    CHECK(doc.molecule().bondStereoDirectionEnum(cBrBond) == EditableMolecule::Direction::Down,
+          "coordinateJobLayoutPreservesStereocenterOnReflection: wedge flipped to Down");
+    CHECK(doc.molecule().atomCipDescriptor(cAtom) == origCip,
+          "coordinateJobLayoutPreservesStereocenterOnReflection: CIP preserved after layout");
+
+    doc.undo();
+    CHECK(doc.molecule().bondStereoDirectionEnum(cBrBond) == EditableMolecule::Direction::Up,
+          "coordinateJobLayoutPreservesStereocenterOnReflection: undo restores Up wedge");
+    CHECK(doc.molecule().atomCipDescriptor(cAtom) == origCip,
+          "coordinateJobLayoutPreservesStereocenterOnReflection: undo preserves CIP");
+}
+
+static void test_coordinateJobNoOpSkipsUndoStep() {
+    DocumentState doc;
+    doc.molecule().addBenzeneRing(0.0, 0.0);
+    auto build = doc.buildCoordinateJob(QStringLiteral("clean2d"));
+    const QString unchanged = doc.molecule().toMolfile().value;
+    CHECK(doc.applyCoordinateJob(build.job, unchanged), "coordinateJobNoOpSkipsUndoStep: returns true");
+    CHECK(!doc.canUndo(), "coordinateJobNoOpSkipsUndoStep: unchanged coordinates push no undo entry");
+}
+
+static void test_coordinateJobPartialSelectionNoTranslate() {
+    DocumentState doc;
+    QList<AtomId> ring = doc.molecule().addBenzeneRing(0.0, 0.0);
+    AtomId iso = doc.molecule().addAtom(QStringLiteral("O"), 8.0, 5.0);
+    DocumentState::CoordinateJob job;
+    job.atomOrder = doc.molecule().atomIdsInIndigoOrder();
+    for (AtomId aid : job.atomOrder) job.elements.append(doc.molecule().atomSymbol(aid));
+    job.movable.insert(ring[0]);
+    job.movable.insert(ring[1]);
+
+    QHash<AtomId, QPointF> orig;
+    for (AtomId aid : job.atomOrder) {
+        double x = 0, y = 0; doc.molecule().atomPos(aid, x, y);
+        orig.insert(aid, QPointF(x, y));
+    }
+
+    EditableMolecule result(doc.molecule().toMolfile().value);
+    QList<AtomId> rOrder = result.atomIdsInIndigoOrder();
+    for (int i = 0; i < job.atomOrder.size(); ++i) {
+        if (job.atomOrder[i] == ring[0]) result.setAtomPos(rOrder[i], 3.0, 3.0);
+        if (job.atomOrder[i] == ring[1]) result.setAtomPos(rOrder[i], 4.0, 3.0);
+        // Simulate Indigo degree-0 quirk overwriting unselected isolated atom to (0,0).
+        if (job.atomOrder[i] == iso) result.setAtomPos(rOrder[i], 0.0, 0.0);
+    }
+    CHECK(doc.applyCoordinateJob(job, result.toMolfile().value),
+          "coordinateJobPartialSelectionNoTranslate: applied");
+    for (AtomId aid : job.atomOrder) {
+        double x = 0, y = 0; doc.molecule().atomPos(aid, x, y);
+        if (aid == ring[0]) CHECK(std::abs(x - 3.0) < 1e-4 && std::abs(y - 3.0) < 1e-4, "movable atom 0 updated");
+        else if (aid == ring[1]) CHECK(std::abs(x - 4.0) < 1e-4 && std::abs(y - 3.0) < 1e-4, "movable atom 1 updated");
+        else CHECK(x == orig[aid].x() && y == orig[aid].y(), "unselected atom bit-identical");
+    }
+}
+
+static void test_coordinateJobFullComponentRecentred() {
+    DocumentState doc;
+    QList<AtomId> b1 = doc.molecule().addBenzeneRing(0.0, 0.0);
+    QList<AtomId> b2 = doc.molecule().addBenzeneRing(12.0, 0.0);
+    QRectF b1Orig = StructureScope::rawAtomBBox(doc.molecule(), b1);
+    QHash<AtomId, QPointF> b2Orig;
+    for (AtomId aid : b2) {
+        double x = 0, y = 0; doc.molecule().atomPos(aid, x, y);
+        b2Orig.insert(aid, QPointF(x, y));
+    }
+    for (AtomId aid : b1) doc.addAtomToSelection(aid);
+    auto build = doc.buildCoordinateJob(QStringLiteral("clean2d"));
+    CHECK(build.status == DocumentState::CoordinateJobStatus::Ready && build.isSelectionClean,
+          "coordinateJobFullComponentRecentred: selection clean ready");
+    EditableMolecule shifted(doc.molecule().toMolfile().value);
+    for (AtomId aid : shifted.atomIds()) {
+        double x = 0, y = 0; shifted.atomPos(aid, x, y);
+        shifted.setAtomPos(aid, x + 5.0, y - 5.0);
+    }
+    CHECK(doc.applyCoordinateJob(build.job, shifted.toMolfile().value),
+          "coordinateJobFullComponentRecentred: applied");
+    QRectF b1After = StructureScope::rawAtomBBox(doc.molecule(), b1);
+    CHECK(std::abs(b1After.center().x() - b1Orig.center().x()) < 1e-6 &&
+          std::abs(b1After.center().y() - b1Orig.center().y()) < 1e-6,
+          "coordinateJobFullComponentRecentred: selected b1 recentred");
+    for (AtomId aid : b2) {
+        double x = 0, y = 0; doc.molecule().atomPos(aid, x, y);
+        CHECK(x == b2Orig[aid].x() && y == b2Orig[aid].y(),
+              "coordinateJobFullComponentRecentred: unselected b2 untouched");
+    }
+}
+
+static void test_coordinateJobEmptyMovableReturnsNoOp() {
+    DocumentState doc;
+    // Empty 0-atom canvas must NOT return EmptySelectionNoOp.
+    CHECK(doc.buildCoordinateJob(QStringLiteral("clean2d")).status ==
+          DocumentState::CoordinateJobStatus::WholeDocFallback,
+          "coordinateJobEmptyMovableReturnsNoOp: empty doc is WholeDocFallback");
+    QList<AtomId> ring = doc.molecule().addBenzeneRing(0.0, 0.0);
+    doc.addAtomToSelection(ring[0]);
+    doc.addAtomToSelection(ring[1]);
+    auto build = doc.buildCoordinateJob(QStringLiteral("clean2d"));
+    CHECK(build.status == DocumentState::CoordinateJobStatus::EmptySelectionNoOp,
+          "coordinateJobEmptyMovableReturnsNoOp: partial ring is EmptySelectionNoOp");
+}
+
+static void test_coordinateJobMismatchFallsBack() {
+    DocumentState doc;
+    doc.molecule().addBenzeneRing(0.0, 0.0);
+    auto build = doc.buildCoordinateJob(QStringLiteral("clean2d"));
+    EditableMolecule smaller(doc.molecule().toMolfile().value);
+    smaller.removeAtom(smaller.atomIds()[0]);
+    CHECK(!doc.applyCoordinateJob(build.job, smaller.toMolfile().value),
+          "coordinateJobMismatchFallsBack: atom count mismatch returns false");
+    EditableMolecule swapped(doc.molecule().toMolfile().value);
+    swapped.setAtomLabel(swapped.atomIdsInIndigoOrder()[0], QStringLiteral("N"));
+    CHECK(!doc.applyCoordinateJob(build.job, swapped.toMolfile().value),
+          "coordinateJobMismatchFallsBack: element mismatch returns false");
+    CHECK(!doc.canUndo(), "coordinateJobMismatchFallsBack: undo stack unchanged");
+}
+
+static void test_coordinateJobOneUndoStep() {
+    DocumentState doc;
+    QList<AtomId> ring = doc.molecule().addBenzeneRing(0.0, 0.0);
+    QHash<AtomId, QPointF> orig;
+    for (AtomId aid : ring) {
+        double x = 0, y = 0; doc.molecule().atomPos(aid, x, y);
+        orig.insert(aid, QPointF(x, y));
+    }
+    auto build = doc.buildCoordinateJob(QStringLiteral("clean2d"));
+    EditableMolecule scaled(doc.molecule().toMolfile().value);
+    scaled.scaleAllCoordinates(1.5, 0.0, 0.0);
+    CHECK(doc.applyCoordinateJob(build.job, scaled.toMolfile().value), "coordinateJobOneUndoStep: applied");
+    doc.undo();
+    for (AtomId aid : ring) {
+        double x = 0, y = 0; doc.molecule().atomPos(aid, x, y);
+        CHECK(std::abs(x - orig[aid].x()) < 1e-9 && std::abs(y - orig[aid].y()) < 1e-9,
+              "coordinateJobOneUndoStep: undo restores exact coordinate");
+    }
+}
+
+static void test_coordinateJobSkippedForReactions() {
+    DocumentState doc;
+    doc.molecule().addBenzeneRing(0.0, 0.0);
+    doc.molecule().addRxnArrow(3.0, 0.0, 6.0, 0.0);
+    CHECK(doc.buildCoordinateJob(QStringLiteral("layout")).status ==
+          DocumentState::CoordinateJobStatus::WholeDocFallback,
+          "coordinateJobSkippedForReactions: layout falls back");
+    CHECK(doc.buildCoordinateJob(QStringLiteral("clean2d")).status ==
+          DocumentState::CoordinateJobStatus::WholeDocFallback,
+          "coordinateJobSkippedForReactions: clean2d falls back");
+}
+
+static void test_phase2StereoInversionAndGroups() {
+    std::printf("--- Test: phase2 stereo inversion and per-center V3000 stereo groups ---\n");
+    std::fflush(stdout);
+    auto layoutSmiles = [](const char* smiles) {
+        const unsigned long long sid = indigoAllocSessionId();
+        indigoSetSessionId(sid);
+        QString molfile;
+        const int tmp = indigoLoadMoleculeFromString(smiles);
+        if (tmp >= 0) {
+            indigoLayout(tmp);
+            if (const char* mf = indigoMolfile(tmp)) molfile = QString::fromUtf8(mf);
+            indigoFree(tmp);
+        }
+        indigoReleaseSessionId(sid);
+        return molfile;
+    };
+    // 1. Single chiral center (L-alanine)
+    {
+        const QString molfile = layoutSmiles("C[C@H](N)C(=O)O");
+        DocumentState doc;
+        doc.deserializeMol(molfile);
+        std::printf("  alanine loaded: %d atoms\n", doc.molecule().atomCount()); std::fflush(stdout);
+        AtomId center = -1;
+        for (AtomId id : doc.molecule().atomIds()) {
+            if (doc.molecule().stereocenterType(id) > 0) { center = id; break; }
+        }
+        CHECK(center >= 0, "phase2: setup alanine stereocenter found");
+        const int cipBefore = doc.molecule().atomCipDescriptor(center);
+        CHECK(cipBefore == 4 || cipBefore == 5, "phase2: initial CIP is R or S");
+
+        QHash<AtomId, QPointF> posBefore;
+        for (AtomId id : doc.molecule().atomIds()) {
+            double x = 0, y = 0;
+            doc.molecule().atomPos(id, x, y);
+            posBefore.insert(id, QPointF(x, y));
+        }
+
+        CHECK(doc.invertStereo(), "phase2: invertStereo succeeds on alanine");
+        const int cipAfter = doc.molecule().atomCipDescriptor(center);
+        CHECK((cipBefore == 4 && cipAfter == 5) || (cipBefore == 5 && cipAfter == 4),
+              "phase2: invertStereo flips CIP R <-> S");
+        bool coordsSame = true;
+        for (AtomId id : doc.molecule().atomIds()) {
+            double x = 0, y = 0;
+            doc.molecule().atomPos(id, x, y);
+            const QPointF p = posBefore.value(id);
+            if (std::abs(x - p.x()) > 1e-6 || std::abs(y - p.y()) > 1e-6) coordsSame = false;
+        }
+        CHECK(coordsSame, "phase2: invertStereo keeps all atom 2D coordinates unchanged");
+
+        doc.undo();
+        CHECK(doc.molecule().atomCipDescriptor(center) == cipBefore, "phase2: undo restores original CIP");
+        doc.redo();
+        CHECK(doc.molecule().atomCipDescriptor(center) == cipAfter, "phase2: redo re-inverts CIP");
+    }
+
+    // 2. Achiral benzene -> no-op, no undo entry
+    {
+        DocumentState doc;
+        doc.deserializeMol(QStringLiteral("c1ccccc1"));
+        const bool canUndoBefore = doc.canUndo();
+        CHECK(!doc.invertStereo(), "phase2: invertStereo returns false on achiral benzene");
+        CHECK(doc.canUndo() == canUndoBefore, "phase2: achiral invertStereo pushes no undo entry");
+    }
+
+    // 3. Two chiral centers: selective invert + per-center V3000 AND/OR groups
+    {
+        const QString molfile = layoutSmiles("C[C@H](O)[C@H](N)C(=O)O");
+        DocumentState doc;
+        doc.deserializeMol(molfile);
+        QList<AtomId> centers;
+        for (AtomId id : doc.molecule().atomIds()) {
+            if (doc.molecule().stereocenterType(id) > 0) centers.append(id);
+        }
+        std::sort(centers.begin(), centers.end());
+        CHECK(centers.size() == 2, "phase2: setup threonine has 2 stereocenters");
+        const AtomId c1 = centers[0], c2 = centers[1];
+        const int cip1Before = doc.molecule().atomCipDescriptor(c1);
+        const int cip2Before = doc.molecule().atomCipDescriptor(c2);
+
+        doc.selectAtom(c1);
+        CHECK(doc.invertStereo(), "phase2: selective invertStereo succeeds");
+        CHECK(doc.molecule().atomCipDescriptor(c1) != cip1Before &&
+              doc.molecule().atomCipDescriptor(c1) >= 4, "phase2: selected center c1 flipped");
+        CHECK(doc.molecule().atomCipDescriptor(c2) == cip2Before, "phase2: unselected center c2 untouched");
+
+        CHECK(doc.assignStereoGroup(QStringLiteral("and"), 1), "phase2: assign AND &1 to c1");
+        CHECK(doc.molecule().stereocenterType(c1) == 3 && doc.molecule().stereocenterGroup(c1) == 1,
+              "phase2: c1 is INDIGO_AND group 1");
+        const auto prims1 = RenderPrimitiveBuilder::build(doc.molecule(), false);
+        QString c1Label;
+        for (const auto& ap : prims1.atoms) { if (ap.id == c1) c1Label = ap.stereoLabel; }
+        CHECK(c1Label == QStringLiteral("&1"), "phase2: RenderPrimitives shows &1 for c1");
+
+        doc.selectAtom(c2);
+        CHECK(doc.assignStereoGroup(QStringLiteral("or"), 2), "phase2: assign OR or2 to c2");
+        const auto prims2 = RenderPrimitiveBuilder::build(doc.molecule(), false);
+        QString c2Label;
+        for (const auto& ap : prims2.atoms) { if (ap.id == c2) c2Label = ap.stereoLabel; }
+        CHECK(c2Label == QStringLiteral("or2"), "phase2: RenderPrimitives shows or2 for c2");
+
+        const StringResult mf = doc.molecule().toMolfile();
+        CHECK(mf.success && mf.value.contains(QStringLiteral("V3000")) &&
+              mf.value.contains(QStringLiteral("STERAC1")) &&
+              mf.value.contains(QStringLiteral("STEREL2")),
+              "phase2: V3000 molfile persists STERAC1 and STEREL2");
+
+        doc.undo();
+        doc.undo();
+        CHECK(doc.molecule().stereocenterType(c1) == 1 && doc.molecule().stereocenterType(c2) == 1,
+              "phase2: undo twice restores both centers to INDIGO_ABS");
+
+        // Assigning or2 -> abs clears group id to 0 and keeps user-drawn wedge bond intact;
+        // Undo restores or2 and the original wedge bond; molfileForNaming keeps OR/AND groups.
+        BondId wedgeBefore = -1;
+        EditableMolecule::Direction dirBefore = EditableMolecule::Direction::None;
+        for (BondId bid : doc.molecule().bondIds()) {
+            const auto d = doc.molecule().bondStereoDirectionEnum(bid);
+            if (d == EditableMolecule::Direction::Up || d == EditableMolecule::Direction::Down) {
+                wedgeBefore = bid;
+                dirBefore = d;
+                break;
+            }
+        }
+        doc.selectAtom(c1);
+        CHECK(doc.assignStereoGroup(QStringLiteral("or"), 2), "phase2: assign or2 to c1");
+        CHECK(doc.molecule().stereocenterType(c1) == 2 && doc.molecule().stereocenterGroup(c1) == 2,
+              "phase2: c1 is or2");
+        if (wedgeBefore >= 0) {
+            CHECK(doc.molecule().bondStereoDirectionEnum(wedgeBefore) == dirBefore,
+                  "phase2: assignStereoGroup preserves drawn wedge bond");
+        }
+        const QString namingMf = doc.molecule().molfileForNaming();
+        CHECK(!namingMf.isEmpty() && namingMf.contains(QStringLiteral("V3000")) &&
+              namingMf.contains(QStringLiteral("STEREL2")),
+              "phase2: molfileForNaming preserves V3000 enhanced stereo groups");
+        CHECK(doc.assignStereoGroup(QStringLiteral("abs"), 0), "phase2: reassign c1 to abs");
+        CHECK(doc.molecule().stereocenterType(c1) == 1 && doc.molecule().stereocenterGroup(c1) == 0,
+              "phase2: abs resets stereocenter group number to 0");
+        doc.undo();
+        CHECK(doc.molecule().stereocenterType(c1) == 2 && doc.molecule().stereocenterGroup(c1) == 2,
+              "phase2: undo restores or2 group from snapshot");
+        if (wedgeBefore >= 0) {
+            CHECK(doc.molecule().bondStereoDirectionEnum(wedgeBefore) == dirBefore,
+                  "phase2: undo restores original wedge bond");
+        }
+    }
+}
+
+static void addLaidOutAt(EditableMolecule& mol, const char* smiles, double cx, double cy) {
+    unsigned long long sid = indigoAllocSessionId();
+    indigoSetSessionId(sid);
+    int m = indigoLoadMoleculeFromString(smiles);
+    QString mf;
+    if (m >= 0) {
+        indigoLayout(m);
+        const char* s = indigoMolfile(m);
+        if (s) mf = QString::fromUtf8(s);
+        indigoFree(m);
+    }
+    indigoReleaseSessionId(sid);
+    mol.insertStructure(mf, [cx, cy](double x, double y) {
+        return QPointF(x + cx, y + cy);
+    });
+}
+
+static void test_phase3ReactionBalance() {
+    std::printf("--- Test: Phase 3 Reaction Balance & Stoichiometry Analysis ---\n");
+
+    // 1. Balanced Aspirin synthesis: Salicylic acid + Acetic anhydride -> Aspirin + Acetic acid
+    {
+        DocumentState doc;
+        addLaidOutAt(doc.molecule(), "OC(=O)c1ccccc1O", -10.0, 0.0);
+        addLaidOutAt(doc.molecule(), "CC(=O)OC(=O)C", -4.5, 0.0);
+        doc.molecule().addRxnArrow(-1.0, 0.0, 2.0, 0.0);
+        addLaidOutAt(doc.molecule(), "CC(=O)Oc1ccccc1C(=O)O", 6.0, 0.0);
+        addLaidOutAt(doc.molecule(), "CC(=O)O", 11.5, 0.0);
+
+        const QJsonObject obj = QJsonDocument::fromJson(doc.analyzeReactionJson().toUtf8()).object();
+        CHECK(obj.value("valid").toBool(), "phase3: balanced aspirin reaction is valid");
+        CHECK(obj.value("balanced").toBool(), "phase3: balanced aspirin reaction reports balanced");
+        CHECK(obj.value("reactantCount").toInt() == 2, "phase3: 2 reactants");
+        CHECK(obj.value("productCount").toInt() == 2, "phase3: 2 products");
+        CHECK(obj.value("reactantFormula").toString() == QStringLiteral("C11H12O6"),
+              "phase3: reactant formula is C11H12O6");
+        CHECK(obj.value("productFormula").toString() == QStringLiteral("C11H12O6"),
+              "phase3: product formula is C11H12O6");
+        CHECK(obj.value("chargeDelta").toInt() == 0, "phase3: chargeDelta is 0");
+        CHECK(obj.value("summary").toString().contains(QStringLiteral("Balanced (C11H12O6")),
+              "phase3: summary mentions Balanced (C11H12O6");
+    }
+
+    // 2. Unbalanced esterification missing H2O
+    {
+        DocumentState doc;
+        addLaidOutAt(doc.molecule(), "OC(=O)c1ccccc1O", -10.0, 0.0);
+        addLaidOutAt(doc.molecule(), "CC(=O)O", -4.5, 0.0);
+        doc.molecule().addRxnArrow(-1.0, 0.0, 2.0, 0.0);
+        addLaidOutAt(doc.molecule(), "CC(=O)Oc1ccccc1C(=O)O", 6.0, 0.0);
+
+        const ReactionAnalysisResult r = ReactionAnalysis::analyze(doc.molecule(), 1.5);
+        CHECK(r.valid && !r.balanced, "phase3: missing H2O reaction is valid and unbalanced");
+        CHECK(r.missingOnProductSide == QStringLiteral("H2O"),
+              "phase3: missingOnProductSide is H2O");
+        CHECK(r.summary.contains(QStringLiteral("H2O")),
+              "phase3: summary reports missing H2O");
+    }
+
+    // 3. Charge mismatch ([NH4+] -> NH3)
+    {
+        DocumentState doc;
+        addLaidOutAt(doc.molecule(), "[NH4+]", -4.0, 0.0);
+        doc.molecule().addRxnArrow(-1.0, 0.0, 2.0, 0.0);
+        addLaidOutAt(doc.molecule(), "N", 5.0, 0.0);
+
+        const ReactionAnalysisResult r = ReactionAnalysis::analyze(doc.molecule(), 1.5);
+        CHECK(r.valid && !r.balanced, "phase3: charge mismatch is valid and unbalanced");
+        CHECK(r.reactantCharge == 1 && r.productCharge == 0 && r.chargeDelta == -1,
+              "phase3: charge delta is -1");
+        CHECK(r.missingOnProductSide == QStringLiteral("H"),
+              "phase3: missing proton H on product side");
+    }
+
+    // 4. Salt-merged reactant ([Na+] and [Cl-] close together merge into ClNa)
+    {
+        DocumentState doc;
+        const AtomId na = doc.molecule().addAtom(QStringLiteral("Na"), -5.0, 0.0);
+        doc.molecule().setAtomCharge(na, 1);
+        const AtomId cl = doc.molecule().addAtom(QStringLiteral("Cl"), -3.5, 0.0);
+        doc.molecule().setAtomCharge(cl, -1);
+        doc.molecule().addRxnArrow(-1.0, 0.0, 2.0, 0.0);
+        addLaidOutAt(doc.molecule(), "[Na+].[Cl-]", 5.5, 0.0);
+
+        const ReactionAnalysisResult r = ReactionAnalysis::analyze(doc.molecule(), 1.5);
+        CHECK(r.valid, "phase3: salt reaction is valid");
+        CHECK(r.reactantCount == 1, "phase3: Na+ and Cl- merge into 1 reactant");
+        CHECK(r.reactantCount == 1 && r.components.first().formula == QStringLiteral("ClNa")
+              && r.components.first().netCharge == 0,
+              "phase3: merged salt reactant is ClNa with netCharge 0");
+    }
+
+    // 5. Catalyst above arrow excluded from mass/charge balance
+    {
+        DocumentState doc;
+        addLaidOutAt(doc.molecule(), "OC(=O)c1ccccc1O", -10.0, 0.0);
+        addLaidOutAt(doc.molecule(), "CC(=O)OC(=O)C", -4.5, 0.0);
+        doc.molecule().addRxnArrow(-1.0, 0.0, 2.0, 0.0);
+        addLaidOutAt(doc.molecule(), "OS(=O)(=O)O", 0.5, 3.0);
+        addLaidOutAt(doc.molecule(), "CC(=O)Oc1ccccc1C(=O)O", 6.0, 0.0);
+        addLaidOutAt(doc.molecule(), "CC(=O)O", 11.5, 0.0);
+
+        const ReactionAnalysisResult r = ReactionAnalysis::analyze(doc.molecule(), 1.5);
+        CHECK(r.valid && r.catalystCount == 1, "phase3: H2SO4 above arrow classified as catalyst");
+        CHECK(r.balanced, "phase3: catalyst excluded from balance so reaction stays balanced");
+    }
+
+    // 6. No reaction arrow
+    {
+        DocumentState doc;
+        addLaidOutAt(doc.molecule(), "c1ccccc1", 0.0, 0.0);
+        const ReactionAnalysisResult r = ReactionAnalysis::analyze(doc.molecule(), 1.5);
+        CHECK(!r.valid && !r.error.isEmpty(), "phase3: single molecule without arrow rejected");
+    }
+
+    // 7. Mechanism-only arrow rejected
+    {
+        DocumentState doc;
+        addLaidOutAt(doc.molecule(), "OC(=O)c1ccccc1O", -6.0, 0.0);
+        const RxnArrowId aid = doc.molecule().addRxnArrow(-1.0, 0.0, 2.0, 0.0);
+        doc.molecule().setRxnArrowMode(aid, QStringLiteral("curved-mechanism"));
+        addLaidOutAt(doc.molecule(), "CC(=O)O", 6.0, 0.0);
+        const ReactionAnalysisResult r = ReactionAnalysis::analyze(doc.molecule(), 1.5);
+        CHECK(!r.valid && r.error.contains(QStringLiteral("No reaction arrow on canvas")),
+              "phase3: mechanism-only arrow rejected");
+    }
+
+    // 8. Catalyst threshold scales with effective bond length (0.5x and 2.0x rescale)
+    {
+        DocumentState doc;
+        addLaidOutAt(doc.molecule(), "CC(=O)O", -6.0, 0.0);
+        doc.molecule().addRxnArrow(-1.0, 0.0, 2.0, 0.0);
+        // Place catalyst at perp = 0.9 at default bond length 1.5 (> 0.6 threshold).
+        // When rescaled 0.5x (bond length 0.75), perp becomes 0.45 (< 0.6 old hardcoded, > 0.3 scaled).
+        doc.molecule().addAtom(QStringLiteral("H"), 0.5, 0.9);
+        addLaidOutAt(doc.molecule(), "CC(=O)O", 6.0, 0.0);
+        const ReactionAnalysisResult rBase = ReactionAnalysis::analyze(doc.molecule(), 1.5);
+        CHECK(rBase.valid && rBase.catalystCount == 1 && rBase.balanced,
+              "phase3: catalyst at perp=0.9 classified as catalyst at BL=1.5");
+
+        DrawingStyle sHalf = doc.drawingStyle();
+        sHalf.bondLength = 0.75;
+        doc.applyDrawingStyleWithRescale(sHalf);
+        const ReactionAnalysisResult rHalf = ReactionAnalysis::analyze(doc.molecule(), 0.75);
+        CHECK(rHalf.valid && rHalf.catalystCount == 1 && rHalf.balanced,
+              "phase3: catalyst stays catalyst after 0.5x rescale (BL=0.75)");
+
+        DrawingStyle sDouble = doc.drawingStyle();
+        sDouble.bondLength = 3.0;
+        doc.applyDrawingStyleWithRescale(sDouble);
+        const ReactionAnalysisResult rDouble = ReactionAnalysis::analyze(doc.molecule(), 3.0);
+        CHECK(rDouble.valid && rDouble.catalystCount == 1 && rDouble.balanced,
+              "phase3: catalyst stays catalyst after 2.0x rescale (BL=3.0)");
+    }
+
+    // 9. 1D horizontal molecule (height == 0) is included in reactionBBox
+    {
+        DocumentState doc;
+        const AtomId h = doc.molecule().addAtom(QStringLiteral("H"), -12.0, 0.0);
+        const AtomId cl = doc.molecule().addAtom(QStringLiteral("Cl"), -10.5, 0.0);
+        doc.molecule().addBond(h, cl, 1);
+        doc.molecule().addRxnArrow(-1.0, 0.0, 2.0, 0.0);
+        addLaidOutAt(doc.molecule(), "Cl", 6.0, 0.0);
+        const ReactionAnalysisResult r = ReactionAnalysis::analyze(doc.molecule(), 1.5);
+        CHECK(r.valid && r.reactionBBox.left() <= -11.9,
+              "phase3: 1D horizontal structure contributes to reactionBBox");
+    }
+
+    // 10. Multi-step reaction (2 non-mechanism arrows) rejected; 1 reaction + 1 mechanism arrow accepted
+    {
+        DocumentState doc;
+        addLaidOutAt(doc.molecule(), "CC(=O)O", -8.0, 0.0);
+        doc.molecule().addRxnArrow(-5.0, 0.0, -2.0, 0.0);
+        addLaidOutAt(doc.molecule(), "CC(=O)O", 0.0, 0.0);
+        const RxnArrowId a2 = doc.molecule().addRxnArrow(3.0, 0.0, 6.0, 0.0);
+        addLaidOutAt(doc.molecule(), "CC(=O)O", 9.0, 0.0);
+        const ReactionAnalysisResult rMulti = ReactionAnalysis::analyze(doc.molecule(), 1.5);
+        CHECK(!rMulti.valid && rMulti.error.contains(QStringLiteral("Multiple reaction arrows")),
+              "phase3: multiple non-mechanism reaction arrows rejected");
+
+        doc.molecule().setRxnArrowMode(a2, QStringLiteral("curved-mechanism"));
+        const ReactionAnalysisResult rOnePlusMech = ReactionAnalysis::analyze(doc.molecule(), 1.5);
+        CHECK(rOnePlusMech.valid,
+              "phase3: single reaction arrow plus curved mechanism arrow accepted");
+    }
+}
+
+static void test_richTextEditingUndoAndAnnotationLinks() {
+    std::printf("--- Test: rich text editing undo, affectsChemistry=false, and AnnotationLink preservation ---\n");
+    DocumentState doc(QStringLiteral("CCO"));
+    const QList<AtomId> atoms = doc.molecule().atomIds();
+    CHECK(!atoms.isEmpty(), "setup: ethanol loaded");
+
+    const quint64 chemRev0 = doc.chemistryRevision();
+    const quint64 editRev0 = doc.editRevision();
+
+    // 1. Place an IUPAC Name annotation
+    DocumentState::AnnotationItem nameItem;
+    nameItem.atomIds = atoms;
+    nameItem.text = QStringLiteral("ethanol");
+    nameItem.width = 2.0;
+    nameItem.lineHeight = 0.5;
+    const QList<TextId> placed = doc.placeStructureAnnotations(DocumentState::AnnotationKind::Name, {nameItem});
+    CHECK(placed.size() == 1 && placed[0] >= 0, "IUPAC name annotation placed");
+    const TextId tid = placed[0];
+
+    // 1b. A style patch that normalizes to the stored value must NOT push a no-op undo entry
+    const int editRevBeforeNoop = doc.editRevision();
+    QVariantMap noopPatch;
+    noopPatch["fontSize"] = -1.0;
+    doc.setTextStyle(tid, noopPatch);
+    CHECK(doc.editRevision() == editRevBeforeNoop,
+          "setTextStyle with fontSize normalizing to current value pushes no undo entry");
+
+    // 2. Style and move it — must NOT bump chemistryRevision
+    QVariantMap patch;
+    patch["fontFamily"] = QStringLiteral("Georgia");
+    patch["fontSize"] = 16.0;
+    patch["bold"] = true;
+    patch["underline"] = true;
+    patch["color"] = QStringLiteral("#0067C0");
+    patch["align"] = QStringLiteral("center");
+    doc.setTextStyle(tid, patch);
+    doc.moveText(tid, 5.0, 6.0);
+
+    CHECK(doc.chemistryRevision() == chemRev0, "setTextStyle and moveText do not bump chemistryRevision");
+    CHECK(doc.editRevision() > editRev0, "text edits bump editRevision");
+
+    TextAnnotation ann;
+    CHECK(doc.molecule().textAnnotation(tid, ann) &&
+          ann.fontFamily == QStringLiteral("Georgia") && ann.fontSize == 16.0 &&
+          ann.bold && ann.underline && ann.color == QStringLiteral("#0067C0") &&
+          ann.align == QStringLiteral("center") && ann.x == 5.0 && ann.y == 6.0,
+          "style patch and move applied");
+
+    // 3. Re-run placeStructureAnnotations with updated name — preserves user style & moved position
+    DocumentState::AnnotationItem nameItem2 = nameItem;
+    nameItem2.text = QStringLiteral("ethan-1-ol");
+    const QList<TextId> placed2 = doc.placeStructureAnnotations(DocumentState::AnnotationKind::Name, {nameItem2});
+    CHECK(placed2.size() == 1 && placed2[0] == tid, "re-placed annotation reuses linked TextId");
+    CHECK(doc.molecule().textAnnotation(tid, ann) &&
+          ann.content == QStringLiteral("ethan-1-ol") &&
+          ann.fontFamily == QStringLiteral("Georgia") && ann.fontSize == 16.0 &&
+          ann.bold && ann.underline && ann.color == QStringLiteral("#0067C0") &&
+          ann.align == QStringLiteral("center") && ann.x == 5.0 && ann.y == 6.0,
+          "regenerating IUPAC name preserves user style and user-moved position");
+
+    // Undo restores old content and style
+    doc.undo();
+    CHECK(doc.molecule().textAnnotation(tid, ann) &&
+          ann.content == QStringLiteral("ethanol") && ann.fontFamily == QStringLiteral("Georgia"),
+          "undo of placeStructureAnnotations restores previous content and keeps style");
+
+    // 4. Delete linked annotation + undo restores BOTH annotation and AnnotationLink
+    doc.deleteText(tid);
+    CHECK(doc.chemistryRevision() == chemRev0, "deleteText does not bump chemistryRevision");
+    CHECK(!doc.molecule().textAnnotation(tid, ann), "text removed by deleteText");
+
+    doc.undo();
+    CHECK(doc.molecule().textAnnotation(tid, ann) &&
+          ann.content == QStringLiteral("ethanol") &&
+          ann.fontFamily == QStringLiteral("Georgia") && ann.x == 5.0 && ann.y == 6.0,
+          "undo of deleteText restores styled annotation at original position");
+
+    // Re-running placeStructureAnnotations after undo of deleteText must still match the restored link
+    const QList<TextId> placed3 = doc.placeStructureAnnotations(DocumentState::AnnotationKind::Name, {nameItem2});
+    CHECK(placed3.size() == 1 && placed3[0] == tid,
+          "undo of deleteText also restores AnnotationLink");
+
+    // 5. Direct addText / updateText also keep chemistryRevision unchanged
+    const TextId freeId = doc.addText(QStringLiteral("free"), 1.0, 1.0, false, false);
+    doc.updateText(freeId, QStringLiteral("free2"), true, false);
+    CHECK(freeId >= 0 && doc.chemistryRevision() == chemRev0,
+          "addText and updateText do not bump chemistryRevision");
+}
+
+static void test_biopolymerM1InvalidationAndHighWaterIds() {
+    std::printf("--- Test: M1 chemical post-mutation invalidation hook & live-drag baseline ---\n");
+    const IndigoMonomerAdapter adapter;
+
+    auto makeTwoChainDoc = [&](DocumentState& doc, int& pepCid, int& dnaCid) {
+        ChainExpansionOptions pOpts; pOpts.chainName = QStringLiteral("Pep"); pOpts.centerX = 0.0;
+        const auto pRes = adapter.expandChain(doc.molecule(), doc.biopolymerState(), PolymerType::Peptide,
+                                              {QStringLiteral("A"), QStringLiteral("G"), QStringLiteral("C"), QStringLiteral("S")}, pOpts);
+        pepCid = pRes.chainId;
+        ChainExpansionOptions dOpts; dOpts.chainName = QStringLiteral("Dna"); dOpts.centerX = 40.0;
+        const auto dRes = adapter.expandChain(doc.molecule(), doc.biopolymerState(), PolymerType::DNA,
+                                              {QStringLiteral("A"), QStringLiteral("C"), QStringLiteral("G"), QStringLiteral("T")}, dOpts);
+        dnaCid = dRes.chainId;
+        doc.syncAndClampBiopolymerHighWater();
+        return pRes.success && dRes.success;
+    };
+
+    auto selectAllInChain = [&](DocumentState& doc, int cid) {
+        doc.clearSelection();
+        for (int rid : doc.biopolymerState().residueIdsInChain(cid)) {
+            for (AtomId aid : doc.biopolymerState().atomsOwnedByResidue(rid)) {
+                doc.addAtomToSelection(aid);
+            }
+        }
+    };
+
+    // 1. Rigid transforms & whole-chain FlipH/FlipV keep all mappings valid
+    {
+        DocumentState doc;
+        int pepCid = -1, dnaCid = -1;
+        CHECK(makeTwoChainDoc(doc, pepCid, dnaCid), "M1 setup two-chain doc");
+        selectAllInChain(doc, pepCid);
+        doc.moveSelectionLive(3.0, 2.0);
+        doc.commitMove();
+        CHECK(doc.biopolymerState().isFullyValid(), "whole-chain move keeps mappings valid");
+
+        selectAllInChain(doc, pepCid);
+        doc.rotateSelectionLive(0.7);
+        doc.commitRotate();
+        CHECK(doc.biopolymerState().isFullyValid(), "whole-chain rotate keeps mappings valid");
+
+        selectAllInChain(doc, pepCid);
+        doc.scaleSelectionLive(1.2, 0.0, 0.0);
+        doc.commitScale();
+        CHECK(doc.biopolymerState().isFullyValid(), "whole-chain scale keeps mappings valid");
+
+        selectAllInChain(doc, pepCid);
+        doc.rotateSelection90CW();
+        doc.rotateSelection90CCW();
+        CHECK(doc.biopolymerState().isFullyValid(), "rotateSelection90CW/CCW keep mappings valid");
+
+        selectAllInChain(doc, pepCid);
+        doc.flipSelectionHorizontal();
+        CHECK(doc.biopolymerState().isFullyValid(), "whole-chain flipSelectionHorizontal keeps mappings valid");
+
+        selectAllInChain(doc, pepCid);
+        doc.flipSelectionVertical();
+        CHECK(doc.biopolymerState().isFullyValid(), "whole-chain flipSelectionVertical keeps mappings valid");
+
+        doc.addText(QStringLiteral("note"), 5.0, 5.0, false, false);
+        CHECK(doc.biopolymerState().isFullyValid(), "non-chemical text edit keeps mappings valid");
+    }
+
+    // 2. Targeted atom/bond/stereo/substituent edits invalidate ONLY the affected residue
+    {
+        DocumentState doc;
+        int pepCid = -1, dnaCid = -1;
+        makeTwoChainDoc(doc, pepCid, dnaCid);
+        const QList<int> pRids = doc.biopolymerState().residueIdsInChain(pepCid);
+        const int alaRid = pRids[0], glyRid = pRids[1], cysRid = pRids[2], serRid = pRids[3];
+
+        // Find Cys S atom (side chain)
+        AtomId cysS = -1;
+        for (AtomId aid : doc.biopolymerState().atomsOwnedByResidue(cysRid)) {
+            if (doc.molecule().atomSymbol(aid) == QLatin1String("S")) { cysS = aid; break; }
+        }
+        CHECK(cysS >= 0, "found Cys sulfur");
+
+        // Label edit on Cys S
+        doc.changeAtomLabel(cysS, QStringLiteral("O"));
+        CHECK(!doc.biopolymerState().residue(cysRid)->isValid &&
+                  doc.biopolymerState().residue(alaRid)->isValid &&
+                  doc.biopolymerState().isChainFullyMapped(dnaCid),
+              "changeAtomLabel invalidates only Cys residue");
+        doc.undo();
+        CHECK(doc.biopolymerState().residue(cysRid)->isValid, "undo restores Cys validity after label edit");
+
+        // Charge, isotope, radical, valence
+        doc.changeAtomCharge(cysS, -1);
+        CHECK(!doc.biopolymerState().residue(cysRid)->isValid && doc.biopolymerState().residue(alaRid)->isValid,
+              "changeAtomCharge invalidates only Cys");
+        doc.undo();
+        doc.changeAtomIsotope(cysS, 34);
+        CHECK(!doc.biopolymerState().residue(cysRid)->isValid, "changeAtomIsotope invalidates Cys");
+        doc.undo();
+        doc.changeAtomRadical(cysS, INDIGO_DOUBLET);
+        CHECK(!doc.biopolymerState().residue(cysRid)->isValid, "changeAtomRadical invalidates Cys");
+        doc.undo();
+        doc.changeAtomValence(cysS, 2);
+        CHECK(!doc.biopolymerState().residue(cysRid)->isValid, "changeAtomValence invalidates Cys");
+        doc.undo();
+
+        // Side-chain bond order edit on Ser C-O
+        AtomId serO = -1, serC = -1;
+        for (AtomId aid : doc.biopolymerState().atomsOwnedByResidue(serRid)) {
+            if (doc.molecule().atomSymbol(aid) == QLatin1String("O")) {
+                const auto neis = doc.molecule().neighborAtomIds(aid);
+                if (neis.size() == 1 && doc.molecule().bondOrder(doc.molecule().findBond(aid, neis[0])) == 1 &&
+                    doc.molecule().neighborAtomIds(neis[0]).size() <= 2) {
+                    serO = aid; serC = neis[0]; break;
+                }
+            }
+        }
+        const BondId serBond = (serO >= 0 && serC >= 0) ? doc.molecule().findBond(serO, serC) : -1;
+        CHECK(serBond >= 0, "found Ser side-chain C-O bond");
+        if (serBond >= 0) {
+            doc.changeBondOrder(serBond, 2);
+            CHECK(!doc.biopolymerState().residue(serRid)->isValid && doc.biopolymerState().residue(alaRid)->isValid,
+                  "changeBondOrder invalidates only Ser");
+            doc.undo();
+            doc.deleteBond(serBond);
+            CHECK(!doc.biopolymerState().residue(serRid)->isValid && doc.biopolymerState().residue(alaRid)->isValid,
+                  "deleteBond (side-chain) invalidates only Ser");
+            doc.undo();
+            doc.deleteAtom(serO);
+            CHECK(!doc.biopolymerState().residue(serRid)->isValid && doc.biopolymerState().residue(alaRid)->isValid,
+                  "deleteAtom (side-chain) invalidates only Ser");
+            doc.undo();
+        }
+
+        // Substituent added onto achiral Gly C-alpha (caught by sorted incidentBonds diff!)
+        AtomId glyCa = -1;
+        for (AtomId aid : doc.biopolymerState().atomsOwnedByResidue(glyRid)) {
+            if (doc.molecule().atomSymbol(aid) == QLatin1String("C")) {
+                bool hasN = false, hasC = false;
+                for (AtomId nei : doc.molecule().neighborAtomIds(aid)) {
+                    if (doc.molecule().atomSymbol(nei) == QLatin1String("N")) hasN = true;
+                    if (doc.molecule().atomSymbol(nei) == QLatin1String("C")) hasC = true;
+                }
+                if (hasN && hasC) { glyCa = aid; break; }
+            }
+        }
+        CHECK(glyCa >= 0, "found achiral Gly C-alpha");
+        const AtomId glySub = doc.addAtom(QStringLiteral("C"), 0.0, -5.0);
+        doc.addBond(glyCa, glySub, 1);
+        CHECK(!doc.biopolymerState().residue(glyRid)->isValid && doc.biopolymerState().residue(alaRid)->isValid,
+              "substituent added to achiral Gly C-alpha invalidates Gly");
+        doc.undo();
+
+        // invertStereo & assignStereoGroup on Ala C-alpha
+        AtomId alaCa = -1;
+        for (AtomId aid : doc.biopolymerState().atomsOwnedByResidue(alaRid)) {
+            if (doc.molecule().stereocenterType(aid) > 0) { alaCa = aid; break; }
+        }
+        CHECK(alaCa >= 0, "found Ala stereocenter");
+        doc.clearSelection();
+        doc.addAtomToSelection(alaCa);
+        CHECK(doc.invertStereo(), "invertStereo succeeds on Ala");
+        CHECK(!doc.biopolymerState().residue(alaRid)->isValid && doc.biopolymerState().residue(cysRid)->isValid,
+              "invertStereo invalidates only Ala");
+        doc.undo();
+
+        doc.clearSelection();
+        doc.addAtomToSelection(alaCa);
+        CHECK(doc.assignStereoGroup(QStringLiteral("or"), 1), "assignStereoGroup succeeds on Ala");
+        CHECK(!doc.biopolymerState().residue(alaRid)->isValid && doc.biopolymerState().residue(cysRid)->isValid,
+              "assignStereoGroup invalidates only Ala");
+        doc.undo();
+
+        // Live drag moving one substituent across wedged Ala C-alpha to invert CIP
+        AtomId alaMe = -1;
+        for (AtomId nei : doc.molecule().neighborAtomIds(alaCa)) {
+            if (doc.molecule().atomSymbol(nei) == QLatin1String("C") && doc.molecule().neighborAtomIds(nei).size() == 1) {
+                alaMe = nei; break;
+            }
+        }
+        CHECK(alaMe >= 0, "found Ala methyl substituent");
+        double cx = 0, cy = 0, mx = 0, my = 0;
+        doc.molecule().atomPos(alaCa, cx, cy);
+        doc.molecule().atomPos(alaMe, mx, my);
+        // Reflect methyl across C-alpha (pushes it to the opposite side, flipping CIP)
+        doc.clearSelection();
+        doc.addAtomToSelection(alaMe);
+        doc.moveSelectionLive(2.0 * (cx - mx), 2.0 * (cy - my));
+        doc.commitMove();
+        CHECK(!doc.biopolymerState().residue(alaRid)->isValid && doc.biopolymerState().residue(cysRid)->isValid,
+              "live drag inverting Ala C-alpha invalidates only Ala");
+        doc.undo();
+        CHECK(doc.biopolymerState().residue(alaRid)->isValid, "undo restores Ala validity after inverting live drag");
+
+        // A partial (non-rigid) drag that keeps the configuration leaves Ala valid, and the
+        // fragment-scoped CIP check leaves the other chain's stereo residues alone.
+        doc.clearSelection();
+        doc.addAtomToSelection(alaMe);
+        doc.moveSelectionLive(0.15 * (mx - cx), 0.15 * (my - cy));
+        doc.commitMove();
+        bool dnaResiduesValid = true;
+        for (int rid : doc.biopolymerState().residueIdsInChain(dnaCid)) {
+            if (!doc.biopolymerState().residue(rid)->isValid) dnaResiduesValid = false;
+        }
+        CHECK(doc.biopolymerState().residue(alaRid)->isValid && dnaResiduesValid &&
+                  doc.biopolymerState().chain(dnaCid)->isValid,
+              "configuration-preserving partial drag keeps Ala and the DNA chain valid");
+        doc.undo();
+
+        // Backbone peptide bond deletion invalidates chain A while chain B stays valid
+        const BondId pepBond = doc.biopolymerState().connectionBond(alaRid, glyRid);
+        CHECK(pepBond >= 0, "found backbone peptide bond");
+        doc.deleteBond(pepBond);
+        CHECK(!doc.biopolymerState().chain(pepCid)->isValid && doc.biopolymerState().chain(dnaCid)->isValid,
+              "backbone bond deletion invalidates only peptide chain");
+        doc.undo();
+        CHECK(doc.biopolymerState().chain(pepCid)->isValid, "undo restores peptide chain validity");
+    }
+
+    // 3. deserializeMol(..., preserveExtensions=true) marks biopolymer unmapped/invalid; undo restores
+    {
+        DocumentState doc;
+        int pepCid = -1, dnaCid = -1;
+        makeTwoChainDoc(doc, pepCid, dnaCid);
+        const QString molStr = doc.molecule().toMolfile().value;
+        CHECK(doc.deserializeMol(molStr, false, true), "deserializeMol preserveExtensions succeeds");
+        CHECK(!doc.biopolymerState().isFullyValid() && !doc.biopolymerState().chain(pepCid)->isValid,
+              "deserializeMol preserveExtensions invalidates unmapped biopolymer state");
+        doc.undo();
+        CHECK(doc.biopolymerState().isFullyValid(), "undo restores valid mappings after deserializeMol");
+    }
+
+    // 4. biopolymerAuthoritative commands skip reconciliation diff; unrelated paste gets fresh IDs
+    {
+        DocumentState doc;
+        int pepCid = -1, dnaCid = -1;
+        makeTwoChainDoc(doc, pepCid, dnaCid);
+        const QList<int> allRids = doc.biopolymerState().allResidueIds();
+        const QSet<AtomId> ownedBefore = doc.biopolymerState().atomsFromResidues(
+            QSet<int>(allRids.begin(), allRids.end()));
+        const QString benz = EditableMolecule("c1ccccc1").toMolfile().value;
+        const int atomCountBeforePaste = doc.molecule().atomCount();
+        doc.insertStructureAt(benz, 100.0, 100.0);
+        CHECK(doc.molecule().atomCount() == atomCountBeforePaste + 6, "pasting benzene added 6 atoms");
+        CHECK(doc.biopolymerState().isFullyValid(), "pasting separate structure keeps biopolymer valid");
+        for (AtomId aid : doc.molecule().atomIds()) {
+            double x = 0, y = 0; doc.molecule().atomPos(aid, x, y);
+            if (x > 90.0) CHECK(!ownedBefore.contains(aid), "pasted atom got fresh ID outside residue ownership");
+        }
+    }
+}
+
+static void test_pr31ChemistryAndAnnotationRegressions() {
+    std::printf("--- Test: PR #31 rescale anchors, contracted S-group & role-scoped salt merge ---\n");
+    // 1. applyDrawingStyleWithRescale scales AnnotationLink::placedAt (and undo restores it)
+    {
+        DocumentState doc;
+        const AtomId a = doc.addAtom(QStringLiteral("C"), 0.0, 0.0);
+        const AtomId b = doc.addAtom(QStringLiteral("O"), 1.5, 0.0);
+        doc.addBond(a, b, 1);
+        const QList<AtomId> atoms = doc.molecule().atomIds();
+        DocumentState::AnnotationItem item;
+        item.atomIds = atoms;
+        item.text = QStringLiteral("methanol");
+        item.width = 2.0;
+        item.lineHeight = 0.5;
+        const QList<TextId> placed = doc.placeStructureAnnotations(DocumentState::AnnotationKind::Name, {item});
+        CHECK(placed.size() == 1 && placed[0] >= 0, "placed 1 linked name annotation");
+        const TextId tid = placed[0];
+        double x0 = 0.0, y0 = 0.0;
+        QString txt;
+        bool bold = false, italic = false;
+        CHECK(doc.molecule().textAnnotationContent(tid, x0, y0, txt, bold, italic), "read initial annotation pos");
+
+        DrawingStyle doubled = doc.drawingStyle();
+        doubled.bondLength = doc.drawingStyle().bondLength * 2.0;
+        doc.applyDrawingStyleWithRescale(doubled);
+
+        double x1 = 0.0, y1 = 0.0;
+        CHECK(doc.molecule().textAnnotationContent(tid, x1, y1, txt, bold, italic), "read rescaled annotation pos");
+        CHECK(std::abs(y1 - y0) > 0.1, "rescale moved annotation away from original y0");
+
+        // Move ONLY the atoms by (0.0, 5.0)
+        doc.clearSelection();
+        doc.addAtomToSelection(a);
+        doc.addAtomToSelection(b);
+        doc.moveSelectionLive(0.0, 5.0);
+        doc.commitMove();
+
+        // Regenerate with updated name -> must still auto-position (NOT treated as user-moved!)
+        item.text = QStringLiteral("methanol-renamed");
+        const QList<TextId> placed2 = doc.placeStructureAnnotations(DocumentState::AnnotationKind::Name, {item});
+        double x2 = 0.0, y2 = 0.0;
+        CHECK(placed2.size() == 1 && placed2[0] == tid, "re-placed annotation reuses linked TextId after rescale");
+        doc.molecule().textAnnotationContent(tid, x2, y2, txt, bold, italic);
+        CHECK(txt == QStringLiteral("methanol-renamed"), "name text updated after rescale");
+        CHECK(y2 > y1 + 4.0, "rescaled annotation remains linked and tracks moved atoms");
+
+        // Verify undo restores original coords and anchor
+        doc.undo(); // undo placeStructureAnnotations
+        doc.undo(); // undo commitMove
+        doc.undo(); // undo applyDrawingStyleWithRescale
+        double x3 = 0.0, y3 = 0.0;
+        doc.molecule().textAnnotationContent(tid, x3, y3, txt, bold, italic);
+        CHECK(std::abs(x3 - x0) < 1e-4 && std::abs(y3 - y0) < 1e-4, "undo rescale restores annotation coordinates");
+
+        // Verify undone link anchor is also restored to (x0, y0)
+        doc.clearSelection();
+        doc.addAtomToSelection(a);
+        doc.addAtomToSelection(b);
+        doc.moveSelectionLive(0.0, -5.0);
+        doc.commitMove();
+        const QList<TextId> placed3 = doc.placeStructureAnnotations(DocumentState::AnnotationKind::Name, {item});
+        double x4 = 0.0, y4 = 0.0;
+        doc.molecule().textAnnotationContent(tid, x4, y4, txt, bold, italic);
+        CHECK(placed3.size() == 1 && placed3[0] == tid && y4 < y0 - 4.0,
+              "undo rescale also restores AnnotationLink anchor");
+    }
+
+    // 2. Contracted S-group reactant whose hidden members lie right of arrow stays Reactant
+    {
+        TemplateLibrary lib(
+            QStringLiteral(SKETCH_SOURCE_DIR "/templates/fg.sdf"),
+            QStringLiteral(SKETCH_SOURCE_DIR "/templates/library.sdf"),
+            QStringLiteral(SKETCH_SOURCE_DIR "/templates/salts-and-solvents.sdf"));
+        DocumentState doc;
+        doc.molecule().addRxnArrow(0.0, 0.0, 3.0, 0.0);
+        const AtomId c0 = doc.molecule().addAtom(QStringLiteral("C"), -3.0, 0.0);
+        doc.insertFunctionalGroup(lib, QStringLiteral("Boc"), -1.5, 0.0, c0, /*fullStructure=*/false);
+        const QList<SGroupId> sgs = doc.molecule().sgroupIds();
+        CHECK(sgs.size() == 1 && !doc.molecule().sgroupExpanded(sgs[0]),
+              "contracted Boc S-group exists");
+        if (sgs.size() == 1) {
+            AtomId attach = -1;
+            CHECK(doc.molecule().superatomAttachAtom(sgs[0], attach) && attach >= 0,
+                  "contracted Boc S-group has attachment atom");
+            doc.molecule().setAtomPos(attach, -1.5, 0.0);
+            for (AtomId mid : doc.molecule().sgroupMemberAtomIds(sgs[0])) {
+                if (mid != attach) doc.molecule().setAtomPos(mid, 10.0, 0.0);
+            }
+        }
+        doc.molecule().addAtom(QStringLiteral("C"), 5.0, 0.0);
+        const QJsonObject rx = QJsonDocument::fromJson(doc.analyzeReactionJson().toUtf8()).object();
+        CHECK(rx.value(QStringLiteral("valid")).toBool(), "contracted S-group reaction analysis valid");
+        CHECK(rx.value(QStringLiteral("reactantCount")).toInt() == 1 &&
+                  rx.value(QStringLiteral("productCount")).toInt() == 1,
+              "contracted S-group classified by visible anchor left of arrow, not hidden members");
+    }
+
+    // 3. Opposite-charge ions across short arrow do NOT salt-merge across reaction roles
+    {
+        DocumentState doc;
+        doc.molecule().addRxnArrow(-1.0, 0.0, 1.0, 0.0);
+        const AtomId rCl = doc.molecule().addAtom("Cl", -8.0, 0.0);
+        const AtomId rNa = doc.molecule().addAtom("Na", -2.0, 0.0);
+        const AtomId pCl = doc.molecule().addAtom("Cl", 2.0, 0.0);
+        const AtomId pNa = doc.molecule().addAtom("Na", 8.0, 0.0);
+        doc.molecule().setAtomCharge(rCl, -1);
+        doc.molecule().setAtomCharge(rNa, 1);
+        doc.molecule().setAtomCharge(pCl, -1);
+        doc.molecule().setAtomCharge(pNa, 1);
+        const QJsonObject rx = QJsonDocument::fromJson(doc.analyzeReactionJson().toUtf8()).object();
+        CHECK(rx.value(QStringLiteral("valid")).toBool() && rx.value(QStringLiteral("balanced")).toBool(),
+              "Na+/Cl- across short arrow remain in separate roles and stay balanced");
+        CHECK(rx.value(QStringLiteral("reactantCount")).toInt() == 2 &&
+                  rx.value(QStringLiteral("productCount")).toInt() == 2,
+              "middle Na+/Cl- pair at distance 4.0 does not merge across the arrow");
+    }
+
+    // 4. PR #27 x PR #31: clearCanvas clears empty biopolymer chain
+    {
+        DocumentState doc;
+        doc.addBiopolymerChain(QStringLiteral("A"), PolymerType::Peptide);
+        CHECK(doc.biopolymerState().chainCount() == 1, "setup: empty biopolymer chain created");
+        doc.clearCanvas();
+        CHECK(doc.biopolymerState().chainCount() == 0, "clearCanvas clears document with only an empty biopolymer chain");
+    }
+
+    // 5. PR #27 x PR #31: sub-threshold scale / full-turn rotate reset live-drag baseline cleanly
+    {
+        DocumentState doc;
+        const IndigoMonomerAdapter adapter;
+        ChainExpansionOptions opts;
+        opts.chainName = QStringLiteral("P");
+        const auto exp = adapter.expandChain(doc.molecule(), doc.biopolymerState(), PolymerType::Peptide,
+                                             {QStringLiteral("A"), QStringLiteral("G")}, opts);
+        doc.syncAndClampBiopolymerHighWater();
+        CHECK(exp.success && doc.biopolymerState().isFullyValid(), "setup: mapped peptide chain valid");
+        doc.selectAll();
+        doc.markClean();
+        doc.scaleSelectionLive(1.000001, 0.0, 0.0);
+        doc.commitScale();
+        CHECK(doc.biopolymerState().isFullyValid() && !doc.isDirty(),
+              "sub-threshold scale keeps peptide valid and clean");
+        doc.rotateSelectionLive(2.0 * 3.14159265358979323846);
+        doc.commitRotate();
+        CHECK(doc.biopolymerState().isFullyValid() && !doc.isDirty(),
+              "full-turn rotate keeps peptide valid and clean");
+
+        // 6. PR #27 x PR #31: refused addBond leaves biopolymer valid, keeps redo, pushes no undo
+        const BondId firstBond = doc.molecule().bondIds().first();
+        AtomId pa = -1, pb = -1;
+        CHECK(doc.molecule().bondEndpoints(firstBond, pa, pb), "found bonded peptide atoms");
+        doc.addRxnPlus(9.0, 9.0);
+        doc.undo();
+        doc.markClean();
+        CHECK(doc.addBond(pa, pb, 2) == -1, "refused duplicate addBond on peptide returns -1");
+        CHECK(doc.biopolymerState().isFullyValid() && doc.canRedo() && !doc.isDirty(),
+              "refused addBond preserves biopolymer validity, redo stack, and clean state");
+
+        // Subsequent real edit still reconciles (no stale m_bioBeforeLiveDrag)
+        doc.changeAtomLabel(pa, QStringLiteral("O"));
+        CHECK(!doc.biopolymerState().isFullyValid(),
+              "subsequent real label edit reconciles and invalidates affected residue");
+    }
+}
+
 // An edit that leaves the document as it was must not add an undo step, mark the document as
 // changed or drop the redo steps.
 static void test_editsThatChangeNothingAddNoUndoStep() {
@@ -5922,6 +7713,7 @@ static void test_newAtomDoesNotInheritFromDeletedAtom() {
 }
 
 int main() {
+    test_pr31ChemistryAndAnnotationRegressions();
     test_newAtomDoesNotInheritFromDeletedAtom();
     test_chargeChangeKeepsRadical();
     test_editsThatChangeNothingAddNoUndoStep();
@@ -6037,6 +7829,47 @@ int main() {
     test_drawingStyleAndPageSettingsUndoAndInvariants();
     test_bugSweepRegressions();
     test_round2BugSweepRegressions();
+    test_annotationPlacedCentredBelow();
+    test_annotationReplacesNotStacks();
+    test_annotationSurvivesAtomAdd();
+    test_annotationRecreatedAfterUserDelete();
+    test_annotationKeepsUserMovedPosition();
+    test_copyThenGenerateShiftsProperties();
+    test_generateAfterMovedNameAboveShiftsPropsAbove();
+    test_copyThenGenerateUndoThenRegenerate();
+    test_annotationBatchUndoRedo();
+    test_annotationClampedAtPageBottom();
+    test_annotationSurvivesWholeDocTransformPreserveExtensions();
+    test_annotationEmptyTextSkipped();
+    test_spliceOneOfTwoStructures();
+    test_spliceUndoRedo();
+    test_spliceRemapsAnnotationLinks();
+    test_spliceRemapsSaltAnnotationLinks();
+    test_splicePreservesContractedSuperatom();
+    test_spliceContractedSuperatomPreservesVisibleCentre();
+    test_spliceIonizeDoesNotMoveUnselectedCounterion();
+    test_splicePreservesHydrogenBondToUnselected();
+    test_splicePreservesMultipleHydrogenBondsDistinctAtoms();
+    test_spliceCrossBondAugmentingMatching();
+    test_preserveExtensionsRemapsDistinctStructures();
+    test_spliceRejectsEmptyMolfile();
+    test_scopedSerializeIgnoresReactionArrows();
+    test_scopedCheckIssuesRemapsAtomsAndBonds();
+    test_toMolfileMatchesAtomIdsInIndigoOrder();
+    test_coordinateJobRecentresEachComponent();
+    test_coordinateJobLayoutPreservesBondLength();
+    test_coordinateJobLayoutPreservesStereocenterOnReflection();
+    test_coordinateJobNoOpSkipsUndoStep();
+    test_coordinateJobPartialSelectionNoTranslate();
+    test_coordinateJobFullComponentRecentred();
+    test_coordinateJobEmptyMovableReturnsNoOp();
+    test_coordinateJobMismatchFallsBack();
+    test_coordinateJobOneUndoStep();
+    test_coordinateJobSkippedForReactions();
+    test_phase2StereoInversionAndGroups();
+    test_phase3ReactionBalance();
+    test_richTextEditingUndoAndAnnotationLinks();
+    test_biopolymerM1InvalidationAndHighWaterIds();
     std::printf("Summary: %d passed, %d failed.\n", g_pass, g_fail);
     return g_fail == 0 ? 0 : 1;
 }

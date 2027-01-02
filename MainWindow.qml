@@ -8,6 +8,7 @@ import "js/Selection.js" as Selection
 import "js/ToolLabels.js" as ToolLabels
 import "js/PageSizes.js" as PageSizes
 import "js/RecentFiles.js" as RecentFiles
+import "js/TextFormatting.js" as TextFormatting
 
 ApplicationWindow {
     id: window
@@ -57,20 +58,82 @@ ApplicationWindow {
     header: Rectangle {
         visible: Theme.isWindows
         enabled: Theme.isWindows
-        height: Theme.isWindows ? Theme.captionBarHeight : 0
+        height: Theme.isWindows ? 36 : 0
         clip: true
-        color: Theme.surface
+        color: Theme.background
         RowLayout {
             anchors.fill: parent
             spacing: 0
-            Text {
-                text: window.title
-                color: Theme.textPrimary
-                font { pixelSize: Theme.fontSizeCaption; family: Theme.fontFamily }
-                Layout.leftMargin: 16
+            Image {
+                source: "icons/app_icon_32.png"
+                Layout.leftMargin: 10
+                Layout.preferredWidth: 18
+                Layout.preferredHeight: 18
+                sourceSize: Qt.size(36, 36)
+                Layout.alignment: Qt.AlignVCenter
+            }
+            // Quick Access Toolbar (Save / Undo / Redo)
+            RowLayout {
+                Layout.leftMargin: 8
+                Layout.alignment: Qt.AlignVCenter
+                spacing: 2
+                IconCell {
+                    iconSource: "icons/save.svg"
+                    tip: "Save (Ctrl+S)"
+                    cellWidth: 28
+                    cellHeight: 28
+                    iconSize: 15
+                    enabled: !!window.activeSketch
+                    onClicked: window.saveActive(false)
+                }
+                IconCell {
+                    iconSource: "icons/undo.svg"
+                    tip: "Undo (Ctrl+Z)"
+                    cellWidth: 28
+                    cellHeight: 28
+                    iconSize: 15
+                    enabled: !!(window.activeCanvas && window.activeCanvas.canUndo)
+                    onClicked: if (window.activeCanvas) window.activeCanvas.undo()
+                }
+                IconCell {
+                    iconSource: "icons/redo.svg"
+                    tip: "Redo (Ctrl+Y)"
+                    cellWidth: 28
+                    cellHeight: 28
+                    iconSize: 15
+                    enabled: !!(window.activeCanvas && window.activeCanvas.canRedo)
+                    onClicked: if (window.activeCanvas) window.activeCanvas.redo()
+                }
+            }
+            Item {
                 Layout.fillWidth: true
-                elide: Text.ElideRight
-                verticalAlignment: Text.AlignVCenter
+                Layout.fillHeight: true
+                Text {
+                    anchors {
+                        left: parent.left
+                        right: parent.right
+                        leftMargin: 10
+                        rightMargin: 10
+                        verticalCenter: parent.verticalCenter
+                    }
+                    text: window.title
+                    color: Theme.textPrimary
+                    font { pixelSize: Theme.fontSizeCaption; family: Theme.fontFamily }
+                    elide: Text.ElideRight
+                    verticalAlignment: Text.AlignVCenter
+                }
+                TapHandler {
+                    acceptedButtons: Qt.LeftButton
+                    onTapped: if (tapCount === 2) {
+                        if (window.visibility === Window.Maximized)
+                            window.showNormal()
+                        else
+                            window.showMaximized()
+                    }
+                }
+                DragHandler {
+                    onActiveChanged: if(active) window.startSystemMove()
+                }
             }
             CaptionButton {
                 glyph: Theme.icon(0xE921, 0xF05B0)                       // ChromeMinimize
@@ -94,18 +157,6 @@ ApplicationWindow {
                 Accessible.name: "Close"
                 onClicked: window.close()
             }
-        }
-        TapHandler {
-            acceptedButtons: Qt.LeftButton
-            onTapped: if (tapCount === 2) {
-                if (window.visibility === Window.Maximized)
-                    window.showNormal()
-                else
-                    window.showMaximized()
-            }
-        }
-        DragHandler {
-            onActiveChanged: if(active) window.startSystemMove()
         }
     }
 
@@ -192,7 +243,9 @@ ApplicationWindow {
     onActiveCanvasChanged: {
         window._marginDragActive = false
         window._marginDragBase = null
+        propScopeTimer.stop()
         if (activeCanvas && activeCanvas.sketch) {
+            activeCanvas.commitInlineTextEdit()
             AppController.setV8Process(activeCanvas.sketch)
             const docId = DocumentManager.activeDocId
             if (!docFilePaths[docId] && !dirtyDocs[docId] && !canvasHasAnyContent(activeCanvas.sketch)) {
@@ -202,6 +255,7 @@ ApplicationWindow {
             }
             // Properties/stereo/check badges only refresh for the active document —
             // kick the debounce so a newly focused tab isn't stale until its next edit.
+            window._activeEditRev = activeCanvas.sketch ? activeCanvas.sketch.editRevision() : -1
             propUpdateTimer.restart()
             // A paste armed by a copy stays in the tab where the copy was made: after a tab
             // switch a click on the canvas must not paste. Paste and Ctrl+V still work.
@@ -283,14 +337,61 @@ ApplicationWindow {
             return
         }
         if (op === "iupac_name") {
-            // Use special molfile that prevents fabricated E/Z labels
-            activeSketch.requestMolfileForNaming("iupac_name")
+            window.startAnnotationBatch("name")
             return
         }
-        // One structure job at a time, so a late reply cannot land on another tab.
-        if (window.isProcessing) return
-        if (op !== "layout" && op !== "aromatize") window.isProcessing = true
+        if (op === "invert_stereo") {
+            if (window.isProcessing || window._annotationBatch !== null) return
+            activeSketch.invertStereo()
+            return
+        }
+        if (op === "enumerate_tautomers") {
+            if (!window.beginJob()) return
+            window.tagAsync("tautomers")
+            activeSketch.requestScopedSerialize("enumerate_tautomers")
+            return
+        }
+        if (op === "enumerate_stereoisomers") {
+            if (!window.beginJob()) return
+            window.tagAsync("stereoisomers")
+            activeSketch.requestScopedSerialize("enumerate_stereoisomers")
+            return
+        }
+        // One structure job at a time; structureResponseRoutes sets window.isProcessing = true
+        // synchronously when structureReady dispatches to indigoSvc (so an early no-op return
+        // never wedges isProcessing).
+        if (window.isProcessing || window._annotationBatch !== null) return
         activeSketch.requestSerialize(op)
+    }
+
+    function applyStereoGroup(type, groupNum) {
+        if (!activeSketch || window.isProcessing || window._annotationBatch !== null) return
+        activeSketch.assignStereoGroup(type, groupNum)
+    }
+
+    function openNameToStructure() {
+        if (window.refuseIfBusy()) return
+        taskDialogsGroup.nameToStructureDialog.open()
+    }
+
+    function checkReactionBalance() {
+        const raw = activeSketch ? activeSketch.analyzeReactionJson() : ""
+        let res = null
+        try {
+            res = raw ? JSON.parse(raw) : null
+        } catch (e) {
+            res = null
+        }
+        if (!res || !res.valid) {
+            messageDialogsGroup.workerErrorDialog.errorText =
+                "Check Balance: " + (res && res.error ? res.error : "Could not analyze reaction.")
+            messageDialogsGroup.workerErrorDialog.severe = false
+            messageDialogsGroup.workerErrorDialog.open()
+            return
+        }
+        messageDialogsGroup.noticeDialog.title = "Reaction Balance"
+        messageDialogsGroup.noticeDialog.text = (res.balanced ? "\u2713 " : "\u26A0 ") + res.summary + "\n\n" + res.detail
+        messageDialogsGroup.noticeDialog.open()
     }
 
     // What to do once a save started from the unsaved-changes prompt lands:
@@ -323,6 +424,12 @@ ApplicationWindow {
         t[kind] = activeSketch ? { docId: DocumentManager.activeDocId, rev: activeSketch.editRevision() } : null
         _asyncTags = t
     }
+    function clearTaggedPendingJob(kind) {
+        const t = _asyncTags[kind]
+        if (!t) return
+        const sketch = DocumentManager.documentFor(t.docId)
+        if (sketch) sketch.clearPendingJob(kind)
+    }
     // Canvas the reply belongs to, or null if that document closed or changed.
     function asyncTarget(kind, label) {
         const t = _asyncTags[kind]
@@ -352,17 +459,170 @@ ApplicationWindow {
     // does not supersede a calculation.
     property int _calcSeq: 0
     property int _calcLatest: 0
+    property int _propsRequest: 0
+    property int _checkedDocId: -1
+    property int _checkedRev: -1
+    property bool _checkedValid: false
+    property int _activeEditRev: -1
+    property var _propsScopeByReq: ({})
     property var _calcTags: ({})
-    // Latest name and substructure-search requests; replies to older ones are dropped.
-    property int _iupacRequest: 0
+    // Latest substructure-search request; replies to older ones are dropped.
     property int _smartsRequest: 0
+    property int _lastExplicitCheckReqId: 0
+    property int _lastExplicitCheckDocId: -1
+    property double _lastExplicitCheckRev: -1
+    property var _annotationBatch: null
+
+    TextMetrics {
+        id: annotationMetrics
+    }
+
+    function measureAnnotationText(text, bondLength) {
+        const docFamily = (activeSketch && activeSketch.docFontFamily && activeSketch.docFontFamily.length > 0)
+            ? activeSketch.docFontFamily
+            : Theme.fontFamily
+        const docSize = (activeSketch && activeSketch.docFontSize && activeSketch.docFontSize > 0)
+            ? activeSketch.docFontSize
+            : 10
+        const canonFontPx = TextFormatting.effectivePixelSize(docSize, Theme.baseFontSize, 1.0, Theme.fontSizeMin, Theme.fontSizeMax)
+        annotationMetrics.font.family = docFamily
+        annotationMetrics.font.pixelSize = Math.max(1, Math.round(canonFontPx))
+        const lines = String(text).split("\n")
+        let maxAdv = 0
+        for (let i = 0; i < lines.length; i++) {
+            annotationMetrics.text = lines[i]
+            if (annotationMetrics.advanceWidth > maxAdv) maxAdv = annotationMetrics.advanceWidth
+        }
+        const bl = (bondLength && bondLength > 0) ? bondLength : Theme.baseBondLength
+        return { width: maxAdv / bl, lineHeight: (1.25 * canonFontPx) / bl }
+    }
+
+    function startAnnotationBatch(kind) {
+        if (window._annotationBatch !== null || window.isProcessing) return
+        if (!activeSketch || !activeCanvas) return
+        const isName = (kind === "name")
+        const structs = activeSketch.scopeStructureMolfiles(isName)
+        if (!structs || structs.length === 0) return
+
+        const propKeys = isName ? [] : propPanel.tickedPropKeys.slice()
+        if (!isName && propKeys.length === 0) return
+
+        const reqIds = []
+        const pending = {}
+        const items = []
+        for (let i = 0; i < structs.length; i++) {
+            const id = ++window._calcSeq
+            reqIds.push(id)
+            pending[id] = i
+            items.push({ atomIds: structs[i].atomIds, text: "", error: "" })
+        }
+
+        // Pre-populate batch and busy state BEFORE invoking Indigo so synchronous emits
+        // (empty or reaction molfiles) resolve cleanly without racing or wedging busy flags.
+        window._annotationBatch = {
+            kind: kind,
+            tag: { docId: DocumentManager.activeDocId, rev: activeSketch.editRevision() },
+            pending: pending,
+            items: items,
+            remaining: structs.length,
+            propKeys: propKeys
+        }
+        propPanel.iupacError = ""
+        if (isName) {
+            propPanel.iupacLoading = true
+            syncFloatingPanel({ iupacLoading: true, iupacError: "" })
+        } else {
+            propPanel.copyBusy = true
+            syncFloatingPanel({ copyBusy: true, iupacError: "" })
+        }
+
+        for (let i = 0; i < structs.length; i++) {
+            if (isName) {
+                indigoSvc.generateIupacName(structs[i].molfile, reqIds[i])
+            } else {
+                indigoSvc.calcProperties(structs[i].molfile, reqIds[i])
+            }
+        }
+    }
+
+    function finishAnnotationItem(requestId, text, error) {
+        const batch = window._annotationBatch
+        if (!batch || !Object.prototype.hasOwnProperty.call(batch.pending, requestId)) return
+        const idx = batch.pending[requestId]
+        delete batch.pending[requestId]
+        if (batch.items[idx]) {
+            batch.items[idx].text = text || ""
+            batch.items[idx].error = error || ""
+        }
+        batch.remaining--
+        if (batch.remaining > 0) return
+
+        window._annotationBatch = null
+        propPanel.iupacLoading = false
+        propPanel.copyBusy = false
+        syncFloatingPanel({ iupacLoading: false, copyBusy: false })
+
+        const label = (batch.kind === "name") ? "IUPAC name" : "Copy to canvas"
+        const canvas = window.tagCanvas(batch.tag, label)
+        if (!canvas) return
+        if (canvas !== activeCanvas) {
+            messageDialogsGroup.workerErrorDialog.errorText =
+                label + ": result discarded because another tab is now active. Run it again."
+            messageDialogsGroup.workerErrorDialog.severe = false
+            messageDialogsGroup.workerErrorDialog.open()
+            return
+        }
+
+        const bl = activeCanvas.bondLength
+        const placed = []
+        const errors = []
+        for (let i = 0; i < batch.items.length; i++) {
+            const it = batch.items[i]
+            if (it.error) errors.push(it.error)
+            if (it.text && it.text.trim() !== "") {
+                const m = window.measureAnnotationText(it.text, bl)
+                placed.push({
+                    atomIds: it.atomIds,
+                    text: it.text,
+                    width: m.width,
+                    lineHeight: m.lineHeight
+                })
+            }
+        }
+
+        if (placed.length > 0 && activeSketch) {
+            activeSketch.placeStructureAnnotations(batch.kind, placed)
+        }
+        if (batch.kind === "name" && errors.length > 0) {
+            const msg = errors.join("; ")
+            propPanel.iupacError = msg
+            syncFloatingPanel({ iupacError: msg })
+            messageDialogsGroup.workerErrorDialog.errorText = "IUPAC name: " + msg
+            messageDialogsGroup.workerErrorDialog.severe = false
+            messageDialogsGroup.workerErrorDialog.open()
+        } else if (batch.kind === "properties" && errors.length > 0) {
+            messageDialogsGroup.workerErrorDialog.errorText = "Copy to canvas: " + errors.join("; ")
+            messageDialogsGroup.workerErrorDialog.severe = false
+            messageDialogsGroup.workerErrorDialog.open()
+        }
+    }
     function newCalcRequest(supersede) {
         const id = ++_calcSeq
         const t = _calcTags
         t[id] = activeSketch ? { docId: DocumentManager.activeDocId, rev: activeSketch.editRevision() } : null
-        delete t[id - 16]
-        _calcTags = t
         if (supersede) _calcLatest = id
+        const cutoff = id - 16
+        for (const k in t) {
+            const num = Number(k)
+            if (num <= cutoff &&
+                num !== window._explicitCheckReqId &&
+                num !== window._calcLatest &&
+                num !== window._propsRequest &&
+                num !== window._smartsRequest) {
+                delete t[k]
+            }
+        }
+        _calcTags = t
         return id
     }
     // Canvas for a calc reply, or null when the reply is stale or its document changed.
@@ -374,8 +634,10 @@ ApplicationWindow {
     // Start a background job unless one is already running. Tags are kept per
     // kind, so a second job could re-tag the first one's reply to another tab.
     function refuseIfBusy() {
-        if (!window.isProcessing) return false
-        messageDialogsGroup.workerErrorDialog.errorText = "Another structure job is still running. Try again when it finishes."
+        if (!window.isProcessing && window._annotationBatch === null) return false
+        messageDialogsGroup.workerErrorDialog.errorText = window._annotationBatch !== null
+            ? "An annotation batch is still running. Try again when it finishes."
+            : "Another structure job is still running. Try again when it finishes."
         messageDialogsGroup.workerErrorDialog.severe = false
         messageDialogsGroup.workerErrorDialog.open()
         return true
@@ -390,24 +652,48 @@ ApplicationWindow {
         let problem = ""
         let applied = false
         if (!molfile) {
+            window.clearTaggedPendingJob(kind)
             problem = label + ": no result. The structure may be empty or not supported by this operation."
         } else {
             const target = asyncTarget(kind, label)
-            const centerOnPage = (kind === "load_input")
-            const preserveExt = (kind === "layout" || kind === "clean2d" || kind === "aromatize" ||
-                                 kind === "dearomatize" || kind === "unfoldH" || kind === "foldH" ||
-                                 kind === "normalize" || kind === "standardize" || kind === "ionize" ||
-                                 kind === "mapping")
-            if (target && !target.loadMolfile(molfile, centerOnPage, preserveExt)) {
-                problem = label + ": the result could not be loaded into the document."
-            } else if (target) {
-                applied = true
-                if (kind === "load_input" || kind === "biopolymer") {
-                    const tTag = _asyncTags[kind]
-                    if (tTag && tTag.docId !== undefined) clearDocSaveAssociation(tTag.docId)
+            if (!target) {
+                window.clearTaggedPendingJob(kind)
+                return false
+            }
+            if (target.sketch) {
+                const scopeOutcome = target.sketch.applyPendingJobResult(kind, molfile)
+                if (scopeOutcome === "applied") {
+                    target.refresh()
+                    return true
                 }
-                if (!preserveExt && target === activeCanvas) {
-                    window.centerViewOnPage()
+                if (scopeOutcome === "canceled") {
+                    messageDialogsGroup.workerErrorDialog.errorText =
+                        label + ": result discarded because the document changed while it was running. Run it again."
+                    messageDialogsGroup.workerErrorDialog.severe = false
+                    messageDialogsGroup.workerErrorDialog.open()
+                    return false
+                }
+                if (scopeOutcome !== "whole_doc_fallback" && scopeOutcome !== "unmanaged") {
+                    problem = label + ": the result could not be applied to the selection."
+                }
+            }
+            if (!problem) {
+                const centerOnPage = (kind === "load_input")
+                const preserveExt = (kind === "layout" || kind === "clean2d" || kind === "aromatize" ||
+                                     kind === "dearomatize" || kind === "unfoldH" || kind === "foldH" ||
+                                     kind === "normalize" || kind === "standardize" || kind === "ionize" ||
+                                     kind === "canonical_tautomer" || kind === "mapping")
+                if (target && !target.loadMolfile(molfile, centerOnPage, preserveExt)) {
+                    problem = label + ": the result could not be loaded into the document."
+                } else if (target) {
+                    applied = true
+                    if (kind === "load_input" || kind === "biopolymer") {
+                        const tTag = _asyncTags[kind]
+                        if (tTag && tTag.docId !== undefined) clearDocSaveAssociation(tTag.docId)
+                    }
+                    if (!preserveExt && target === activeCanvas) {
+                        window.centerViewOnPage()
+                    }
                 }
             }
         }
@@ -436,6 +722,7 @@ ApplicationWindow {
     // and a batch tool may use only some of its records; this says what was left out.
     function showNote(what, note) {
         if (!note) return
+        messageDialogsGroup.noticeDialog.title = "Note"
         messageDialogsGroup.noticeDialog.text = what + ": " + note
         messageDialogsGroup.noticeDialog.open()
     }
@@ -471,7 +758,26 @@ ApplicationWindow {
         continueAfterSave()
     }
 
+    function flushPendingCanvasEdits(targetDocId) {
+        for (var i = 0; i < canvasRepeater.count; i++) {
+            var c = canvasRepeater.itemAt(i)
+            if (!c) continue
+            if (targetDocId !== undefined && targetDocId >= 0 && c.modelData !== targetDocId) continue
+            c.commitInlineTextEdit()
+            c._commitNudge()
+        }
+    }
+
+    function addDocumentFlushed() {
+        window.flushPendingCanvasEdits(-1)
+        return DocumentManager.addDocument()
+    }
+
     function saveActive(forceDialog) {
+        if (activeCanvas) {
+            activeCanvas.commitInlineTextEdit()
+            activeCanvas._commitNudge()
+        }
         if (!activeSketch) { cancelAfterSave(); return }
         const path = docFilePaths[DocumentManager.activeDocId]
         if (!forceDialog && path) {
@@ -584,6 +890,7 @@ ApplicationWindow {
     property alias similarityDialog: taskDialogsGroup.similarityDialog
     property alias ionizeDialog: taskDialogsGroup.ionizeDialog
     property alias inchiLoadDialog: taskDialogsGroup.inchiLoadDialog
+    property alias nameToStructureDialog: taskDialogsGroup.nameToStructureDialog
     property alias rgroupPerMoleculeResultsDialog: taskDialogsGroup.rgroupPerMoleculeResultsDialog
     // Same reasoning: dialogs/FileDialogs.qml's batch export handlers reach
     // these two backend services via win.indigoSvc/win.imagoSvc — both need
@@ -697,6 +1004,11 @@ ApplicationWindow {
     // share the same `canvas: activeCanvas` binding and update themselves.
     // This is only for values a signal handler pushes directly onto
     // `propPanel.X`, which the floating instance would otherwise never see.
+    function setRibbonMode(mode) {
+        uiSettings.ribbonMode = mode
+        uiSettings.ribbonCollapsed = (mode === "simplified")
+    }
+
     function syncFloatingPanel(props) {
         if (!floatingPropPanel) return
         for (const key in props) floatingPropPanel[key] = props[key]
@@ -706,6 +1018,9 @@ ApplicationWindow {
         id: uiSettings
         category: "ui"
         property bool compactDensity: true
+        property bool compactDensityV2: false
+        property bool ribbonCollapsed: false
+        property string ribbonMode: ""          // "classic" | "simplified" | "minimized"
         property bool cpkColorsEnabled: true
         property string recentFiles: "[]"       // JSON array, see js/RecentFiles.js
         property string recentFilesJoined: ""   // read once by Component.onCompleted, then empty
@@ -714,13 +1029,18 @@ ApplicationWindow {
         property real floatingPanelX: -1
         property real floatingPanelY: -1
         property string pageSize: "A4"          // for new documents; each document keeps its own size
+        property string copyToCanvasProps: "[\"formula\",\"mw\"]"
+        property bool allowPubChemNameLookup: false
     }
     Component.onCompleted: {
         if (uiSettings.recentFilesJoined !== "") {
             uiSettings.recentFiles = RecentFiles.fromJoined(uiSettings.recentFilesJoined)
             uiSettings.recentFilesJoined = ""
         }
-        Theme.compactDensity = uiSettings.compactDensity
+        if (uiSettings.ribbonMode === "") {
+            uiSettings.ribbonMode = uiSettings.ribbonCollapsed ? "simplified" : "classic"
+        }
+        Theme.compactDensity = uiSettings.compactDensityV2
         Theme.cpkColorsEnabled = uiSettings.cpkColorsEnabled
         AppController.fgFullStructure = uiSettings.fgFullStructure
         
@@ -800,7 +1120,7 @@ ApplicationWindow {
     height: 900
     title: (window.titleRev, window.titleFor(DocumentManager.activeDocId))
            + (activeCanvas && activeCanvas.isDirty ? " *" : "")
-           + " \u2014 Sketch"
+           + " - QtSketch"
     color: Theme.background
 
     property bool _forceQuit: false
@@ -809,6 +1129,7 @@ ApplicationWindow {
 
     onClosing: function(close_event) {
         if (window._forceQuit) return
+        window.flushPendingCanvasEdits(-1)
         // Check ALL tabs for unsaved changes, not just the active one
         var anyDirty = false
         for (var i = 0; i < canvasRepeater.count; i++) {
@@ -930,12 +1251,28 @@ ApplicationWindow {
                 // so no forced re-centering for in-place Layout -- only Load from SMILES/InChI centers.
                 if (newMol) {
                     window.applyJobResult(kind, label, newMol)
-                } else if (error) {
-                    messageDialogsGroup.workerErrorDialog.errorText = label + ": " + error
+                } else {
+                    if (!isLoadInput) window.clearTaggedPendingJob("layout")
+                    if (error) {
+                        messageDialogsGroup.workerErrorDialog.errorText = label + ": " + error
+                        messageDialogsGroup.workerErrorDialog.severe = false
+                        messageDialogsGroup.workerErrorDialog.open()
+                    }
+                }
+                if (isLoadInput) window._asyncTags["load_input"] = null
+            }
+            function onNameToStructureFinished(newMol, source, error) {
+                window.isProcessing = false
+                if (newMol) {
+                    window.applyJobResult("load_input", "Name \u2192 Structure", newMol)
+                    window._asyncTags["load_input"] = null
+                } else {
+                    window._asyncTags["load_input"] = null
+                    messageDialogsGroup.workerErrorDialog.errorText =
+                        "Name \u2192 Structure: " + (error || "Could not resolve chemical name.")
                     messageDialogsGroup.workerErrorDialog.severe = false
                     messageDialogsGroup.workerErrorDialog.open()
                 }
-                if (isLoadInput) window._asyncTags["load_input"] = null
             }
             function onCommonScaffoldFinished(result, error) {
                 window.isProcessing = false
@@ -1106,13 +1443,82 @@ ApplicationWindow {
                 if (result) {
                     window.applyJobResult("ionize", "Ionize at pH", result)
                 } else {
+                    window.clearTaggedPendingJob("ionize")
                     messageDialogsGroup.workerErrorDialog.errorText = "Ionize at pH: " + (error || "unknown error")
                     messageDialogsGroup.workerErrorDialog.severe = false
                     messageDialogsGroup.workerErrorDialog.open()
                 }
             }
+            function onCanonicalTautomerFinished(result, error) {
+                window.isProcessing = false
+                if (result) {
+                    window.applyJobResult("canonical_tautomer", "Canonical Tautomer", result)
+                } else {
+                    window.clearTaggedPendingJob("canonical_tautomer")
+                    messageDialogsGroup.workerErrorDialog.errorText = "Canonical Tautomer: " + (error || "failed")
+                    messageDialogsGroup.workerErrorDialog.severe = false
+                    messageDialogsGroup.workerErrorDialog.open()
+                }
+            }
+            function onTautomersReady(count, note, error) {
+                window.isProcessing = false
+                const target = window.asyncTarget("tautomers", "Enumerate Tautomers")
+                if (!target) return
+                if (target !== activeCanvas) {
+                    messageDialogsGroup.workerErrorDialog.errorText =
+                        "Enumerate Tautomers: result discarded because another tab is now active. Run it again."
+                    messageDialogsGroup.workerErrorDialog.severe = false
+                    messageDialogsGroup.workerErrorDialog.open()
+                    return
+                }
+                if (count > 0 && activeSketch) {
+                    window.pendingSdfBatchUrl = ""
+                    window._forceOpenBatchPicker = true
+                    activeSketch.takeBatch(indigoSvc)
+                    window.showNote("Enumerate Tautomers", note)
+                } else {
+                    messageDialogsGroup.workerErrorDialog.errorText = "Enumerate Tautomers: " + (error || "no tautomers found.")
+                    messageDialogsGroup.workerErrorDialog.severe = false
+                    messageDialogsGroup.workerErrorDialog.open()
+                }
+            }
+            function onStereoisomersReady(count, note, error) {
+                window.isProcessing = false
+                const target = window.asyncTarget("stereoisomers", "Stereoisomers")
+                if (!target) return
+                if (target !== activeCanvas) {
+                    messageDialogsGroup.workerErrorDialog.errorText =
+                        "Stereoisomers: result discarded because another tab is now active. Run it again."
+                    messageDialogsGroup.workerErrorDialog.severe = false
+                    messageDialogsGroup.workerErrorDialog.open()
+                    return
+                }
+                if (count > 0 && activeSketch) {
+                    window.pendingSdfBatchUrl = ""
+                    window._forceOpenBatchPicker = true
+                    activeSketch.takeBatch(indigoSvc)
+                    window.showNote("Stereoisomers", note)
+                } else {
+                    messageDialogsGroup.workerErrorDialog.errorText = "Stereoisomers: " + (error || "no stereoisomers found.")
+                    messageDialogsGroup.workerErrorDialog.severe = false
+                    messageDialogsGroup.workerErrorDialog.open()
+                }
+            }
             function onPropertiesReady(requestId, mw, mono, mf, atoms, bonds, tpsa, logp, hba, hbd, rotBonds, molarRefractivity, pka, heavyAtoms, isChiral, mostAbundantMass, fragmentCount, ringCount) {
-                if (!activeCanvas || window.calcTarget(requestId, true) !== activeCanvas) return
+                if (window._annotationBatch && Object.prototype.hasOwnProperty.call(window._annotationBatch.pending, requestId)) {
+                    const fmt = propPanel.formatTickedProperties(window._annotationBatch.propKeys, {
+                        mw: mw, mono: mono, mf: mf, atoms: atoms, bonds: bonds,
+                        tpsa: tpsa, logp: logp, hba: hba, hbd: hbd, rotBonds: rotBonds,
+                        molarRefractivity: molarRefractivity, pka: pka, heavyAtoms: heavyAtoms,
+                        isChiral: isChiral, mostAbundantMass: mostAbundantMass,
+                        fragmentCount: fragmentCount, ringCount: ringCount
+                    })
+                    window.finishAnnotationItem(requestId, fmt.ok ? fmt.text : "", fmt.ok ? "" : "property calculation failed")
+                    return
+                }
+                if (!activeCanvas || requestId !== window._propsRequest || window.calcTarget(requestId, false) !== activeCanvas) return
+                const scopeCount = window._propsScopeByReq[requestId] || 0
+                propPanel.selectedStructureCount = scopeCount
                 propPanel.molMW       = mw
                 propPanel.molMono     = mono
                 propPanel.molFormula  = mf
@@ -1131,6 +1537,7 @@ ApplicationWindow {
                 propPanel.molFragmentCount = fragmentCount
                 propPanel.molRingCount = ringCount
                 syncFloatingPanel({
+                    selectedStructureCount: scopeCount,
                     molMW: mw, molMono: mono, molFormula: mf, molAtoms: atoms,
                     molBonds: bonds, molTPSA: tpsa, molLogP: logp, molHBA: hba,
                     molHBD: hbd, molRotBonds: rotBonds, molMolarRefractivity: molarRefractivity,
@@ -1144,8 +1551,46 @@ ApplicationWindow {
                 if (activeSketch) activeSketch.setStereoDescriptors(jsonMap)
             }
             function onCheckIssuesReady(requestId, structuredJson) {
+                let checkFailed = false
+                let checkValid = true
+                try {
+                    const parsedCheck = JSON.parse(structuredJson)
+                    checkFailed = !!(parsedCheck && parsedCheck.failed)
+                    if (parsedCheck && parsedCheck.valid === false) checkValid = false
+                } catch (e) {
+                    checkFailed = true
+                    checkValid = false
+                }
+                if (requestId > 0 && requestId === window._explicitCheckReqId) {
+                    window._explicitCheckReqId = 0
+                    const target = window.calcTarget(requestId, false)
+                    if (!activeCanvas || target !== activeCanvas || !activeSketch) return
+                    if (checkFailed) {
+                        activeSketch.clearPendingJob("check")
+                        return
+                    }
+                    const checkOutcome = activeSketch.applyScopedCheckIssues(structuredJson)
+                    if (checkOutcome === "no_scope" || checkOutcome === "whole_doc_fallback") {
+                        activeSketch.setCheckIssues(structuredJson)
+                        window._checkedDocId = DocumentManager.activeDocId
+                        window._checkedRev = activeSketch.editRevision()
+                        window._checkedValid = checkValid
+                        window._activeEditRev = window._checkedRev
+                    }
+                    return
+                }
                 if (!activeCanvas || window.calcTarget(requestId, requestId === window._calcLatest) !== activeCanvas) return
-                if (activeSketch) activeSketch.setCheckIssues(structuredJson)
+                if (DocumentManager.activeDocId === window._lastExplicitCheckDocId &&
+                    activeSketch && activeSketch.editRevision() === window._lastExplicitCheckRev &&
+                    requestId < window._lastExplicitCheckReqId) return
+                if (checkFailed) return
+                if (activeSketch) {
+                    activeSketch.setCheckIssues(structuredJson)
+                    window._checkedDocId = DocumentManager.activeDocId
+                    window._checkedRev = activeSketch.editRevision()
+                    window._checkedValid = checkValid
+                    window._activeEditRev = window._checkedRev
+                }
             }
             function onSubstructureSearchFinished(resultJson, requestId) {
                 if (requestId !== window._smartsRequest || !activeCanvas || window.calcTarget(requestId, false) !== activeCanvas) return
@@ -1161,24 +1606,19 @@ ApplicationWindow {
             }
             function onCheckFinished(requestId, report) {
                 // Inline check warnings (badges, red bonds) are driven by checkIssuesReady,
-                // which fires silently on every calc_props cycle. The modal dialog is
-                // explicit-only: opened solely when the matching explicit Validate reply arrives.
+                // which fires AFTER checkFinished (IndigoServiceAnalysis.cpp:213, 300-301),
+                // so _explicitCheckReqId is cleared in onCheckIssuesReady, not here.
                 if (requestId <= 0 || requestId !== window._explicitCheckReqId) return
-                window._explicitCheckReqId = 0
                 const target = window.calcTarget(requestId, false)
                 if (!target || target !== activeCanvas) return
                 taskDialogsGroup.checkResultDialog.reportText = report
                 taskDialogsGroup.checkResultDialog.open()
             }
             function onIupacNameReady(name, error, requestId) {
-                if (requestId !== window._iupacRequest) return   // a newer request is running
-                // Drop a name computed for another tab or an older structure.
-                const target = window.calcTarget(requestId, false)
-                if (!target || target !== activeCanvas) { name = ""; error = "" }
-                propPanel.iupacLoading = false
-                propPanel.iupacName = name
-                propPanel.iupacError = error
-                syncFloatingPanel({ iupacLoading: false, iupacName: name, iupacError: error })
+                if (window._annotationBatch && Object.prototype.hasOwnProperty.call(window._annotationBatch.pending, requestId)) {
+                    window.finishAnnotationItem(requestId, name, error)
+                    return
+                }
             }
 
             // Biopolymer load
@@ -1201,7 +1641,7 @@ ApplicationWindow {
                     const origNeedsNewTab = origCanvas.isDirty || (!docFilePaths[targetDocId] && window.canvasHasAnyContent(origSketch))
                     if (origNeedsNewTab) {
                         window._tabBeforeOpen = DocumentManager.activeDocId
-                        DocumentManager.addDocument()
+                        window.addDocumentFlushed()
                         addedId = DocumentManager.activeDocId
                         targetDocId = addedId
                         window.tagAsync("biopolymer")
@@ -1245,6 +1685,13 @@ ApplicationWindow {
         }
 
         Timer {
+            id: propScopeTimer
+            interval: 75
+            repeat: false
+            onTriggered: if (activeSketch) activeSketch.requestScopedSerialize("calc_props_scoped")
+        }
+
+        Timer {
             id: autosaveTimer
             interval: 60000
             repeat: true
@@ -1279,7 +1726,7 @@ ApplicationWindow {
                 render_png: (data) => window.exportCurrentDocument(data, "png"),
                 render_grid: (data) => indigoSvc.renderReactionGridToFile(data, window.pendingRenderUrl, "pdf"),
                 automap: (data) => { window.tagAsync("mapping"); indigoSvc.autoMapReaction(data); },
-                ionize: (data) => { window.tagAsync("ionize"); indigoSvc.ionizeAtPh(data, window.pendingIonizePh); },
+                ionize: (data) => { window.isProcessing = true; window.tagAsync("ionize"); indigoSvc.ionizeAtPh(data, window.pendingIonizePh); },
                 clear_mapping: (data) => { window.tagAsync("mapping"); indigoSvc.clearReactionMapping(data); },
                 correct_reacting_centers: (data) => { window.tagAsync("mapping"); indigoSvc.correctReactingCenters(data); },
                 smiles: (data) => indigoSvc.smiles(data),
@@ -1290,29 +1737,66 @@ ApplicationWindow {
                 similarity: (data) => indigoSvc.similarity(data, window.pendingSimilarityRef),
                 mass_composition: (data) => indigoSvc.massComposition(data),
                 pka_values: (data) => indigoSvc.pkaValues(data),
+                copy_mol: (data) => window.copyOrReport("MOL", data),
                 layout: (data) => { window.isProcessing = true; window.tagAsync("layout"); indigoSvc.layout(data); },
-                clean2d: (data) => { window.isProcessing = true; window.tagAsync("clean2d"); indigoSvc.clean2d(data); },
+                clean2d: (data) => { window.isProcessing = true; window.tagAsync("clean2d"); indigoSvc.clean2d(data, activeSketch ? activeSketch.pendingCleanIndices() : []); },
                 aromatize: (data) => { window.isProcessing = true; window.tagAsync("aromatize"); indigoSvc.aromatize(data); },
                 dearomatize: (data) => { window.isProcessing = true; window.tagAsync("dearomatize"); indigoSvc.dearomatize(data); },
                 unfoldH: (data) => { window.isProcessing = true; window.tagAsync("unfoldH"); indigoSvc.unfoldHydrogens(data); },
                 foldH: (data) => { window.isProcessing = true; window.tagAsync("foldH"); indigoSvc.foldHydrogens(data); },
                 normalize: (data) => { window.isProcessing = true; window.tagAsync("normalize"); indigoSvc.normalize(data); },
                 standardize: (data) => { window.isProcessing = true; window.tagAsync("standardize"); indigoSvc.standardize(data); },
+                canonical_tautomer: (data) => {
+                    window.isProcessing = true;
+                    window.tagAsync("canonical_tautomer");
+                    indigoSvc.canonicalTautomer(data);
+                },
+                enumerate_tautomers: (data) => {
+                    if (!data) {
+                        window.isProcessing = false;
+                        messageDialogsGroup.workerErrorDialog.errorText = "Enumerate Tautomers: draw or select a molecule first.";
+                        messageDialogsGroup.workerErrorDialog.severe = false;
+                        messageDialogsGroup.workerErrorDialog.open();
+                        return;
+                    }
+                    indigoSvc.enumerateTautomers(data);
+                },
+                enumerate_stereoisomers: (data) => {
+                    if (!data) {
+                        window.isProcessing = false;
+                        messageDialogsGroup.workerErrorDialog.errorText = "Stereoisomers: draw or select a molecule first.";
+                        messageDialogsGroup.workerErrorDialog.severe = false;
+                        messageDialogsGroup.workerErrorDialog.open();
+                        return;
+                    }
+                    indigoSvc.enumerateStereoisomers(data);
+                },
                 check: (data) => {
                     const reqId = window.newCalcRequest(false);
                     window._explicitCheckReqId = reqId;
+                    window._lastExplicitCheckReqId = reqId;
+                    window._lastExplicitCheckDocId = DocumentManager.activeDocId;
+                    window._lastExplicitCheckRev = activeSketch ? activeSketch.editRevision() : -1;
                     indigoSvc.checkStructure(data, reqId);
                 },
-                iupac_name: (data) => { window._iupacRequest = window.newCalcRequest(false); indigoSvc.generateIupacName(data, window._iupacRequest); },
                 calc_props: (data) => {
                     const calcId = window.newCalcRequest(true);
-                    indigoSvc.calcProperties(data, calcId);
                     indigoSvc.calcStereoDescriptors(data, calcId);
                     indigoSvc.checkStructure(data, calcId);
                     if (activeSketch) {
                         activeSketch.sendCommand("getMoleculeName", []);
                         activeSketch.sendCommand("getSdfProps", []);
+                        activeSketch.requestScopedSerialize("calc_props_scoped");
                     }
+                },
+                calc_props_scoped: (data) => {
+                    const id = window.newCalcRequest(false);
+                    window._propsRequest = id;
+                    const m = window._propsScopeByReq;
+                    m[id] = activeSketch ? activeSketch.scopeStructureCount() : 0;
+                    delete m[id - 16];
+                    window._propsScopeByReq = m;
+                    indigoSvc.calcProperties(data, id);
                 },
                 bio_seq: (data) => indigoSvc.exportBioSequence(data),
                 bio_fasta: (data) => indigoSvc.exportBioFasta(data),
@@ -1327,19 +1811,23 @@ ApplicationWindow {
                     }
                 },
                 clipboard_ket: (data) => {
-                    if (data && data.length > 0 && activeSketch)
+                    if (data && data.length > 0 && activeSketch) {
+                        TextFormatting.setCopiedTextAnnotation(null);
                         activeSketch.setOsClipboardText(data);
+                    }
                 },
                 sdf_batch_list: (data) => {
                     window.isProcessing = false;
+                    const forceOpen = window._forceOpenBatchPicker;
+                    window._forceOpenBatchPicker = false;
                     const parsed = JSON.parse(data);
                     window.pendingSdfBatchCount = parsed.count || 0;
                     if (!parsed.count || parsed.count <= 0) {
                         messageDialogsGroup.workerErrorDialog.errorText =
-                            "Open failed: no valid chemical records were found in " + pendingSdfBatchUrl + ".";
+                            "Open failed: no valid chemical records were found" + (pendingSdfBatchUrl ? (" in " + pendingSdfBatchUrl) : "") + ".";
                         messageDialogsGroup.workerErrorDialog.severe = false;
                         messageDialogsGroup.workerErrorDialog.open();
-                    } else if (parsed.count === 1) {
+                    } else if (parsed.count === 1 && !forceOpen) {
                         window.loadBatchRecord(0);
                     } else {
                         sdfRecordPicker.recordCount = parsed.count;
@@ -1422,9 +1910,6 @@ ApplicationWindow {
                 },
                 clipboard_preview: (data) => {
                     if (activeCanvas) activeCanvas.clipboardPreview = data === "null" ? null : JSON.parse(data);
-                },
-                biopolymer_seq_view: (data) => {
-                    biopolymerSeqView.openSnapshot(data);
                 }
             })
 
@@ -1442,22 +1927,32 @@ ApplicationWindow {
                         window.syncUiFromDocumentPageSettings(ps)
                     }
                 }
-                if (result !== "stereoUpdated" && result !== "checkUpdated" && result !== "selectionOnly") {
+                if (result === "selectionOnly") {
+                    propScopeTimer.restart()
+                } else if (result !== "stereoUpdated" && result !== "checkUpdated") {
+                    window._activeEditRev = activeSketch ? activeSketch.editRevision() : -1
+                    propScopeTimer.stop()
                     propUpdateTimer.restart()
                     // A generated name is only valid for the exact structure it was
                     // generated from; any real structural edit (or undo/redo) invalidates it.
                     // Pure selection changes (click/rect/lasso select, select-all, etc.) are
                     // tagged "selectionOnly" by V8Process and don't touch the structure, so
                     // they must not wipe a name the user just generated.
-                    propPanel.iupacName = ""
                     propPanel.iupacError = ""
-                    syncFloatingPanel({ iupacName: "", iupacError: "" })
+                    syncFloatingPanel({ iupacError: "" })
                 }
+            }
+            function onStatusMessage(msg) {
+                messageDialogsGroup.workerErrorDialog.errorText = msg
+                messageDialogsGroup.workerErrorDialog.severe = false
+                messageDialogsGroup.workerErrorDialog.open()
             }
             function onErrorOccurred(error) {
                 window.isProcessing = false
+                window._annotationBatch = null
                 propPanel.iupacLoading = false
-                syncFloatingPanel({ iupacLoading: false })
+                propPanel.copyBusy = false
+                syncFloatingPanel({ iupacLoading: false, copyBusy: false })
                 messageDialogsGroup.workerErrorDialog.errorText = error
                 // Explicit even though severe defaults to true -- guards against
                 // a previous recoverable-error call site's severe = false
@@ -1467,29 +1962,30 @@ ApplicationWindow {
             }
         }
 
-        AppMenus {
+        RibbonBar {
+            id: ribbonBar
             win: window
-            Layout.fillWidth: true
+            ribbonMode: uiSettings.ribbonMode || (uiSettings.ribbonCollapsed ? "simplified" : "classic")
+            onRibbonModeSelected: (mode) => window.setRibbonMode(mode)
         }
 
-        // Top Toolbar
-        MainToolbar {
-            id: mainToolbar
-            win: window
-        }
-
-        // Horizontal separator
-        Rectangle {
-            Layout.fillWidth: true
-            Layout.preferredHeight: 1
-            color: Theme.outline
+        Shortcut {
+            sequence: "Escape"
+            enabled: ribbonBar.isMinimized && ribbonBar.flyoutOpen
+            onActivated: ribbonBar.flyoutOpen = false
         }
 
         // Document tabs
         RowLayout {
             id: tabRow
             Layout.fillWidth: true
+            Layout.preferredHeight: 30
             spacing: 4
+            TapHandler {
+                enabled: ribbonBar.isMinimized && ribbonBar.flyoutOpen
+                gesturePolicy: TapHandler.DragThreshold
+                onPressedChanged: if (pressed) ribbonBar.flyoutOpen = false
+            }
 
             Item {
                 id: docTabBarWrapper
@@ -1549,6 +2045,7 @@ ApplicationWindow {
                                     hoverEnabled: true
                                     onClicked: {
                                         if (DocumentManager.docIds.length <= 1) return
+                                        window.flushPendingCanvasEdits(-1)
                                         if (window.dirtyDocs[tabBtn.modelData]) {
                                             // Switch to the tab being closed first: fileDialogsGroup.saveDialog/the
                                             // structureReady Connections below only ever operate on
@@ -1591,7 +2088,7 @@ ApplicationWindow {
                 ToolTip.text: "New document"
                 ToolTip.visible: hovered
                 ToolTip.delay: 500
-                onClicked: DocumentManager.addDocument()
+                onClicked: window.addDocumentFlushed()
             }
 
             Item { Layout.fillWidth: true }
@@ -1601,21 +2098,99 @@ ApplicationWindow {
             Layout.fillWidth: true
             Layout.fillHeight: true
             spacing: 0
-
-            ToolPanel {
-                Layout.preferredWidth: Theme.toolPanelWidth
-                Layout.fillHeight: true
-                sketch: window.activeSketch
-                win: window
-                currentTool: activeCanvas ? activeCanvas.currentTool : "SELECT"
-                onToolSelected: (toolId) => window.selectTool(toolId)
+            TapHandler {
+                enabled: ribbonBar.isMinimized && ribbonBar.flyoutOpen
+                gesturePolicy: TapHandler.DragThreshold
+                onPressedChanged: if (pressed) ribbonBar.flyoutOpen = false
             }
 
-            // Thin separator
+            // Unified floating 2-column left rail (Drawing Tools + Atoms)
             Rectangle {
-                Layout.preferredWidth: 1
+                Layout.preferredWidth: Theme.leftRailWidth
                 Layout.fillHeight: true
-                color: Theme.outline
+                Layout.leftMargin: 4
+                Layout.rightMargin: 4
+                Layout.topMargin: 2
+                Layout.bottomMargin: 6
+                radius: Theme.radiusSurface
+                color: Theme.surface
+                border.color: Theme.outline
+                border.width: 1
+
+                Flickable {
+                    id: leftRailScroll
+                    anchors.fill: parent
+                    anchors.margins: 1
+                    clip: true
+                    contentWidth: width - (leftRailVBar.visible ? leftRailVBar.width : 0)
+                    contentHeight: leftRailContent.implicitHeight
+                    boundsBehavior: Flickable.StopAtBounds
+                    interactive: false
+
+                    onHeightChanged: contentY = Math.max(0, Math.min(contentY, Math.max(0, contentHeight - height)))
+                    onContentHeightChanged: contentY = Math.max(0, Math.min(contentY, Math.max(0, contentHeight - height)))
+
+                    WheelHandler {
+                        acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
+                        enabled: leftRailScroll.contentHeight > leftRailScroll.height
+                        onWheel: function(event) {
+                            const dy = event.pixelDelta.y !== 0 ? event.pixelDelta.y : event.angleDelta.y
+                            if (dy !== 0) {
+                                leftRailScroll.contentY = Math.max(0, Math.min(leftRailScroll.contentHeight - leftRailScroll.height, leftRailScroll.contentY - dy))
+                                event.accepted = true
+                            }
+                        }
+                    }
+
+                    ScrollBar.vertical: ScrollBar {
+                        id: leftRailVBar
+                        anchors.top: parent.top
+                        anchors.bottom: parent.bottom
+                        anchors.right: parent.right
+                        width: 5
+                        padding: 0
+                        policy: leftRailScroll.contentHeight > leftRailScroll.height ? ScrollBar.AsNeeded : ScrollBar.AlwaysOff
+                        visible: leftRailScroll.contentHeight > leftRailScroll.height
+                        interactive: visible
+                        contentItem: Rectangle {
+                            implicitWidth: 3
+                            radius: 1.5
+                            color: leftRailVBar.pressed ? Theme.textSecondary : Theme.textTertiary
+                            opacity: leftRailVBar.visible ? 0.55 : 0.0
+                        }
+                        background: Item {}
+                    }
+
+                    ColumnLayout {
+                        id: leftRailContent
+                        width: leftRailScroll.contentWidth
+                        spacing: 0
+
+                        ToolPanel {
+                            Layout.fillWidth: true
+                            embeddedInRail: true
+                            sketch: window.activeSketch
+                            win: window
+                            currentTool: activeCanvas ? activeCanvas.currentTool : "SELECT"
+                            onToolSelected: (toolId) => window.selectTool(toolId)
+                        }
+
+                        Rectangle {
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: 1
+                            Layout.leftMargin: 8
+                            Layout.rightMargin: 8
+                            color: Theme.outline
+                        }
+
+                        AtomBar {
+                            Layout.fillWidth: true
+                            embeddedInRail: true
+                            currentTool: activeCanvas ? activeCanvas.currentTool : "SELECT"
+                            onToolSelected: (id) => window.selectTool(id)
+                        }
+                    }
+                }
             }
 
             ColumnLayout {
@@ -1687,6 +2262,7 @@ ApplicationWindow {
                         Connections {
                             target: uiSettings
                             function onPanelStateChanged() { Qt.callLater(topRuler.syncGeometry) }
+                            function onRibbonCollapsedChanged() { Qt.callLater(topRuler.syncGeometry) }
                         }
 
                         onScrollXChanged: requestPaint()
@@ -1902,6 +2478,7 @@ ApplicationWindow {
                             Connections {
                                 target: uiSettings
                                 function onPanelStateChanged() { Qt.callLater(leftRuler.syncGeometry) }
+                                function onRibbonCollapsedChanged() { Qt.callLater(leftRuler.syncGeometry) }
                             }
 
                             onScrollYChanged: requestPaint()
@@ -2105,10 +2682,21 @@ ApplicationWindow {
                             }
 
                             Rectangle {
+                                x: docRect.x + 2
+                                y: docRect.y + 3
+                                width: docRect.width * window.zoomLevel
+                                height: docRect.height * window.zoomLevel
+                                radius: 2
+                                color: "#18000000"
+                            }
+
+                            Rectangle {
                                 id: docRect
                                 width: Math.round(window.pageMm.w * window.pixelsPerCm / 10)
                                 height: Math.round(window.pageMm.h * window.pixelsPerCm / 10)
                                 color: Theme.surface
+                                border.color: "#D8D8D8"
+                                border.width: 1
                                 scale: window.zoomLevel
                                 transformOrigin: Item.TopLeft
                                 
@@ -2142,12 +2730,18 @@ ApplicationWindow {
                                         }
 
                                         onTextEditRequested: (textId, content, chemX, chemY, isBold, isItalic) => {
+                                            const existing = (textId >= 0) ? canvasInstance.findTextPrim(textId) : null
                                             taskDialogsGroup.textDialog.textId = textId
-                                            taskDialogsGroup.textDialog.chemX = chemX
-                                            taskDialogsGroup.textDialog.chemY = chemY
-                                            taskDialogsGroup.textDialog.inputText = content
-                                            taskDialogsGroup.textDialog.isBold = isBold
-                                            taskDialogsGroup.textDialog.isItalic = isItalic
+                                            taskDialogsGroup.textDialog.chemX = existing ? existing.x : chemX
+                                            taskDialogsGroup.textDialog.chemY = existing ? existing.y : chemY
+                                            taskDialogsGroup.textDialog.inputText = existing ? String(existing.content || "") : content
+                                            taskDialogsGroup.textDialog.isBold = existing ? !!existing.bold : !!isBold
+                                            taskDialogsGroup.textDialog.isItalic = existing ? !!existing.italic : !!isItalic
+                                            taskDialogsGroup.textDialog.isUnderline = existing ? !!existing.underline : false
+                                            taskDialogsGroup.textDialog.fontFamily = (existing && existing.fontFamily) ? existing.fontFamily : ""
+                                            taskDialogsGroup.textDialog.fontSize = (existing && existing.fontSize > 0) ? existing.fontSize : 0
+                                            taskDialogsGroup.textDialog.textColor = (existing && existing.color) ? existing.color : ""
+                                            taskDialogsGroup.textDialog.textAlign = (existing && existing.align) ? existing.align : "left"
                                             taskDialogsGroup.textDialog.open()
                                         }
                                         onImageInsertRequested: (cx, cy) => {
@@ -2223,19 +2817,6 @@ ApplicationWindow {
                 }
             }
 
-            Rectangle {
-                Layout.preferredWidth: 1
-                Layout.fillHeight: true
-                color: Theme.outline
-            }
-
-            AtomBar {
-                Layout.preferredWidth: Theme.toolPanelWidth
-                Layout.fillHeight: true
-                currentTool: activeCanvas ? activeCanvas.currentTool : "SELECT"
-                onToolSelected: (id) => window.selectTool(id)
-            }
-
             // Thin separator (hidden when the docked panel is collapsed/floating --
             // there's nothing for it to separate from in that state).
             Rectangle {
@@ -2277,6 +2858,46 @@ ApplicationWindow {
             }
         }
 
+        // Resizable splitter + bottom-docked editable Reaction Stoichiometry panel
+        Rectangle {
+            visible: window.stoichiometryPanelVisible
+            Layout.fillWidth: true
+            Layout.preferredHeight: 5
+            color: stoichSplitterMouse.containsMouse || stoichSplitterMouse.pressed ? Theme.accent : Theme.outline
+
+            MouseArea {
+                id: stoichSplitterMouse
+                anchors.fill: parent
+                hoverEnabled: true
+                cursorShape: Qt.SizeVerCursor
+                property real startGlobalY: 0
+                property real startHeight: 230
+                onPressed: function(mouse) {
+                    startGlobalY = mapToItem(null, 0, mouse.y).y
+                    startHeight = window.stoichiometryPanelHeight
+                }
+                onPositionChanged: function(mouse) {
+                    if (!pressed) return
+                    const curY = mapToItem(null, 0, mouse.y).y
+                    const delta = startGlobalY - curY
+                    const otherH = (window.msPanelVisible ? window.msPanelHeight : 0) +
+                                   (window.biopolymerWorkspaceVisible ? window.biopolymerWorkspaceHeight : 0)
+                    const maxH = Math.min(window.height * 0.55, window.height - otherH - 260)
+                    window.stoichiometryPanelHeight = Math.max(160, Math.min(maxH, startHeight + delta))
+                }
+            }
+        }
+
+        StoichiometryPanel {
+            id: stoichiometryPanel
+            visible: window.stoichiometryPanelVisible
+            Layout.fillWidth: true
+            Layout.preferredHeight: window.stoichiometryPanelVisible ? window.stoichiometryPanelHeight : 0
+            sketch: window.activeSketch
+            win: window
+            onCloseRequested: window.stoichiometryPanelVisible = false
+        }
+
         // Resizable splitter + per-document Mass Spectrometry docked viewer
         Rectangle {
             visible: window.msPanelVisible
@@ -2299,7 +2920,10 @@ ApplicationWindow {
                     if (!pressed) return
                     const curY = mapToItem(null, 0, mouse.y).y
                     const delta = startGlobalY - curY
-                    window.msPanelHeight = Math.max(170, Math.min(window.height * 0.65, startHeight + delta))
+                    const otherH = (window.stoichiometryPanelVisible ? window.stoichiometryPanelHeight : 0) +
+                                   (window.biopolymerWorkspaceVisible ? window.biopolymerWorkspaceHeight : 0)
+                    const maxH = Math.min(window.height * 0.65, window.height - otherH - 260)
+                    window.msPanelHeight = Math.max(170, Math.min(maxH, startHeight + delta))
                 }
             }
         }
@@ -2315,6 +2939,57 @@ ApplicationWindow {
             onCloseRequested: window.msPanelVisible = false
         }
 
+        // Resizable splitter + Fluent 2 Biopolymer Workspace pane (M4)
+        Rectangle {
+            visible: window.biopolymerWorkspaceVisible
+            Layout.fillWidth: true
+            Layout.preferredHeight: 5
+            color: bioSplitterMouse.containsMouse || bioSplitterMouse.pressed ? Theme.accent : Theme.outline
+
+            MouseArea {
+                id: bioSplitterMouse
+                anchors.fill: parent
+                hoverEnabled: true
+                cursorShape: Qt.SizeVerCursor
+                property real startGlobalY: 0
+                property real startHeight: 260
+                onPressed: function(mouse) {
+                    startGlobalY = mapToItem(null, 0, mouse.y).y
+                    startHeight = window.biopolymerWorkspaceHeight
+                }
+                onPositionChanged: function(mouse) {
+                    if (!pressed) return
+                    const curY = mapToItem(null, 0, mouse.y).y
+                    const delta = startGlobalY - curY
+                    const otherH = (window.stoichiometryPanelVisible ? window.stoichiometryPanelHeight : 0) +
+                                   (window.msPanelVisible ? window.msPanelHeight : 0)
+                    const maxH = Math.min(window.height * 0.65, window.height - otherH - 260)
+                    window.biopolymerWorkspaceHeight = Math.max(190, Math.min(maxH, startHeight + delta))
+                }
+            }
+        }
+
+        BiopolymerWorkspacePane {
+            id: biopolymerWorkspacePane
+            visible: window.biopolymerWorkspaceVisible
+            Layout.fillWidth: true
+            Layout.preferredHeight: window.biopolymerWorkspaceVisible ? window.biopolymerWorkspaceHeight : 0
+            sketch: window.activeSketch
+            win: window
+            onCloseRequested: window.biopolymerWorkspaceVisible = false
+            onImportCommitted: function(mode, sourceUrl, newTabId) {
+                if (mode === "replace" && DocumentManager.activeDocId >= 0) {
+                    window.clearDocSaveAssociation(DocumentManager.activeDocId)
+                }
+                if (sourceUrl && sourceUrl.toString() !== "") {
+                    const targetDocId = (mode === "open_as_new" && newTabId >= 0) ? newTabId : DocumentManager.activeDocId
+                    if (targetDocId >= 0) {
+                        window.setImportedDocTitle(targetDocId, sourceUrl)
+                    }
+                }
+            }
+        }
+
         // Bottom bar: quick-atom picker + status/zoom controls, merged into
         // one row (was two stacked bars costing ~80px combined; see
         // docs/superpowers/specs/2026-10-06-layout-space-maximization-design.md).
@@ -2323,8 +2998,8 @@ ApplicationWindow {
         // squeezed, which is what made the zoom handle read as oversized.
         Rectangle {
             Layout.fillWidth: true
-            Layout.preferredHeight: Theme.controlHeight + 8
-            color: Theme.surface
+            Layout.preferredHeight: Theme.controlHeight + 6
+            color: Theme.background
 
             Rectangle {
                 anchors.top: parent.top
@@ -2405,6 +3080,31 @@ ApplicationWindow {
                 }
 
                 Rectangle {
+                    visible: !!(activeSketch && activeSketch.primitives && activeSketch.primitives.atoms && activeSketch.primitives.atoms.length > 0 && statusIssueBadge.issueCount === 0 && !propUpdateTimer.running && window._checkedDocId === DocumentManager.activeDocId && window._checkedRev === window._activeEditRev && window._checkedValid)
+                    Layout.preferredWidth: validRow.implicitWidth + 8
+                    Layout.preferredHeight: 20
+                    Layout.alignment: Qt.AlignVCenter
+                    color: "transparent"
+
+                    RowLayout {
+                        id: validRow
+                        anchors.centerIn: parent
+                        spacing: 4
+                        Text {
+                            text: "\u2713"
+                            color: Theme.success
+                            font { pixelSize: Theme.fontSizeCaption; bold: true; family: Theme.fontFamily }
+                        }
+                        Text {
+                            text: "Valid"
+                            color: Theme.success
+                            font { pixelSize: Theme.fontSizeCaption; family: Theme.fontFamily }
+                        }
+                    }
+                }
+
+                Rectangle {
+                    id: statusIssueBadge
                     property int issueCount: {
                         if (!activeSketch || !activeSketch.primitives) return 0;
                         let count = 0;
@@ -2415,7 +3115,7 @@ ApplicationWindow {
                         }
                         if (activeSketch.primitives.bonds) {
                             for (let j = 0; j < activeSketch.primitives.bonds.length; j++) {
-                                if (activeSketch.primitives.bonds[j].checkWarning) count++;
+                                if (activeSketch.primitives.bonds[j].checkWarning || activeSketch.primitives.bonds[j].invalidStereo) count++;
                             }
                         }
                         return count;
@@ -2460,14 +3160,15 @@ ApplicationWindow {
 
                 Item { Layout.fillWidth: true }
 
-                CheckBox {
-                    id: showHydrogensCheck
-                    text: "Show Hydrogens"
-                    Binding on checked {
-                        value: activeCanvas ? activeCanvas.showExplicitH : false
-                        restoreMode: Binding.RestoreNone
+                Text {
+                    text: {
+                        const lbl = PageSizes.label(window.pageMm.w, window.pageMm.h)
+                        const named = PageSizes.nameFor(window.pageMm.w, window.pageMm.h) !== "" || PageSizes.nameFor(window.pageMm.h, window.pageMm.w) !== ""
+                        return named ? (lbl + " (" + Math.round(window.pageMm.w) + " \u00d7 " + Math.round(window.pageMm.h) + " mm)") : lbl
                     }
-                    onToggled: if (activeCanvas) activeCanvas.showExplicitH = checked
+                    color: Theme.textSecondary
+                    font { pixelSize: Theme.fontSizeCaption; family: Theme.fontFamily }
+                    Layout.rightMargin: 6
                 }
 
                 ToolButton {
@@ -2481,7 +3182,7 @@ ApplicationWindow {
                     Accessible.name: Theme.compactDensity ? "Switch to comfortable density" : "Switch to compact density"
                     onClicked: {
                         Theme.compactDensity = !Theme.compactDensity
-                        uiSettings.compactDensity = Theme.compactDensity
+                        uiSettings.compactDensityV2 = Theme.compactDensity
                     }
                     ToolTip.text: Theme.compactDensity ? "Switch to comfortable density" : "Switch to compact density"
                     ToolTip.visible: hovered
@@ -2587,6 +3288,22 @@ ApplicationWindow {
     property url pendingSdfBatchUrl: ""
     property bool msPanelVisible: false
     property real msPanelHeight: 270
+    property bool stoichiometryPanelVisible: false
+    property real stoichiometryPanelHeight: 230
+    property bool biopolymerWorkspaceVisible: false
+    property real biopolymerWorkspaceHeight: 260
+
+    function toggleBiopolymerWorkspace() {
+        biopolymerWorkspaceVisible = !biopolymerWorkspaceVisible
+    }
+
+    function openBiopolymerWorkspace(drawerTab) {
+        biopolymerWorkspaceVisible = true
+        if (drawerTab && biopolymerWorkspacePane) {
+            biopolymerWorkspacePane.openDrawerTab(drawerTab)
+        }
+    }
+    property bool _forceOpenBatchPicker: false
     property string _pendingBatchAction: "scaffold"
     property var _pendingBatchLabels: []
     property var _pendingBatchGridMolfiles: []
@@ -2673,6 +3390,8 @@ ApplicationWindow {
 
     function printToPdf() {
         if (!activeCanvas) return
+        activeCanvas.commitInlineTextEdit()
+        activeCanvas._commitNudge()
         fileDialogsGroup.pdfSaveDialog.open()
     }
 
@@ -2743,6 +3462,10 @@ ApplicationWindow {
     }
 
     function exportCurrentDocument(projectJson, format) {
+        if (activeCanvas) {
+            activeCanvas.commitInlineTextEdit()
+            activeCanvas._commitNudge()
+        }
         if (!activeSketch) return
         if (!projectJson) {
             messageDialogsGroup.workerErrorDialog.errorText =
@@ -2794,7 +3517,11 @@ ApplicationWindow {
 
     // An empty result means the conversion failed; say so, or the user pastes stale text.
     function copyOrReport(what, text, why) {
-        if (text) { indigoSvc.copyToClipboard(text); return }
+        if (text) {
+            TextFormatting.setCopiedTextAnnotation(null)
+            indigoSvc.copyToClipboard(text)
+            return
+        }
         messageDialogsGroup.workerErrorDialog.errorText = "Copy " + what + ": nothing was copied. " +
             (why || "The structure could not be converted (an empty canvas, a reaction, or R-group or query features).")
         messageDialogsGroup.workerErrorDialog.severe = false
@@ -2806,9 +3533,10 @@ ApplicationWindow {
     property int _tabBeforeOpen: -1
     function freshTabIfUnsaved() {
         const curId = DocumentManager.activeDocId
+        window.flushPendingCanvasEdits(-1)
         if (dirtyDocs[curId] || (!docFilePaths[curId] && canvasHasAnyContent(activeSketch))) {
             _tabBeforeOpen = curId
-            return DocumentManager.addDocument()
+            return window.addDocumentFlushed()
         }
         return -1
     }
@@ -2931,22 +3659,18 @@ ApplicationWindow {
         }
         const fileStr = fileUrl.toString().toLowerCase()
         if (fileStr.endsWith(".fasta") || fileStr.endsWith(".fa")) {
-            window.isProcessing = true
-            window.tagAsync("biopolymer")
-            window._pendingBioImportUrl = fileUrl
-            indigoSvc.loadBioFasta(data, window.inferFastaSeqType(data))
+            const rawType = window.inferFastaSeqType(data)
+            const fallbackType = rawType === "DNA" ? "DNA" : (rawType === "RNA" ? "RNA" : "Peptide")
+            window.openBiopolymerWorkspace("import")
+            biopolymerWorkspacePane.openImportDraft(data, "FASTA", fallbackType, fileUrl)
             return true
         } else if (fileStr.endsWith(".helm")) {
-            window.isProcessing = true
-            window.tagAsync("biopolymer")
-            window._pendingBioImportUrl = fileUrl
-            indigoSvc.loadBioHelm(data)
+            window.openBiopolymerWorkspace("import")
+            biopolymerWorkspacePane.openImportDraft(data, "HELM", "Peptide", fileUrl)
             return true
         } else if (fileStr.endsWith(".idt")) {
-            window.isProcessing = true
-            window.tagAsync("biopolymer")
-            window._pendingBioImportUrl = fileUrl
-            indigoSvc.loadBioIdt(data)
+            window.openBiopolymerWorkspace("import")
+            biopolymerWorkspacePane.openImportDraft(data, "IDT", "DNA", fileUrl)
             return true
         } else {
             let fmt = "mol"
@@ -2969,7 +3693,8 @@ ApplicationWindow {
                 // A project load clears the undo history, so unsaved work in this tab
                 // could not be recovered: open the project in a new tab instead.
                 const addedId = window.freshTabIfUnsaved()
-                const loaded = activeSketch ? activeSketch.loadProject(fileUrl) : false
+                const diag = activeSketch ? activeSketch.loadProjectWithDiagnostics(fileUrl) : { ok: false, error: "No active document.", chemistryRecoverable: false }
+                const loaded = !!diag.ok
                 if (loaded) {
                     window.syncUiFromDocumentPageSettings(activeSketch.getPageSettings())
                     if (activeCanvas) activeCanvas.fitToMolecule()
@@ -2977,10 +3702,18 @@ ApplicationWindow {
                     setDocFile(DocumentManager.activeDocId, fileUrl)
                 } else {
                     window.dropFreshTab(addedId)
-                    messageDialogsGroup.workerErrorDialog.errorText =
-                        "Open failed: could not load the project file " + fileUrl + ". The previously open document is unchanged."
-                    messageDialogsGroup.workerErrorDialog.severe = false
-                    messageDialogsGroup.workerErrorDialog.open()
+                    if (diag.chemistryRecoverable) {
+                        bioRecoveryDialog.pendingUrl = fileUrl
+                        bioRecoveryDialog.errorText = diag.error || "Biopolymer metadata is incompatible or corrupted."
+                        bioRecoveryDialog.open()
+                    } else {
+                        messageDialogsGroup.workerErrorDialog.errorText =
+                            "Open failed: could not load the project file " + fileUrl +
+                            (diag.error ? (" (" + diag.error + ")") : "") +
+                            ". The previously open document is unchanged."
+                        messageDialogsGroup.workerErrorDialog.severe = false
+                        messageDialogsGroup.workerErrorDialog.open()
+                    }
                 }
                 return loaded
             } else if (activeCanvas) {
@@ -3023,12 +3756,14 @@ ApplicationWindow {
 
     Shortcut {
         sequence: "Ctrl+I"
+        enabled: !(window.activeCanvas && (window.activeCanvas.isEditingText || window.activeCanvas.selectedTextId >= 0))
         onActivated: taskDialogsGroup.smilesDialog.open()
     }
 
     Shortcut {
         sequence: "Ctrl+B"
-        onActivated: biopolymerDialog.open()
+        enabled: !(window.activeCanvas && (window.activeCanvas.isEditingText || window.activeCanvas.selectedTextId >= 0))
+        onActivated: window.toggleBiopolymerWorkspace()
     }
 
     Shortcut {
@@ -3038,7 +3773,7 @@ ApplicationWindow {
 
     Shortcut {
         sequence: "Ctrl+N"
-        onActivated: DocumentManager.addDocument()
+        onActivated: window.addDocumentFlushed()
     }
 
     Shortcut {
@@ -3065,6 +3800,7 @@ ApplicationWindow {
         sequence: "Ctrl+W"
         onActivated: {
             if (DocumentManager.docIds.length > 1) {
+                window.flushPendingCanvasEdits(DocumentManager.activeDocId)
                 if (window.dirtyDocs[DocumentManager.activeDocId]) {
                     window._pendingCloseDocId = DocumentManager.activeDocId
                     messageDialogsGroup.unsavedChangesDialog.open()
@@ -3081,16 +3817,38 @@ ApplicationWindow {
         canvas: window.activeCanvas
     }
 
-    BiopolymerSequenceView {
-        id: biopolymerSeqView
-        sketch: window.activeSketch
+    MessageDialog {
+        id: bioRecoveryDialog
+        property url pendingUrl: ""
+        property string errorText: ""
+        title: "Biopolymer Metadata Incompatible"
+        buttons: MessageDialog.Yes | MessageDialog.Cancel
+        text: errorText + "\n\nRecover chemistry only into a new tab?"
+        onButtonClicked: function(button) {
+            if (button === MessageDialog.Yes && activeSketch && pendingUrl.toString().length > 0) {
+                const newId = activeSketch.recoverChemistryToNewTab(pendingUrl)
+                if (newId >= 0) {
+                    window.setImportedDocTitle(newId, pendingUrl)
+                    if (activeCanvas) activeCanvas.fitToMolecule()
+                    window.centerViewOnPage()
+                } else {
+                    messageDialogsGroup.workerErrorDialog.errorText =
+                        "Chemistry recovery failed for " + pendingUrl + "."
+                    messageDialogsGroup.workerErrorDialog.severe = false
+                    messageDialogsGroup.workerErrorDialog.open()
+                }
+            }
+        }
     }
 
     BiopolymerDialog {
         id: biopolymerDialog
 
         onPreviewSequenceViewRequested: function(seqType, text) {
-            if (activeSketch) activeSketch.sendCommand("bioBuildSequenceView", [text, seqType])
+            biopolymerDialog.close()
+            window.openBiopolymerWorkspace("import")
+            const fallbackType = seqType === "DNA" ? "DNA" : (seqType === "RNA" ? "RNA" : "Peptide")
+            biopolymerWorkspacePane.openImportDraft(text, "Sequence", fallbackType)
         }
 
         onLoadRequested: function(format, seqType, text) {
@@ -3113,6 +3871,10 @@ ApplicationWindow {
         }
 
         onExportRequested: function(format) {
+            if (activeCanvas) {
+                activeCanvas.commitInlineTextEdit()
+                activeCanvas._commitNudge()
+            }
             if (!activeSketch) return
             if      (format === "Sequence") activeSketch.requestSerialize("bio_seq")
             else if (format === "FASTA")    activeSketch.requestSerialize("bio_fasta")

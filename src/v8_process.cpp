@@ -14,11 +14,14 @@
 #include "app/molecule/RenderPrimitivesToVariant.h"
 #include "app/molecule/ClipboardPreview.h"
 #include "app/molecule/EditableMolecule.h"
+#include "app/molecule/StructureScope.h"
 #include "app/render/RenderScene.h"
 #include "app/render/Exporter.h"
 #include "app/PlacementEngines.h"
 #include "app/BondAngleSuggester.h"
 #include "app/ms/MSFacade.h"
+#include "app/molecule/BiopolymerWorkspace.h"
+#include "app/molecule/BiopolymerTabHost.h"
 #include "app/IndigoService.h"
 #define _USE_MATH_DEFINES
 #include <cmath>
@@ -32,6 +35,10 @@ V8Process::V8Process(QObject *parent, TemplateLibrary* templateLibrary)
     : QObject(parent), m_templateLibrary(templateLibrary) {
     m_docState = std::make_unique<DocumentState>();
     m_ms = new MSFacade(this);
+    m_bio = new BiopolymerWorkspace(*m_docState, this);
+    m_bio->setHostSyncCallback([this](const QString& tag) {
+        applyLocalState(tag);
+    });
 }
 
 V8Process::~V8Process() = default;
@@ -40,8 +47,24 @@ double V8Process::bondLength() const {
     return m_docState->drawingStyle().bondLength;
 }
 
+QString V8Process::docFontFamily() const {
+    return m_docState->drawingStyle().fontFamily;
+}
+
+int V8Process::docFontSize() const {
+    return m_docState->drawingStyle().fontSize;
+}
+
+bool V8Process::docMonochrome() const {
+    return m_docState->drawingStyle().monochrome;
+}
+
 MSFacade* V8Process::ms() const {
     return m_ms;
+}
+
+BiopolymerWorkspace* V8Process::bio() const {
+    return m_bio;
 }
 
 void V8Process::applyLocalState(const QString &resultTag) {
@@ -51,6 +74,7 @@ void V8Process::applyLocalState(const QString &resultTag) {
         m_docState->drawingStyle().bondLength);
     m_primitives = renderPrimitivesToVariant(prims);
     m_selection = selectionStateToVariant(m_docState->selection());
+    if (m_bio) m_bio->onDocumentChanged();
     emit primitivesChanged();
     emit selectionChanged();
     // resultTag lets a caller mark this update as not a structural edit (e.g.
@@ -61,6 +85,7 @@ void V8Process::applyLocalState(const QString &resultTag) {
                        m_docState->canUndo(), m_docState->canRedo(),
                        resultTag.isEmpty() ? QVariant() : QVariant(resultTag));
     emit bondLengthChanged();
+    emit drawingStyleChanged();
 }
 
 QString V8Process::buildSdfBatchListJson() const {
@@ -106,37 +131,6 @@ QString V8Process::buildSdfBatchListJson() const {
 void V8Process::takeBatch(QObject* indigoService) {
     if (auto* service = qobject_cast<IndigoService*>(indigoService)) m_sdfBatch.setRecords(service->takeParsedBatch());
     emit structureReady(QStringLiteral("sdf_batch_list"), buildSdfBatchListJson());
-}
-
-// Mirrors 70-biopolymer.js's bioGetSequenceViewSnapshot(): the JS worker calls this
-// after every bio mutation to push {monomers,bonds,seqType} back to
-// BiopolymerSequenceView.qml's openSnapshot(). The C++ port's bio command handlers below
-// were missing this emit entirely, leaving "Preview as Sequence View" a silent no-op.
-static QString buildBioSequenceViewJson(const DocumentState& docState) {
-    QJsonArray monomersArr;
-    for (const BioMonomer& m : docState.bioMonomers()) {
-        QJsonObject o;
-        o["id"] = m.id;
-        o["label"] = m.label;
-        o["alias"] = m.alias;
-        o["x"] = m.x;
-        o["y"] = m.y;
-        o["monomerClass"] = m.monomerClass;
-        o["ambiguous"] = m.ambiguous;
-        monomersArr.append(o);
-    }
-    QJsonArray bondsArr;
-    for (const BioBond& b : docState.bioBonds()) {
-        QJsonObject o;
-        o["fromId"] = b.fromId;
-        o["toId"] = b.toId;
-        bondsArr.append(o);
-    }
-    QJsonObject root;
-    root["monomers"] = monomersArr;
-    root["bonds"] = bondsArr;
-    root["seqType"] = docState.bioSeqType();
-    return QString::fromUtf8(QJsonDocument(root).toJson(QJsonDocument::Compact));
 }
 
 void V8Process::sendCommand(const QString& cmd, const QVariantList& args) {
@@ -224,6 +218,7 @@ void V8Process::sendCommand(const QString& cmd, const QVariantList& args) {
             int index = args[0].toInt();
             QString mf = m_sdfBatch.molfileAt(index);
             if (mf.isEmpty()) return; // matches the real code's silent no-response early return
+            cancelPendingJobs();
             // A reaction record (RDF, CML, CDX) opens as a reaction, with its arrow.
             if (mf.trimmed().startsWith(QLatin1String("$RXN"))) {
                 m_docState->replaceWithReaction(mf);
@@ -309,28 +304,22 @@ void V8Process::sendCommand(const QString& cmd, const QVariantList& args) {
             m_docState->insertStructureAt(args[0].toString(), args[1].toDouble(), args[2].toDouble());
         } else if (cmd == "setMoleculeName" && !args.isEmpty()) {
             m_docState->setMoleculeName(args[0].toString());
-        } else if (cmd == "bioBuildSequenceView" && args.size() >= 2) {
-            m_docState->buildBioSequenceView(args[0].toString(), args[1].toString());
-            emit structureReady(QStringLiteral("biopolymer_seq_view"), buildBioSequenceViewJson(*m_docState));
-            return;
-        } else if (cmd == "bioAddMonomer" && args.size() >= 2) {
-            m_docState->addBioMonomer(args[0].toString(), args[1].toString());
-            emit structureReady(QStringLiteral("biopolymer_seq_view"), buildBioSequenceViewJson(*m_docState));
-            return;
-        } else if (cmd == "bioDeleteMonomer" && !args.isEmpty()) {
-            m_docState->deleteBioMonomer(args[0].toInt());
-            emit structureReady(QStringLiteral("biopolymer_seq_view"), buildBioSequenceViewJson(*m_docState));
-            return;
         } else if (cmd == "selectRing") {
             m_docState->selectRing(
                 (!args.isEmpty() && args[0].isValid()) ? args[0].toInt() : -1,
                 (args.size() > 1 && args[1].isValid()) ? args[1].toInt() : -1);
+            applyLocalState(QStringLiteral("selectionOnly"));
+            return;
         } else if (cmd == "selectChain") {
             m_docState->selectChain(
                 (!args.isEmpty() && args[0].isValid()) ? args[0].toInt() : -1,
                 (args.size() > 1 && args[1].isValid()) ? args[1].toInt() : -1);
+            applyLocalState(QStringLiteral("selectionOnly"));
+            return;
         } else if (cmd == "selectSubstructureMatches" && !args.isEmpty()) {
             m_docState->selectSubstructureMatches(args[0].toString());
+            applyLocalState(QStringLiteral("selectionOnly"));
+            return;
         } else if (cmd == "setShowExplicitH" && !args.isEmpty()) {
             m_docState->setShowExplicitH(args[0].toBool());
         } else if (cmd == "layoutSelectedChain") {
@@ -521,12 +510,15 @@ void V8Process::selectAll() {
     m_docState->selectAll(); applyLocalState("selectionOnly"); return;
 }
 void V8Process::clearCanvas() {
+    cancelPendingJobs();
     m_docState->clearCanvas(); applyLocalState(); return;
 }
 void V8Process::loadBenzene() {
+    cancelPendingJobs();
     m_docState->loadBenzene(); applyLocalState(); return;
 }
 void V8Process::deserializeMol(const QString& data) {
+    cancelPendingJobs();
     m_docState->deserializeMol(data); applyLocalState(); return;
 }
 void V8Process::requestStructure(const QString& fmt, const QString& reqId) {
@@ -546,13 +538,142 @@ void V8Process::requestSelectionStructure(const QString& reqId) {
     EditableMolecule mol(selectionMol);
     emit structureReady(reqId, mol.isValid() ? mol.toKetJson() : QString());
 }
+static bool isManagedStructureJob(const QString& kind) {
+    return kind == QStringLiteral("layout") ||
+           kind == QStringLiteral("clean2d") ||
+           kind == QStringLiteral("aromatize") ||
+           kind == QStringLiteral("dearomatize") ||
+           kind == QStringLiteral("unfoldH") ||
+           kind == QStringLiteral("foldH") ||
+           kind == QStringLiteral("normalize") ||
+           kind == QStringLiteral("standardize") ||
+           kind == QStringLiteral("ionize") ||
+           kind == QStringLiteral("canonical_tautomer");
+}
+void V8Process::cancelPendingJobs() {
+    for (auto it = m_pendingScope.begin(); it != m_pendingScope.end(); ++it) {
+        it->canceled = true;
+        it->structures.clear();
+        it->atomOrder.clear();
+        it->bondOrder.clear();
+        it->coord.reset();
+        it->isSelectionClean = false;
+    }
+}
+void V8Process::clearPendingJob(const QString& kind) {
+    m_pendingScope.remove(kind);
+}
 void V8Process::requestSerialize(const QString& reqId) {
+    const bool managedMutating = isManagedStructureJob(reqId);
+    if (managedMutating) {
+        if (m_pendingScope.contains(reqId)) {
+            emit statusMessage(QStringLiteral(
+                "Another structure job is still running. Try again when it finishes."));
+            return;
+        }
+    } else if (reqId == QStringLiteral("check")) {
+        m_pendingScope.remove(reqId);
+    }
+
+    if (reqId == QStringLiteral("layout") || reqId == QStringLiteral("clean2d")) {
+        DocumentState::CoordinateJobBuild build = m_docState->buildCoordinateJob(reqId);
+        if (build.status == DocumentState::CoordinateJobStatus::EmptySelectionNoOp) {
+            emit statusMessage(QStringLiteral(
+                "Clean 2D: nothing to clean in the selection (partially selected rings stay fixed)."));
+            return;
+        }
+        if (build.status == DocumentState::CoordinateJobStatus::Ready) {
+            PendingScope scope;
+            scope.mode = PendingMode::Coordinate;
+            scope.editRevision = m_docState->editRevision();
+            scope.coord = std::move(build.job);
+            scope.isSelectionClean = build.isSelectionClean;
+            m_pendingScope.insert(reqId, std::move(scope));
+            const StringResult r = m_docState->molecule().toMolfile();
+            emit structureReady(reqId, r.success ? r.value : QString());
+            return;
+        }
+        // WholeDocFallback falls through to normal rxn/mol routing.
+    }
+
+    const bool isMutatingScoped =
+        reqId == QStringLiteral("aromatize") ||
+        reqId == QStringLiteral("dearomatize") ||
+        reqId == QStringLiteral("unfoldH") ||
+        reqId == QStringLiteral("foldH") ||
+        reqId == QStringLiteral("normalize") ||
+        reqId == QStringLiteral("standardize") ||
+        reqId == QStringLiteral("ionize") ||
+        reqId == QStringLiteral("canonical_tautomer");
+    const bool isCheck = (reqId == QStringLiteral("check"));
+    const bool isCopyScoped =
+        reqId == QStringLiteral("smiles") ||
+        reqId == QStringLiteral("canonical_smiles") ||
+        reqId == QStringLiteral("inchi") ||
+        reqId == QStringLiteral("inchikey") ||
+        reqId == QStringLiteral("hash") ||
+        reqId == QStringLiteral("mass_composition") ||
+        reqId == QStringLiteral("pka_values") ||
+        reqId == QStringLiteral("copy_mol");
+
+    if (isMutatingScoped || isCheck || isCopyScoped) {
+        bool isSel = false;
+        const EditableMolecule& mol = m_docState->molecule();
+        const QList<StructureInfo> structs = StructureScope::scopeStructures(
+            mol, m_docState->selection(), m_docState->drawingStyle().bondLength, &isSel);
+        if (isSel) {
+            if (reqId == QStringLiteral("canonical_tautomer") && structs.size() > 1) {
+                PendingScope scope;
+                scope.mode = PendingMode::SelectionSplice;
+                scope.editRevision = m_docState->editRevision();
+                scope.canceled = true;
+                m_pendingScope.insert(reqId, std::move(scope));
+                emit structureReady(reqId, QStringLiteral("$RXN\n"));
+                return;
+            }
+            QList<AtomId> unionAtoms;
+            for (const StructureInfo& s : structs) unionAtoms.append(s.atomIds);
+            std::sort(unionAtoms.begin(), unionAtoms.end());
+            unionAtoms.erase(std::unique(unionAtoms.begin(), unionAtoms.end()), unionAtoms.end());
+            QList<AtomId> atomOrder;
+            QList<BondId> bondOrder;
+            const StringResult r = StructureScope::structureMolfile(mol, unionAtoms, false, &atomOrder, &bondOrder);
+            if (isMutatingScoped || isCheck) {
+                PendingScope scope;
+                scope.mode = PendingMode::SelectionSplice;
+                scope.editRevision = m_docState->editRevision();
+                if (r.success) {
+                    scope.structures = structs;
+                    scope.atomOrder = atomOrder;
+                    scope.bondOrder = bondOrder;
+                } else if (isCheck) {
+                    scope.canceled = true;
+                }
+                m_pendingScope.insert(reqId, std::move(scope));
+            }
+            emit structureReady(reqId, r.success ? r.value : QString());
+            return;
+        }
+        if (reqId == QStringLiteral("copy_mol")) {
+            emit structureReady(reqId, mol.atomCount() > 0 ? getStructure(QStringLiteral("mol")) : QString());
+            return;
+        }
+    }
+
+    if (managedMutating || reqId == QStringLiteral("check")) {
+        PendingScope scope;
+        scope.mode = PendingMode::WholeDoc;
+        scope.editRevision = m_docState->editRevision();
+        m_pendingScope.insert(reqId, std::move(scope));
+    }
+
     if ((reqId == QStringLiteral("automap") ||
          reqId == QStringLiteral("clear_mapping") ||
          reqId == QStringLiteral("correct_reacting_centers") ||
          reqId == QStringLiteral("render_grid") ||
          reqId == QStringLiteral("smiles") ||
          reqId == QStringLiteral("canonical_smiles") ||
+         reqId == QStringLiteral("canonical_tautomer") ||
          reqId == QStringLiteral("hash") ||
          reqId == QStringLiteral("check")) &&
         m_docState->molecule().rxnArrowCount() > 0) {
@@ -561,12 +682,183 @@ void V8Process::requestSerialize(const QString& reqId) {
     }
     requestStructure("mol", reqId);
 }
+void V8Process::requestScopedSerialize(const QString& reqId) {
+    const bool forNaming = (reqId == QStringLiteral("enumerate_stereoisomers"));
+    const bool singleStructEnum = (reqId == QStringLiteral("enumerate_tautomers") ||
+                                   reqId == QStringLiteral("enumerate_stereoisomers"));
+    bool isSel = false;
+    const EditableMolecule& mol = m_docState->molecule();
+    const QList<StructureInfo> structs = StructureScope::scopeStructures(
+        mol, m_docState->selection(), m_docState->drawingStyle().bondLength, &isSel);
+    if (isSel) {
+        if (singleStructEnum && structs.size() > 1) {
+            emit structureReady(reqId, QStringLiteral("$RXN\n"));
+            return;
+        }
+        QList<AtomId> unionAtoms;
+        for (const StructureInfo& s : structs) unionAtoms.append(s.atomIds);
+        std::sort(unionAtoms.begin(), unionAtoms.end());
+        unionAtoms.erase(std::unique(unionAtoms.begin(), unionAtoms.end()), unionAtoms.end());
+        const StringResult r = StructureScope::structureMolfile(mol, unionAtoms, forNaming, nullptr, nullptr);
+        emit structureReady(reqId, r.success ? r.value : QString());
+        return;
+    }
+    if (mol.atomCount() == 0) {
+        emit structureReady(reqId, QString());
+        return;
+    }
+    if (singleStructEnum && mol.rxnArrowCount() > 0) {
+        emit structureReady(reqId, QStringLiteral("$RXN\n"));
+        return;
+    }
+    if (forNaming) {
+        emit structureReady(reqId, mol.molfileForNaming());
+        return;
+    }
+    const StringResult r = mol.toMolfile();
+    emit structureReady(reqId, r.success ? r.value : QString());
+}
+int V8Process::scopeStructureCount() const {
+    bool isSel = false;
+    const QList<StructureInfo> structs = StructureScope::scopeStructures(
+        m_docState->molecule(), m_docState->selection(), m_docState->drawingStyle().bondLength, &isSel);
+    return isSel ? structs.size() : 0;
+}
+QVariantList V8Process::scopeStructureMolfiles(bool forNaming) const {
+    QVariantList out;
+    const EditableMolecule& mol = m_docState->molecule();
+    const QList<StructureInfo> structs = StructureScope::scopeStructures(
+        mol, m_docState->selection(), m_docState->drawingStyle().bondLength, nullptr);
+    out.reserve(structs.size());
+    for (const StructureInfo& s : structs) {
+        const StringResult res = StructureScope::structureMolfile(mol, s.atomIds, forNaming, nullptr, nullptr);
+        QVariantList ids;
+        ids.reserve(s.atomIds.size());
+        for (AtomId aid : s.atomIds) ids.append(aid);
+        QVariantMap entry;
+        entry.insert(QStringLiteral("atomIds"), ids);
+        entry.insert(QStringLiteral("molfile"), res.success ? res.value : QString());
+        out.append(entry);
+    }
+    return out;
+}
+void V8Process::placeStructureAnnotations(const QString& kind, const QVariantList& items) {
+    const DocumentState::AnnotationKind k =
+        (kind == QStringLiteral("properties")) ? DocumentState::AnnotationKind::Properties
+                                               : DocumentState::AnnotationKind::Name;
+    QList<DocumentState::AnnotationItem> list;
+    list.reserve(items.size());
+    for (const QVariant& v : items) {
+        const QVariantMap m = v.toMap();
+        const QString text = m.value(QStringLiteral("text")).toString();
+        if (text.trimmed().isEmpty()) continue;
+        DocumentState::AnnotationItem item;
+        item.text = text;
+        item.width = m.value(QStringLiteral("width")).toDouble();
+        item.lineHeight = m.value(QStringLiteral("lineHeight")).toDouble();
+        for (const QVariant& idVar : m.value(QStringLiteral("atomIds")).toList()) {
+            item.atomIds.append(idVar.toInt());
+        }
+        if (!item.atomIds.isEmpty()) list.append(std::move(item));
+    }
+    if (list.isEmpty()) return;
+    m_docState->placeStructureAnnotations(k, list);
+    applyLocalState();
+}
+QString V8Process::applyPendingJobResult(const QString& kind, const QString& molfile) {
+    if (!isManagedStructureJob(kind)) return QStringLiteral("unmanaged");
+    if (!m_pendingScope.contains(kind)) return QStringLiteral("canceled");
+    const PendingScope entry = m_pendingScope.take(kind);
+    if (entry.canceled || entry.editRevision != m_docState->editRevision()) {
+        return QStringLiteral("canceled");
+    }
+    if (entry.mode == PendingMode::WholeDoc) {
+        return QStringLiteral("whole_doc_fallback");
+    }
+    if (entry.mode == PendingMode::Coordinate) {
+        if (!entry.coord.has_value() || !m_docState->applyCoordinateJob(*entry.coord, molfile)) {
+            return entry.isSelectionClean
+                ? QStringLiteral("failed")
+                : QStringLiteral("whole_doc_fallback");
+        }
+        applyLocalState();
+        return QStringLiteral("applied");
+    }
+    if (!m_docState->spliceStructures(entry.structures, molfile)) {
+        return QStringLiteral("failed");
+    }
+    applyLocalState();
+    return QStringLiteral("applied");
+}
+QVariantList V8Process::pendingCleanIndices() const {
+    QVariantList indices;
+    const QString key = QStringLiteral("clean2d");
+    if (!m_pendingScope.contains(key)) return indices;
+    const PendingScope& entry = m_pendingScope[key];
+    if (entry.canceled || !entry.coord.has_value() || !entry.isSelectionClean) return indices;
+    const DocumentState::CoordinateJob& job = *entry.coord;
+    for (int i = 0; i < job.atomOrder.size(); ++i) {
+        if (job.movable.contains(job.atomOrder[i])) indices.append(i);
+    }
+    return indices;
+}
+QString V8Process::applyScopedCheckIssues(const QString& jsonMap) {
+    const QString key = QStringLiteral("check");
+    if (!m_pendingScope.contains(key)) return QStringLiteral("no_scope");
+    const PendingScope entry = m_pendingScope.take(key);
+    if (entry.canceled || entry.editRevision != m_docState->editRevision()) {
+        return QStringLiteral("canceled");
+    }
+    if (entry.mode == PendingMode::WholeDoc) {
+        return QStringLiteral("whole_doc_fallback");
+    }
+
+    QJsonParseError err;
+    const QJsonDocument doc = QJsonDocument::fromJson(jsonMap.toUtf8(), &err);
+    if (err.error != QJsonParseError::NoError || !doc.isObject()) {
+        return QStringLiteral("canceled");
+    }
+
+    const EditableMolecule& mol = m_docState->molecule();
+    const QList<AtomId> docAtomOrder = mol.atomIdsInIndigoOrder();
+    const QList<BondId> docBondOrder = mol.bondIdsInIndigoOrder();
+    QHash<AtomId, int> atomPosById;
+    for (int i = 0; i < docAtomOrder.size(); ++i) atomPosById.insert(docAtomOrder[i], i);
+    QHash<BondId, int> bondPosById;
+    for (int i = 0; i < docBondOrder.size(); ++i) bondPosById.insert(docBondOrder[i], i);
+
+    QJsonArray outIssues;
+    const QJsonArray issues = doc.object().value(QStringLiteral("issues")).toArray();
+    for (const QJsonValue& iv : issues) {
+        QJsonObject obj = iv.toObject();
+        QString target = obj.value(QStringLiteral("target")).toString();
+        if (target.isEmpty()) target = QStringLiteral("atom");
+        QJsonArray remappedIds;
+        for (const QJsonValue& idVal : obj.value(QStringLiteral("ids")).toArray()) {
+            const int localIdx = idVal.toInt(-1);
+            if (target == QStringLiteral("atom")) {
+                if (localIdx < 0 || localIdx >= entry.atomOrder.size()) continue;
+                const int docIdx = atomPosById.value(entry.atomOrder[localIdx], -1);
+                if (docIdx >= 0) remappedIds.append(docIdx);
+            } else {
+                if (localIdx < 0 || localIdx >= entry.bondOrder.size()) continue;
+                const int docIdx = bondPosById.value(entry.bondOrder[localIdx], -1);
+                if (docIdx >= 0) remappedIds.append(docIdx);
+            }
+        }
+        obj.insert(QStringLiteral("ids"), remappedIds);
+        outIssues.append(obj);
+    }
+
+    QJsonObject outRoot;
+    outRoot.insert(QStringLiteral("issues"), outIssues);
+    m_docState->setCheckIssues(QString::fromUtf8(QJsonDocument(outRoot).toJson(QJsonDocument::Compact)));
+    applyLocalState(QStringLiteral("checkUpdated"));
+    return QStringLiteral("applied");
+}
 void V8Process::requestMolfileForNaming(const QString& reqId) {
     QString mf = getMolfileForNaming();
     emit structureReady(reqId, mf);
-}
-void V8Process::requestMolfileForNamingSelection(const QString& reqId) {
-    emit structureReady(reqId, m_docState->copySelection(/*forNaming=*/true));
 }
 QString V8Process::getStructure(const QString& fmt) {
     if (fmt == "ket") return m_docState->molecule().toKetJson();
@@ -585,16 +877,19 @@ QString V8Process::getMolfileForNaming() {
     return m_docState->molecule().molfileForNaming();
 }
 bool V8Process::importReaction(const QString& text) {
+    cancelPendingJobs();
     if (!m_docState->importReaction(text)) return false;
     applyLocalState();
     return true;
 }
 bool V8Process::replaceWithReaction(const QString& text) {
+    cancelPendingJobs();
     if (!m_docState->replaceWithReaction(text)) return false;
     applyLocalState();
     return true;
 }
 bool V8Process::loadStructure(const QString& format, const QString& data, bool centerOnPage, bool preserveExtensions) {
+    cancelPendingJobs();
     if (data.trimmed().startsWith(QStringLiteral("$RXN"))) {
         const bool ok = preserveExtensions ? m_docState->applyReactionResult(data)
                                            : m_docState->replaceWithReaction(data);
@@ -751,6 +1046,18 @@ void V8Process::setRxnArrowConditions(int id, const QString& above, const QStrin
 void V8Process::setStereoFlags(const QString& type, int groupId) {
     m_docState->setStereoFlags(type, groupId); applyLocalState(); return;
 }
+bool V8Process::invertStereo() {
+    const bool ok = m_docState->invertStereo();
+    if (ok) applyLocalState();
+    else emit statusMessage(QStringLiteral("Invert Stereo: no defined wedge or hash stereocenters found."));
+    return ok;
+}
+bool V8Process::assignStereoGroup(const QString& type, int groupId) {
+    const bool ok = m_docState->assignStereoGroup(type, groupId);
+    if (ok) applyLocalState();
+    else emit statusMessage(QStringLiteral("Stereo Group: select one or more defined wedge/hash stereocenters first."));
+    return ok;
+}
 void V8Process::transformSelection(const QString& mode) {
     // Mode strings confirmed against 20-edit.js:982-990.
     if (mode == "rotate_cw") m_docState->rotateSelection90CW();
@@ -766,11 +1073,56 @@ void V8Process::addChain(double x1, double y1, double x2, double y2) {
 void V8Process::addText(const QString& content, double x, double y, bool bold, bool italic) {
     m_docState->addText(content, x, y, bold, italic); applyLocalState(); return;
 }
+int V8Process::addTextStyled(const QString& content, double x, double y, const QVariantMap& style) {
+    TextAnnotation ann;
+    ann.x = x;
+    ann.y = y;
+    ann.content = content;
+    ann.bold = style.value(QStringLiteral("bold"), false).toBool();
+    ann.italic = style.value(QStringLiteral("italic"), false).toBool();
+    ann.underline = style.value(QStringLiteral("underline"), false).toBool();
+    ann.fontFamily = style.value(QStringLiteral("fontFamily")).toString();
+    ann.fontSize = style.value(QStringLiteral("fontSize"), 0.0).toDouble();
+    ann.color = style.value(QStringLiteral("color")).toString();
+    ann.align = style.value(QStringLiteral("align"), QStringLiteral("left")).toString();
+    const TextId id = m_docState->addText(ann);
+    applyLocalState();
+    return id;
+}
 void V8Process::updateText(int id, const QString& content, bool bold, bool italic) {
     m_docState->updateText(id, content, bold, italic); applyLocalState(); return;
 }
+void V8Process::updateTextStyled(int id, const QString& content, const QVariantMap& style) {
+    TextAnnotation ann;
+    if (!m_docState->molecule().textAnnotation(id, ann)) return;
+    ann.content = content;
+    if (style.contains(QStringLiteral("bold"))) ann.bold = style.value(QStringLiteral("bold")).toBool();
+    if (style.contains(QStringLiteral("italic"))) ann.italic = style.value(QStringLiteral("italic")).toBool();
+    if (style.contains(QStringLiteral("underline"))) ann.underline = style.value(QStringLiteral("underline")).toBool();
+    if (style.contains(QStringLiteral("fontFamily"))) ann.fontFamily = style.value(QStringLiteral("fontFamily")).toString();
+    if (style.contains(QStringLiteral("fontSize"))) ann.fontSize = style.value(QStringLiteral("fontSize")).toDouble();
+    if (style.contains(QStringLiteral("color"))) ann.color = style.value(QStringLiteral("color")).toString();
+    if (style.contains(QStringLiteral("align"))) ann.align = style.value(QStringLiteral("align")).toString();
+    m_docState->updateText(id, ann);
+    applyLocalState();
+}
+void V8Process::setTextStyle(int id, const QVariantMap& stylePatch) {
+    m_docState->setTextStyle(id, stylePatch);
+    applyLocalState();
+}
+void V8Process::moveText(int id, double x, double y) {
+    m_docState->moveText(id, x, y);
+    applyLocalState();
+}
 void V8Process::deleteText(int id) {
     m_docState->deleteText(id); applyLocalState(); return;
+}
+void V8Process::setDefaultFontStyle(const QString& fontFamily, int fontSize) {
+    DrawingStyle s = m_docState->drawingStyle();
+    if (!fontFamily.trimmed().isEmpty()) s.fontFamily = fontFamily.trimmed();
+    if (fontSize >= 6 && fontSize <= 72) s.fontSize = fontSize;
+    m_docState->setDrawingStyle(s);
+    applyLocalState();
 }
 void V8Process::addImage(const QString& base64DataUri, double cx, double cy, double halfW, double halfH) {
     // Not a real base64 decode -- ImagePrim::bitmap is round-tripped via
@@ -1203,27 +1555,51 @@ void V8Process::requestProjectSerialization(const QString& reqId) {
 }
 
 bool V8Process::loadProject(const QUrl& fileUrl) {
+    return loadProjectWithDiagnostics(fileUrl).value(QStringLiteral("ok")).toBool();
+}
+
+QVariantMap V8Process::loadProjectWithDiagnostics(const QUrl& fileUrl) {
     const QString filePath = fileUrl.isLocalFile() ? fileUrl.toLocalFile() : fileUrl.toString();
     DrawingStyle style = m_docState->drawingStyle();
     PageSettings page = m_docState->pageSettings();
-    QString error = ProjectFile::loadProjectWithBiopolymer(
+    const ProjectFile::LoadDiagnostics diag = ProjectFile::loadProjectWithDiagnostics(
         filePath,
         m_docState->molecule(),
         style,
         page,
         m_docState->biopolymerState());
-    if (!error.isEmpty()) {
-        emit errorOccurred(QStringLiteral("Failed to load project: ") + error);
-        return false;
+    QVariantMap out;
+    out["ok"] = diag.ok;
+    out["error"] = diag.errorMessage;
+    out["chemistryRecoverable"] = diag.chemistryRecoverable;
+    out["filePath"] = filePath;
+    if (!diag.ok) {
+        if (!diag.chemistryRecoverable) {
+            emit errorOccurred(QStringLiteral("Failed to load project: ") + diag.errorMessage);
+        }
+        return out;
     }
+    cancelPendingJobs();
     m_docState->setDrawingStyleDirect(style);
     m_docState->setPageSettingsDirect(page);
+    m_docState->syncAndClampBiopolymerHighWater();
     m_docState->clearSelection();
     m_docState->clearHistory();
-    m_docState->markContentReplaced();   // the molecule was replaced: bump chemistryRevision too
+    m_docState->markContentReplaced();
     m_docState->markClean();
     applyLocalState();
-    return true;
+    return out;
+}
+
+int V8Process::recoverChemistryToNewTab(const QUrl& fileUrl) {
+    if (!m_bio || !m_bio->tabHost()) return -1;
+    const QString filePath = fileUrl.isLocalFile() ? fileUrl.toLocalFile() : fileUrl.toString();
+    QString err;
+    const int tabId = ProjectFile::recoverChemistryIntoFreshTab(*m_bio->tabHost(), filePath, &err);
+    if (tabId < 0 && !err.isEmpty()) {
+        emit errorOccurred(QStringLiteral("Chemistry recovery failed: ") + err);
+    }
+    return tabId;
 }
 
 void V8Process::copySdfBatchFrom(V8Process* other) {
@@ -1339,5 +1715,9 @@ void V8Process::syncPageSettingsDirect(const QJsonObject& settings) {
     if (settings.contains("marginTopMm")) ps.marginTopMm = settings["marginTopMm"].toDouble();
     if (settings.contains("marginBottomMm")) ps.marginBottomMm = settings["marginBottomMm"].toDouble();
     m_docState->setPageSettingsDirect(ps);
+}
+
+QString V8Process::analyzeReactionJson() const {
+    return m_docState ? m_docState->analyzeReactionJson() : QStringLiteral("{\"valid\":false,\"error\":\"No active document.\"}");
 }
 

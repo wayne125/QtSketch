@@ -2,7 +2,13 @@
 #include "BiopolymerVectorExport.h"
 #include "BiopolymerState.h"
 #include "BiopolymerModification.h"
+#include <QBuffer>
 #include <QDebug>
+#include <QMarginsF>
+#include <QPainter>
+#include <QPageSize>
+#include <QPdfWriter>
+#include <QSvgRenderer>
 #include <QtMath>
 
 namespace {
@@ -134,7 +140,7 @@ bool VectorExportResult::isFailure() const {
 }
 
 QByteArray VectorExportResult::toByteArray() const {
-    return outputData.toUtf8();
+    return !rawBytes.isEmpty() ? rawBytes : outputData.toUtf8();
 }
 
 // ========== BiopolymerVectorExport ==========
@@ -218,6 +224,17 @@ VectorExportResult BiopolymerVectorExport::generateExport(
 VectorExportResult BiopolymerVectorExport::generateSvg(const VectorExportOptions& options) const {
     VectorExportResult result;
     result.format = VectorExportFormat::Svg;
+
+    if (m_state.chainCount() == 0 || m_state.allResidueIds().isEmpty()) {
+        result.success = false;
+        result.errorMessage = QStringLiteral("No biopolymer chains or residues to export");
+        return result;
+    }
+    if (m_state.hasInvalidMappings() || !m_state.isFullyValid()) {
+        result.success = false;
+        result.errorMessage = QStringLiteral("Invalid residue-to-atom mappings");
+        return result;
+    }
     
     try {
         // Calculate layouts
@@ -225,7 +242,7 @@ VectorExportResult BiopolymerVectorExport::generateSvg(const VectorExportOptions
         QList<VectorConnection> connections = calculateConnectionLayout(residues, options);
         QList<VectorLegend> legends = calculateLegends(residues, connections, options);
         
-        // Calculate total bounds
+        // Calculate total bounds (including legends placed below content)
         QRectF bounds = calculateContentBounds(residues, connections, legends);
         
         // Generate SVG
@@ -237,8 +254,10 @@ VectorExportResult BiopolymerVectorExport::generateSvg(const VectorExportOptions
         result.connectionCount = connections.size();
         result.chainCount = chainCount();
         result.chainIds = m_state.chainIds();
-        const int autoW = static_cast<int>(std::ceil(std::max(1.0, bounds.width()) + options.margin * 2));
-        const int autoH = static_cast<int>(std::ceil(std::max(1.0, bounds.height()) + options.margin * 2));
+        const double viewMinX = options.includeDirection ? std::min(0.0, bounds.left() - 35.0) : std::min(0.0, bounds.left() - options.margin);
+        const double viewMinY = std::min(0.0, bounds.top() - options.margin);
+        const int autoW = static_cast<int>(std::ceil(std::max(1.0, bounds.right() + options.margin - viewMinX)));
+        const int autoH = static_cast<int>(std::ceil(std::max(1.0, bounds.bottom() + options.margin - viewMinY)));
         result.width = (!options.autoSize && options.width > 0) ? options.width : autoW;
         result.height = (!options.autoSize && options.height > 0) ? options.height : autoH;
         result.contentBounds = bounds;
@@ -255,13 +274,64 @@ VectorExportResult BiopolymerVectorExport::generateSvg(const VectorExportOptions
 }
 
 VectorExportResult BiopolymerVectorExport::generatePdf(const VectorExportOptions& options) const {
-    VectorExportResult result;
+    VectorExportResult svgRes = generateSvg(options);
+    if (!svgRes.isSuccess()) {
+        svgRes.format = VectorExportFormat::Pdf;
+        return svgRes;
+    }
+
+    VectorExportResult result = svgRes;
     result.format = VectorExportFormat::Pdf;
-    
-    // For now, fall back to SVG (PDF generation would require external libraries)
-    result = generateSvg(options);
-    result.format = VectorExportFormat::Pdf;
-    
+    result.outputData.clear();
+    result.rawBytes.clear();
+
+    const QSizeF pagePt(std::max(1, svgRes.width), std::max(1, svgRes.height));
+    QBuffer pdfBuf;
+    if (!pdfBuf.open(QIODevice::WriteOnly)) {
+        result.success = false;
+        result.errorMessage = QStringLiteral("Failed to open PDF output buffer");
+        return result;
+    }
+
+    QPdfWriter writer(&pdfBuf);
+    writer.setResolution(72);
+    writer.setPageSize(QPageSize(pagePt, QPageSize::Point, QString(), QPageSize::ExactMatch));
+    writer.setPageMargins(QMarginsF(0, 0, 0, 0), QPageLayout::Point);
+    writer.setTitle(m_documentName.isEmpty() ? QStringLiteral("Biopolymer Schematic") : m_documentName);
+
+    QSvgRenderer renderer(svgRes.outputData.toUtf8());
+    if (!renderer.isValid()) {
+        result.success = false;
+        result.errorMessage = QStringLiteral("Failed to parse generated SVG for PDF export");
+        return result;
+    }
+
+    QPainter painter(&writer);
+    if (!painter.isActive()) {
+        result.success = false;
+        result.errorMessage = QStringLiteral("Failed to initialize PDF painter");
+        return result;
+    }
+    QRectF targetRect(0.0, 0.0, pagePt.width(), pagePt.height());
+    const QRectF vb = renderer.viewBoxF();
+    if (vb.isValid() && vb.width() > 0.0 && vb.height() > 0.0) {
+        const qreal scale = std::min(pagePt.width() / vb.width(), pagePt.height() / vb.height());
+        const qreal drawW = vb.width() * scale;
+        const qreal drawH = vb.height() * scale;
+        targetRect = QRectF((pagePt.width() - drawW) * 0.5,
+                            (pagePt.height() - drawH) * 0.5,
+                            drawW,
+                            drawH);
+    }
+    renderer.render(&painter, targetRect);
+    painter.end();
+    pdfBuf.close();
+
+    result.rawBytes = pdfBuf.data();
+    result.success = result.rawBytes.startsWith("%PDF-");
+    if (!result.success) {
+        result.errorMessage = QStringLiteral("PDF writer did not produce valid PDF data");
+    }
     return result;
 }
 
@@ -424,20 +494,71 @@ QList<VectorLegend> BiopolymerVectorExport::calculateLegends(
     if (!options.includeLegends) {
         return legends;
     }
+
+    // Compute base content bottom so legends sit cleanly below residues without overlap.
+    QRectF baseBounds;
+    for (const VectorResidue& res : residues) {
+        baseBounds = baseBounds.united(res.bounds);
+    }
+    for (const VectorConnection& conn : connections) {
+        for (const QPointF& pt : conn.path) {
+            baseBounds = baseBounds.united(QRectF(pt.x(), pt.y(), 0, 0));
+        }
+    }
+    double curY = (baseBounds.isValid() ? std::ceil(baseBounds.bottom()) : 0.0) + 16.0;
+    const double baseX = baseBounds.isValid() ? std::floor(baseBounds.left()) : 10.0;
+
+    auto computeLegendRect = [](const VectorLegend& leg, double x, double y) {
+        int maxLabelWidth = leg.title.length() * 8;
+        for (const auto& entry : leg.entries) {
+            maxLabelWidth = qMax(maxLabelWidth, entry.first.length() * 7);
+        }
+        const double w = maxLabelWidth + 56.0;
+        const double h = 30.0 + leg.entries.size() * 25.0;
+        return QRectF(x, y, w, h);
+    };
     
-    // Create chain legend
-    if (options.colorByChain && chainCount() > 1) {
+    // Always include Chains legend when legends enabled and at least 1 chain exists.
+    if (chainCount() >= 1) {
         VectorLegend chainLegend;
-        chainLegend.title = "Chains";
+        chainLegend.title = QStringLiteral("Chains");
+        chainLegend.backgroundColor = QStringLiteral("#FFFFFF");
+        chainLegend.textColor = QStringLiteral("#000000");
+        chainLegend.borderColor = QStringLiteral("#000000");
         
         for (int chainId : m_state.chainIds()) {
-            const QString color = getChainColor(chainId, options);
-            chainLegend.entries.append(qMakePair(
-                QString("Chain %1").arg(chainId),
-                color
-            ));
+            const BiopolymerChain* chain = m_state.chain(chainId);
+            if (!chain) continue;
+            const QString typeStr = BiopolymerState::polymerTypeToString(chain->polymerType);
+            const QString dirStr = (chain->polymerType == PolymerType::Peptide)
+                ? QString::fromUtf8("N\u2192C")
+                : QString::fromUtf8("5'\u21923'");
+            const QString label = QStringLiteral("%1 (%2, %3)")
+                .arg(chain->name.isEmpty() ? QStringLiteral("Chain %1").arg(chainId) : chain->name,
+                     typeStr, dirStr);
+            QString color = QStringLiteral("#FFFFFF");
+            if (!options.monochrome) {
+                QString uniformColor;
+                bool hasColor = false;
+                bool mixed = false;
+                for (int rid : chain->residueIds) {
+                    const BiopolymerResidue* res = m_state.residue(rid);
+                    if (!res) continue;
+                    const QString rc = getResidueColor(*res, chainId, options);
+                    if (!hasColor) {
+                        uniformColor = rc;
+                        hasColor = true;
+                    } else if (rc != uniformColor) {
+                        mixed = true;
+                        break;
+                    }
+                }
+                color = (hasColor && !mixed) ? uniformColor : QString();
+            }
+            chainLegend.entries.append(qMakePair(label, color));
         }
-        
+        chainLegend.bounds = computeLegendRect(chainLegend, baseX, curY);
+        curY = chainLegend.bounds.bottom() + 12.0;
         legends.append(chainLegend);
     }
     
@@ -452,7 +573,10 @@ QList<VectorLegend> BiopolymerVectorExport::calculateLegends(
     
     if (hasModifications) {
         VectorLegend modLegend;
-        modLegend.title = "Modifications";
+        modLegend.title = QStringLiteral("Modifications");
+        modLegend.backgroundColor = QStringLiteral("#FFFFFF");
+        modLegend.textColor = QStringLiteral("#000000");
+        modLegend.borderColor = QStringLiteral("#000000");
         
         QSet<QString> uniqueMods;
         for (const VectorResidue& res : residues) {
@@ -462,9 +586,9 @@ QList<VectorLegend> BiopolymerVectorExport::calculateLegends(
         }
         
         for (const QString& mod : uniqueMods) {
-            modLegend.entries.append(qMakePair(mod, "#FF6600")); // Orange for modifications
+            modLegend.entries.append(qMakePair(mod, options.monochrome ? QStringLiteral("#000000") : QStringLiteral("#FF6600")));
         }
-        
+        modLegend.bounds = computeLegendRect(modLegend, baseX, curY);
         legends.append(modLegend);
     }
     
@@ -489,6 +613,13 @@ QRectF BiopolymerVectorExport::calculateContentBounds(
             bounds = bounds.united(QRectF(pt.x(), pt.y(), 0, 0));
         }
     }
+
+    // Include legends placed below residues
+    for (const VectorLegend& legend : legends) {
+        if (legend.bounds.isValid()) {
+            bounds = bounds.united(legend.bounds);
+        }
+    }
     
     // Add some padding
     bounds.adjust(-10, -10, 10, 10);
@@ -506,14 +637,14 @@ QString BiopolymerVectorExport::generateSvgXml(
     
     // SVG header
     const QRectF bounds = calculateContentBounds(residues, connections, legends);
-    const int autoW = static_cast<int>(std::ceil(std::max(1.0, bounds.width()) + options.margin * 2));
-    const int autoH = static_cast<int>(std::ceil(std::max(1.0, bounds.height()) + options.margin * 2));
-    const int width = (!options.autoSize && options.width > 0) ? options.width : autoW;
-    const int height = (!options.autoSize && options.height > 0) ? options.height : autoH;
     const double viewMinX = options.includeDirection ? std::min(0.0, bounds.left() - 35.0) : std::min(0.0, bounds.left() - options.margin);
     const double viewMinY = std::min(0.0, bounds.top() - options.margin);
-    const int viewW = std::max(width, static_cast<int>(std::ceil(bounds.right() + options.margin - viewMinX)));
-    const int viewH = std::max(height, static_cast<int>(std::ceil(bounds.bottom() + options.margin - viewMinY)));
+    const int autoW = static_cast<int>(std::ceil(std::max(1.0, bounds.right() + options.margin - viewMinX)));
+    const int autoH = static_cast<int>(std::ceil(std::max(1.0, bounds.bottom() + options.margin - viewMinY)));
+    const int width = (!options.autoSize && options.width > 0) ? options.width : autoW;
+    const int height = (!options.autoSize && options.height > 0) ? options.height : autoH;
+    const int viewW = autoW;
+    const int viewH = autoH;
     
     svgParts << QString("<?xml version=\"1.0\" encoding=\"UTF-8\"?>");
     svgParts << QString("<svg xmlns=\"http://www.w3.org/2000/svg\" "
@@ -566,9 +697,10 @@ QString BiopolymerVectorExport::generateSvgResidue(const VectorResidue& residue,
                                                   const VectorExportOptions& options) const {
     QStringList parts;
     
-    // Use monochrome if requested
-    const QString fillColor = options.monochrome ? "#000000" : residue.fillColor;
-    const QString strokeColor = options.monochrome ? "#000000" : residue.strokeColor;
+    // Use strict black/white in monochrome mode
+    const QString fillColor = options.monochrome ? QStringLiteral("#FFFFFF") : residue.fillColor;
+    const QString strokeColor = options.monochrome ? QStringLiteral("#000000") : residue.strokeColor;
+    const int boxStrokeWidth = (options.monochrome && (residue.isNTerminal || residue.isCTerminal)) ? 2 : residue.strokeWidth;
     
     // Residue box
     parts << QString("<rect x=\"%1\" y=\"%2\" width=\"%3\" height=\"%4\" "
@@ -580,11 +712,11 @@ QString BiopolymerVectorExport::generateSvgResidue(const VectorResidue& residue,
                      .arg(residue.bounds.height())
                      .arg(fillColor)
                      .arg(strokeColor)
-                     .arg(residue.strokeWidth);
+                     .arg(boxStrokeWidth);
     
-    // Selection highlight for terminals
-    if (residue.isNTerminal || residue.isCTerminal) {
-        const QString terminalColor = residue.isNTerminal ? "#00AA00" : "#AA0000";
+    // Selection highlight for terminals (color mode only; monochrome uses thicker border)
+    if (!options.monochrome && (residue.isNTerminal || residue.isCTerminal)) {
+        const QString terminalColor = residue.isNTerminal ? QStringLiteral("#00AA00") : QStringLiteral("#AA0000");
         parts << QString("<rect x=\"%1\" y=\"%2\" width=\"%3\" height=\"%4\" "
                          "fill=\"none\" stroke=\"%5\" stroke-width=\"2\" "
                          "rx=\"4\" ry=\"4\"/>"
@@ -635,9 +767,10 @@ QString BiopolymerVectorExport::generateSvgResidue(const VectorResidue& residue,
     // Modification indicator
     if (residue.isModified && options.includeLabels) {
         parts << QString("<circle cx=\"%1\" cy=\"%2\" r=\"4\" "
-                         "fill=\"#FF6600\" stroke=\"none\"/>"
+                         "fill=\"%3\" stroke=\"none\"/>"
                        ).arg(residue.center.x() + residue.bounds.width() / 2 - 8)
-                         .arg(residue.center.y() - residue.bounds.height() / 2 + 8);
+                         .arg(residue.center.y() - residue.bounds.height() / 2 + 8)
+                         .arg(options.monochrome ? QStringLiteral("#000000") : QStringLiteral("#FF6600"));
     }
     
     return parts.join("\n");
@@ -696,24 +829,25 @@ QString BiopolymerVectorExport::generateSvgLegend(const VectorLegend& legend,
                                                  const VectorExportOptions& options) const {
     QStringList parts;
     
-    const int legendX = 10;
-    const int legendY = 10;
     const int padding = 10;
     const int entryHeight = 20;
     const int entrySpacing = 5;
     
-    const QString bgColor = options.monochrome ? "#FFFFFF" : (legend.backgroundColor.isEmpty() ? "#FFFFFF" : legend.backgroundColor);
-    const QString textColor = options.monochrome ? "#000000" : (legend.textColor.isEmpty() ? "#000000" : legend.textColor);
-    const QString borderColor = legend.borderColor.isEmpty() ? "#000000" : legend.borderColor;
+    const QString bgColor = options.monochrome ? QStringLiteral("#FFFFFF") : (legend.backgroundColor.isEmpty() ? QStringLiteral("#FFFFFF") : legend.backgroundColor);
+    const QString textColor = options.monochrome ? QStringLiteral("#000000") : (legend.textColor.isEmpty() ? QStringLiteral("#000000") : legend.textColor);
+    const QString borderColor = options.monochrome ? QStringLiteral("#000000") : (legend.borderColor.isEmpty() ? QStringLiteral("#000000") : legend.borderColor);
+    
+    const double legendX = legend.bounds.isValid() ? legend.bounds.x() : 10.0;
+    const double legendY = legend.bounds.isValid() ? legend.bounds.y() : 10.0;
     
     // Calculate legend width and height
-    int maxLabelWidth = 0;
+    int maxLabelWidth = legend.title.length() * 8;
     for (const auto& entry : legend.entries) {
-        maxLabelWidth = qMax(maxLabelWidth, entry.first.length() * 8);
+        maxLabelWidth = qMax(maxLabelWidth, entry.first.length() * 7);
     }
     
-    const int legendWidth = maxLabelWidth + 40 + 20; // label + color box + padding
-    const int legendHeight = 30 + legend.entries.size() * (entryHeight + entrySpacing);
+    const double legendWidth = legend.bounds.isValid() ? legend.bounds.width() : (maxLabelWidth + 56.0);
+    const double legendHeight = legend.bounds.isValid() ? legend.bounds.height() : (30.0 + legend.entries.size() * (entryHeight + entrySpacing));
     
     // Legend background
     parts << QString("<rect x=\"%1\" y=\"%2\" width=\"%3\" height=\"%4\" "
@@ -734,14 +868,19 @@ QString BiopolymerVectorExport::generateSvgLegend(const VectorLegend& legend,
                      .arg(escapeXml(legend.title));
     
     // Legend entries
-    int currentY = legendY + padding + 20;
+    double currentY = legendY + padding + 20.0;
     for (const auto& entry : legend.entries) {
-        // Color box
-        parts << QString("<rect x=\"%1\" y=\"%2\" width=\"16\" height=\"16\" "
-                         "fill=\"%3\" stroke=\"none\"/>"
-                       ).arg(legendX + padding)
-                         .arg(currentY)
-                         .arg(entry.second);
+        const bool drawSwatch = options.monochrome || !entry.second.isEmpty();
+        if (drawSwatch) {
+            const QString swatchFill = entry.second.isEmpty() ? QStringLiteral("#FFFFFF") : entry.second;
+            const QString swatchStroke = options.monochrome ? QStringLiteral("#000000") : QStringLiteral("none");
+            // Color box
+            parts << QString("<rect x=\"%1\" y=\"%2\" width=\"16\" height=\"16\" "
+                             "fill=\"%3\" stroke=\"%4\" stroke-width=\"1\"/>"
+                           ).arg(legendX + padding)
+                             .arg(currentY)
+                             .arg(swatchFill, swatchStroke);
+        }
         
         // Label
         parts << QString("<text x=\"%1\" y=\"%2\" "

@@ -111,6 +111,11 @@ static QVariantMap textPrimToVariant(const TextPrim& t) {
     m["content"] = t.content;
     m["bold"] = t.bold;
     m["italic"] = t.italic;
+    m["underline"] = t.underline;
+    m["fontFamily"] = t.fontFamily;
+    m["fontSize"] = t.fontSize;
+    m["color"] = t.color;
+    m["align"] = t.align.isEmpty() ? QStringLiteral("left") : t.align;
     return m;
 }
 

@@ -19,7 +19,7 @@ AppMenuBar {
 
     AppMenuBarItem {
         text: "File"
-        MenuItemRow { text: "New Document"; onTriggered: DocumentManager.addDocument() }
+        MenuItemRow { text: "New Document"; onTriggered: root.win.addDocumentFlushed() }
         MenuItemRow { text: "Open…"; iconSource: "open.svg"; onTriggered: root.win.openDialog.open() }
         MenuItemRow { text: "Save"; iconSource: "save.svg"; shortcutHint: "Ctrl+S"; onTriggered: root.win.saveActive(false) }
         MenuItemRow { text: "Save As…"; iconSource: "save.svg"; onTriggered: root.win.saveActive(true) }
@@ -39,7 +39,8 @@ AppMenuBar {
         Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: Theme.outline; opacity: 0.6 }
         MenuItemRow { text: "Load from SMILES…"; iconSource: "smiles_in.svg"; onTriggered: root.win.smilesDialog.open() }
         MenuItemRow { text: "Load from InChI…"; iconSource: "smiles_in.svg"; onTriggered: root.win.inchiLoadDialog.open() }
-        MenuItemRow { text: "Biopolymer…"; iconSource: "biopolymer.svg"; onTriggered: root.win.biopolymerDialog.open() }
+        MenuItemRow { text: "Name \u2192 Structure\u2026"; iconSource: "name-to-structure.svg"; onTriggered: root.win.openNameToStructure() }
+        MenuItemRow { text: "Biopolymer Workspace"; iconSource: "biopolymer.svg"; onTriggered: root.win.openBiopolymerWorkspace("import") }
         Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: Theme.outline; opacity: 0.6 }
         MenuItemRow { text: "Export as PDF…"; iconSource: "file-thumbnail.svg"; onTriggered: root.win.printToPdf() }
         MenuItemRow { text: "Export Reaction Scheme (Grid)…"; iconSource: "file-thumbnail.svg"; onTriggered: root.win.gridSaveDialog.open() }
@@ -64,13 +65,14 @@ AppMenuBar {
             leftPadding: 10
             font { pixelSize: Theme.fontSizeCaption; bold: true; family: Theme.fontDisplay }
         }
-        MenuItemRow { text: "Copy SMILES"; onTriggered: if (root.win.activeSketch) root.win.activeSketch.requestSerialize("smiles") }
-        MenuItemRow { text: "Copy Canonical SMILES"; onTriggered: if (root.win.activeSketch) root.win.activeSketch.requestSerialize("canonical_smiles") }
-        MenuItemRow { text: "Copy InChI"; onTriggered: if (root.win.activeSketch) root.win.activeSketch.requestSerialize("inchi") }
-        MenuItemRow { text: "Copy InChIKey"; onTriggered: if (root.win.activeSketch) root.win.activeSketch.requestSerialize("inchikey") }
-        MenuItemRow { text: "Copy Hash"; onTriggered: if (root.win.activeSketch) root.win.activeSketch.requestSerialize("hash") }
-        MenuItemRow { text: "Copy Mass Composition"; onTriggered: if (root.win.activeSketch) root.win.activeSketch.requestSerialize("mass_composition") }
-        MenuItemRow { text: "Copy pKa Values"; onTriggered: if (root.win.activeSketch) root.win.activeSketch.requestSerialize("pka_values") }
+        MenuItemRow { text: "Copy SMILES" + (Selection.hasChemistry(root.win.activeSketch) ? " (selection)" : ""); onTriggered: if (root.win.activeSketch) root.win.activeSketch.requestSerialize("smiles") }
+        MenuItemRow { text: "Copy Canonical SMILES" + (Selection.hasChemistry(root.win.activeSketch) ? " (selection)" : ""); onTriggered: if (root.win.activeSketch) root.win.activeSketch.requestSerialize("canonical_smiles") }
+        MenuItemRow { text: "Copy InChI" + (Selection.hasChemistry(root.win.activeSketch) ? " (selection)" : ""); onTriggered: if (root.win.activeSketch) root.win.activeSketch.requestSerialize("inchi") }
+        MenuItemRow { text: "Copy InChIKey" + (Selection.hasChemistry(root.win.activeSketch) ? " (selection)" : ""); onTriggered: if (root.win.activeSketch) root.win.activeSketch.requestSerialize("inchikey") }
+        MenuItemRow { text: "Copy Hash" + (Selection.hasChemistry(root.win.activeSketch) ? " (selection)" : ""); onTriggered: if (root.win.activeSketch) root.win.activeSketch.requestSerialize("hash") }
+        MenuItemRow { text: "Copy Mass Composition" + (Selection.hasChemistry(root.win.activeSketch) ? " (selection)" : ""); onTriggered: if (root.win.activeSketch) root.win.activeSketch.requestSerialize("mass_composition") }
+        MenuItemRow { text: "Copy pKa Values" + (Selection.hasChemistry(root.win.activeSketch) ? " (selection)" : ""); onTriggered: if (root.win.activeSketch) root.win.activeSketch.requestSerialize("pka_values") }
+        MenuItemRow { text: "Copy as MOL" + (Selection.hasChemistry(root.win.activeSketch) ? " (selection)" : ""); onTriggered: if (root.win.activeSketch) root.win.activeSketch.requestSerialize("copy_mol") }
         Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: Theme.outline; opacity: 0.6 }
         MenuItemRow { text: "Save Selection as Template…"; iconSource: "copy.svg"; enabled: Selection.hasAtoms(root.win.activeSketch, 1); onTriggered: root.win.saveSelectionAsTemplate() }
     }
@@ -94,17 +96,17 @@ AppMenuBar {
         text: "Structure"
         MenuItemRow { text: "Layout"; iconSource: "layout.svg"; enabled: !root.win.isProcessing; onTriggered: root.win.executeStructureOp("layout") }
         MenuItemRow { text: "Layout Selected"; iconSource: "layout.svg"; enabled: Selection.hasAtoms(root.win.activeSketch, 1) && !root.win.isProcessing; onTriggered: root.win.executeStructureOp("layoutSelected") }
-        MenuItemRow { text: "Clean 2D"; iconSource: "layout.svg"; enabled: !root.win.isProcessing; onTriggered: root.win.executeStructureOp("clean2d") }
+        MenuItemRow { text: "Clean 2D" + (Selection.hasChemistry(root.win.activeSketch) ? " (selection)" : ""); iconSource: "layout.svg"; enabled: !root.win.isProcessing; onTriggered: root.win.executeStructureOp("clean2d") }
         Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: Theme.outline; opacity: 0.6 }
-        MenuItemRow { text: "Aromatize"; iconSource: "arom.svg"; enabled: !root.win.isProcessing; onTriggered: root.win.executeStructureOp("aromatize") }
-        MenuItemRow { text: "Dearomatize"; iconSource: "dearom.svg"; enabled: !root.win.isProcessing; onTriggered: root.win.executeStructureOp("dearomatize") }
-        MenuItemRow { text: "Add Explicit H"; iconSource: "explicit-hydrogens.svg"; enabled: !root.win.isProcessing; onTriggered: root.win.executeStructureOp("unfoldH") }
-        MenuItemRow { text: "Remove Explicit H"; iconSource: "explicit-hydrogens.svg"; enabled: !root.win.isProcessing; onTriggered: root.win.executeStructureOp("foldH") }
-        MenuItemRow { text: "Normalize"; iconSource: "clean.svg"; enabled: !root.win.isProcessing; onTriggered: root.win.executeStructureOp("normalize") }
-        MenuItemRow { text: "Standardize"; iconSource: "analyse.svg"; enabled: !root.win.isProcessing; onTriggered: root.win.executeStructureOp("standardize") }
-        MenuItemRow { text: "Ionize at pH…"; iconSource: "analyse.svg"; enabled: !root.win.isProcessing; onTriggered: root.win.ionizeDialog.open() }
+        MenuItemRow { text: "Aromatize" + (Selection.hasChemistry(root.win.activeSketch) ? " (selection)" : ""); iconSource: "arom.svg"; enabled: !root.win.isProcessing; onTriggered: root.win.executeStructureOp("aromatize") }
+        MenuItemRow { text: "Dearomatize" + (Selection.hasChemistry(root.win.activeSketch) ? " (selection)" : ""); iconSource: "dearom.svg"; enabled: !root.win.isProcessing; onTriggered: root.win.executeStructureOp("dearomatize") }
+        MenuItemRow { text: "Add Explicit H" + (Selection.hasChemistry(root.win.activeSketch) ? " (selection)" : ""); iconSource: "explicit-hydrogens.svg"; enabled: !root.win.isProcessing; onTriggered: root.win.executeStructureOp("unfoldH") }
+        MenuItemRow { text: "Remove Explicit H" + (Selection.hasChemistry(root.win.activeSketch) ? " (selection)" : ""); iconSource: "explicit-hydrogens.svg"; enabled: !root.win.isProcessing; onTriggered: root.win.executeStructureOp("foldH") }
+        MenuItemRow { text: "Normalize" + (Selection.hasChemistry(root.win.activeSketch) ? " (selection)" : ""); iconSource: "clean.svg"; enabled: !root.win.isProcessing; onTriggered: root.win.executeStructureOp("normalize") }
+        MenuItemRow { text: "Standardize" + (Selection.hasChemistry(root.win.activeSketch) ? " (selection)" : ""); iconSource: "analyse.svg"; enabled: !root.win.isProcessing; onTriggered: root.win.executeStructureOp("standardize") }
+        MenuItemRow { text: "Ionize at pH…" + (Selection.hasChemistry(root.win.activeSketch) ? " (selection)" : ""); iconSource: "analyse.svg"; enabled: !root.win.isProcessing; onTriggered: root.win.ionizeDialog.open() }
         Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: Theme.outline; opacity: 0.6 }
-        MenuItemRow { text: "Validate"; iconSource: "check.svg"; enabled: !root.win.isProcessing; onTriggered: root.win.executeStructureOp("check") }
+        MenuItemRow { text: "Validate" + (Selection.hasChemistry(root.win.activeSketch) ? " (selection)" : ""); iconSource: "check.svg"; enabled: !root.win.isProcessing; onTriggered: root.win.executeStructureOp("check") }
         MenuItemRow { text: "Search Substructure (SMARTS)…"; iconSource: "search.svg"; onTriggered: root.win.executeStructureOp("smartsSearch") }
         MenuItemRow { text: "R-Groups…"; iconSource: "rgroup-label.svg"; shortcutHint: "Ctrl+R"; onTriggered: root.win.executeStructureOp("rgroups") }
     }

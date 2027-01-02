@@ -12,6 +12,9 @@
 #include "app/molecule/RenderPrimitives.h"
 #include "app/molecule/DrawingStyle.h"
 #include "app/molecule/PageSettings.h"
+#include "app/molecule/EditableMolecule.h"
+#include "indigo.h"
+#include <algorithm>
 #include <QTemporaryDir>
 #include <QFile>
 #include <QFileInfo>
@@ -861,6 +864,74 @@ int main(int argc, char** argv) {
                   "an italic text annotation builds and exports");
         }
 
+        // Rich text annotations: larger fontSize expands bounds; custom color honored only when monochrome == false.
+        {
+            RenderPrimitives pSmall, pLarge;
+            TextPrim ts; ts.id = 0; ts.x = 0.0; ts.y = 0.0; ts.content = QStringLiteral("Aspirin\nC9H8O4");
+            ts.fontSize = 10.0; ts.align = QStringLiteral("center"); ts.underline = true;
+            TextPrim tl = ts; tl.fontSize = 36.0;
+            pSmall.texts.append(ts);
+            pLarge.texts.append(tl);
+            RenderScene sSmall, sLarge;
+            CHECK(sSmall.build(pSmall, style, page) && sLarge.build(pLarge, style, page) &&
+                  sLarge.modelBounds().width() > sSmall.modelBounds().width() * 2.0 &&
+                  sLarge.modelBounds().height() > sSmall.modelBounds().height() * 2.0,
+                  "larger per-text fontSize expands RenderScene modelBounds");
+
+            struct InkCounts {
+                bool built = false;
+                bool validImage = false;
+                int redPixels = 0;
+                int blackPixels = 0;
+            };
+            auto inspectTextInk = [&](bool mono) {
+                InkCounts counts;
+                DrawingStyle st = style;
+                st.monochrome = mono;
+                RenderPrimitives pc;
+                TextPrim tc; tc.id = 0; tc.x = 0.0; tc.y = 0.0; tc.content = QStringLiteral("RED");
+                tc.bold = true; tc.fontSize = 24.0; tc.color = QStringLiteral("#C42B1C");
+                pc.texts.append(tc);
+                RenderScene sc;
+                if (!sc.build(pc, st, page)) return counts;
+                counts.built = true;
+                PngExporter exp;
+                QImage im = exp.exportToImage(sc);
+                if (im.isNull()) return counts;
+                counts.validImage = true;
+                for (int y = 0; y < im.height(); ++y) {
+                    for (int x = 0; x < im.width(); ++x) {
+                        const QColor c = im.pixelColor(x, y);
+                        if (c.red() > 140 && c.green() < 90 && c.blue() < 90) ++counts.redPixels;
+                        if (c.red() < 60 && c.green() < 60 && c.blue() < 60) ++counts.blackPixels;
+                    }
+                }
+                return counts;
+            };
+            const InkCounts colorInk = inspectTextInk(false);
+            const InkCounts monoInk = inspectTextInk(true);
+            CHECK(colorInk.built && colorInk.validImage && colorInk.redPixels > 0,
+                  "non-monochrome export paints custom red text color");
+            CHECK(monoInk.built && monoInk.validImage && monoInk.blackPixels > 0 && monoInk.redPixels == 0,
+                  "monochrome export forces custom text color to black");
+
+            RenderPrimitives pItalic;
+            TextPrim ti; ti.id = 0; ti.x = 0.0; ti.y = 0.0; ti.content = QStringLiteral("fj");
+            ti.italic = true; ti.fontSize = 144.0;
+            pItalic.texts.append(ti);
+            RenderScene sItalic;
+            QFont italicFont(style.fontFamily);
+            italicFont.setPointSizeF(144.0);
+            italicFont.setItalic(true);
+            QImage dpiDev(1, 1, QImage::Format_RGB32);
+            dpiDev.setDotsPerMeterX(qRound(72.0 / 0.0254));
+            dpiDev.setDotsPerMeterY(qRound(72.0 / 0.0254));
+            const double leftPt = std::min(0.0, QFontMetricsF(italicFont, &dpiDev).boundingRect(ti.content).left());
+            const double expectedLeftMm = leftPt * (25.4 / 72.0);
+            CHECK(sItalic.build(pItalic, style, page) && sItalic.mmBounds().left() <= expectedLeftMm + 1e-6,
+                  "large italic text mmBounds includes negative left bearing");
+        }
+
         PngExporter bgPng;
         QVariantMap opts;
         opts["backgroundColor"] = QStringLiteral("not-a-colour");
@@ -907,6 +978,90 @@ int main(int argc, char** argv) {
             const int probeY = (hugeImg.height() * 19) / 20;
             CHECK(qGray(hugeImg.pixel(probeX, probeY)) < 128,
                   "huge scene with m_dpi*rasterScale < 1 keeps painting aligned to image without right/bottom crop");
+        }
+
+        // Enhanced stereo group labels (&1 / or1) appear in exported SVG. Labels come from
+        // RenderPrimitiveBuilder, so the INDIGO_AND -> "&N" / INDIGO_OR -> "orN" mapping is exercised.
+        {
+            const unsigned long long sid = indigoAllocSessionId();
+            indigoSetSessionId(sid);
+            RenderPrimitives sp;
+            AtomId andId = -1, orId = -1;
+            {
+                EditableMolecule em(QStringLiteral("C[C@H](O)[C@@H](N)C"));
+                QList<AtomId> centers;
+                for (AtomId id : em.atomIds()) {
+                    if (em.stereocenterType(id) > 0) centers.append(id);
+                }
+                std::sort(centers.begin(), centers.end());
+                const bool setOk = centers.size() == 2 &&
+                                   em.setStereocenterGroup(centers[0], 3, 1) &&   // INDIGO_AND
+                                   em.setStereocenterGroup(centers[1], 2, 1);     // INDIGO_OR
+                CHECK(setOk, "stereo label fixture has an AND and an OR stereocenter");
+                if (setOk) { andId = centers[0]; orId = centers[1]; }
+                sp = RenderPrimitiveBuilder::build(em, false);
+            }
+            indigoReleaseSessionId(sid);
+            QString andLabel, orLabel;
+            for (const AtomPrim& ap : sp.atoms) {
+                if (ap.id == andId) andLabel = ap.stereoLabel;
+                if (ap.id == orId) orLabel = ap.stereoLabel;
+            }
+            CHECK(andLabel == QStringLiteral("&1") && orLabel == QStringLiteral("or1"),
+                  "INDIGO_AND renders as &1 and INDIGO_OR as or1");
+            RenderScene stereoScene;
+            CHECK(stereoScene.build(sp, style, page), "enhanced stereo group scene builds");
+            const QString stereoSvgPath = dir.filePath("stereo_labels.svg");
+            SvgExporter stereoSvg;
+            CHECK(stereoSvg.exportToFile(stereoScene, stereoSvgPath), "enhanced stereo group SVG exports");
+            QFile sf(stereoSvgPath);
+            const bool opened = sf.open(QIODevice::ReadOnly);
+            const QByteArray svgBytes = opened ? sf.readAll() : QByteArray();
+            const QString svgText = QString::fromUtf8(svgBytes);
+            // A raw "&1" is malformed XML; it must be written as "&amp;1".
+            const QString rawAmp = QString(svgText).replace(QStringLiteral("&amp;"), QString());
+            CHECK(opened && svgText.contains(QStringLiteral("&amp;1")) && !rawAmp.contains(QStringLiteral("&1")) &&
+                  svgText.contains(QStringLiteral("or1")),
+                  "exported SVG includes escaped &amp;1 and or1 labels");
+            QSvgRenderer svgParse(svgBytes);
+            CHECK(svgParse.isValid(), "exported stereo-label SVG parses with QSvgRenderer");
+        }
+
+        // A mapped stereocentre puts its group marker clear of every bond and of the map number
+        // (3-connected centre with bonds near 120 degrees, where "opposite the map number" is a bond).
+        {
+            RenderPrimitives gp;
+            const double pi = std::acos(-1.0);
+            const double bondAngles[3] = {0.0, 108.4 * pi / 180.0, -108.4 * pi / 180.0};
+            AtomPrim c;
+            c.id = 0; c.x = 0.0; c.y = 0.0; c.label = QString(); c.element = QStringLiteral("C");
+            c.aam = 1; c.stereoType = 3; c.stereoGroup = 1; c.stereoLabel = QStringLiteral("&1");
+            gp.atoms.append(c);
+            for (int i = 0; i < 3; ++i) {
+                AtomPrim n;
+                n.id = i + 1; n.x = 1.5 * std::cos(bondAngles[i]); n.y = 1.5 * std::sin(bondAngles[i]);
+                n.label = QString(); n.element = QStringLiteral("C");
+                gp.atoms.append(n);
+                BondPrim b;
+                b.id = i; b.begin = 0; b.end = i + 1; b.type = 1;
+                gp.bonds.append(b);
+            }
+            RenderScene gapScene;
+            CHECK(gapScene.build(gp, style, page), "mapped stereocentre scene builds");
+            const QPointF st = gapScene.stereoLabelOffsetPt(gp.atoms[0]);
+            const QPointF mn = gapScene.mapNumberOffsetPt(gp.atoms[0]);
+            const double stAngle = std::atan2(st.y(), st.x());
+            auto angDist = [pi](double a, double b) {
+                double d = std::fmod(std::abs(a - b), 2 * pi);
+                return d > pi ? 2 * pi - d : d;
+            };
+            double minToBond = pi;
+            for (double a : bondAngles) minToBond = std::min(minToBond, angDist(stAngle, a));
+            const double toMap = angDist(stAngle, std::atan2(mn.y(), mn.x()));
+            std::printf("  stereo marker angle %.1f deg, nearest bond %.1f deg, map number %.1f deg\n",
+                        stAngle * 180.0 / pi, minToBond * 180.0 / pi, toMap * 180.0 / pi);
+            CHECK(minToBond > 30.0 * pi / 180.0 && toMap > 30.0 * pi / 180.0,
+                  "stereo group marker of a mapped centre avoids bonds and the map number");
         }
     }
 

@@ -1,8 +1,91 @@
 // src/app/molecule/BiopolymerExportSession.cpp
 #include "BiopolymerExportSession.h"
+#include "BiopolymerConnectionExtended.h"
 #include "BiopolymerState.h"
 #include "BiopolymerWorkspace.h"
+#include <QSet>
 #include <cmath>
+
+namespace {
+
+bool isStandardR1TerminalName(const QString& name) {
+    static const QSet<QString> kAllowed = {
+        QString(),
+        QStringLiteral("None"),
+        QStringLiteral("NH2"),
+        QStringLiteral("H"),
+        QStringLiteral("COOH"),
+        QStringLiteral("OH"),
+        QStringLiteral("5'-OH"),
+        QStringLiteral("5'-PO4"),
+        QStringLiteral("5'-P"),
+        QStringLiteral("3'-OH"),
+        QStringLiteral("3'-PO4"),
+        QStringLiteral("3'-P")
+    };
+    return kAllowed.contains(name.trimmed());
+}
+
+bool has5PrimePhos(const BiopolymerChain& chain) {
+    const QString n = chain.phosphate5Prime.name.trimmed();
+    return n == QLatin1String("5'-PO4") || n == QLatin1String("5'-P");
+}
+
+bool has3PrimePhos(const BiopolymerChain& chain) {
+    const QString n = chain.phosphate3Prime.name.trimmed();
+    return n == QLatin1String("3'-PO4") || n == QLatin1String("3'-P");
+}
+
+QStringList collectM6Blockers(const BiopolymerState& bio) {
+    QStringList reasons;
+    if (!bio.modifications().isEmpty()) {
+        reasons.append(QStringLiteral("Post-R1 modifications (M6) are not supported for Release 1 export"));
+    }
+    if (!bio.terminals().isEmpty()) {
+        reasons.append(QStringLiteral("Custom terminal records (M6) are not supported for Release 1 export"));
+    }
+    if (bio.hasBranchedTopology()) {
+        reasons.append(QStringLiteral("Branched topology (M6) is not supported for Release 1 export"));
+    }
+    if (ExtendedConnectionManager(const_cast<BiopolymerState&>(bio)).extendedConnectionCount() > 0) {
+        reasons.append(QStringLiteral("Extended connections (M6) are not supported for Release 1 export"));
+    }
+    for (const BiopolymerConnection& conn : bio.allConnections()) {
+        const QString t = conn.type.trimmed().toLower();
+        if (t != QLatin1String("peptide") && t != QLatin1String("phosphodiester")) {
+            reasons.append(QStringLiteral("Non-backbone connection '%1' (M6) is not supported for Release 1 export").arg(conn.type));
+            break;
+        }
+    }
+    for (int cid : bio.chainIds()) {
+        const BiopolymerChain* c = bio.chain(cid);
+        if (!c) continue;
+        if (!isStandardR1TerminalName(c->nTerminus.name) ||
+            !isStandardR1TerminalName(c->cTerminus.name) ||
+            !isStandardR1TerminalName(c->phosphate5Prime.name) ||
+            !isStandardR1TerminalName(c->phosphate3Prime.name)) {
+            reasons.append(QStringLiteral("Chain '%1' has non-standard terminal group (M6)").arg(c->name));
+            break;
+        }
+    }
+    return reasons;
+}
+
+} // namespace
+
+// ========== BiopolymerExportSnapshot ==========
+
+BiopolymerExportSnapshot BiopolymerExportSnapshot::capture(const BiopolymerState& state,
+                                                           int documentId,
+                                                           quint64 documentRevision,
+                                                           const QString& documentName) {
+    BiopolymerExportSnapshot snap;
+    snap.documentId = documentId;
+    snap.documentRevision = documentRevision;
+    snap.documentName = documentName.isEmpty() ? QStringLiteral("Untitled") : documentName;
+    snap.bioState = state;
+    return snap;
+}
 
 // ========== Export Format Helpers ==========
 
@@ -45,7 +128,7 @@ bool ExportCapability::canExport() const {
 }
 
 bool ExportCapability::needsUserConfirmation() const {
-    return requiresExplicitConversion || !blockedReasons.isEmpty();
+    return isSupported && requiresExplicitConversion;
 }
 
 QString ExportCapability::diagnosticMessage() const {
@@ -146,6 +229,17 @@ bool ExportCapability::formatRequiresConversion(ExportFormat format, const Biopo
         }
     }
     
+    // Check for terminal phosphates that Sequence and FASTA cannot represent losslessly
+    if (format == ExportFormat::Sequence || format == ExportFormat::Fasta) {
+        for (int chainId : state.chainIds()) {
+            const BiopolymerChain* chain = state.chain(chainId);
+            if (chain && (chain->polymerType == PolymerType::DNA || chain->polymerType == PolymerType::RNA) &&
+                (has5PrimePhos(*chain) || has3PrimePhos(*chain))) {
+                return true;
+            }
+        }
+    }
+
     return false;
 }
 
@@ -284,132 +378,132 @@ void ExportValidation::merge(const ExportValidation& other) {
 
 // ========== BiopolymerExportSession Implementation ==========
 
+BiopolymerExportSession::BiopolymerExportSession(BiopolymerExportSnapshot snapshot)
+    : m_snapshot(std::move(snapshot)) {
+    if (m_snapshot.documentName.isEmpty()) {
+        m_snapshot.documentName = QStringLiteral("Untitled");
+    }
+}
+
 BiopolymerExportSession::BiopolymerExportSession(const BiopolymerState& state,
                                                  const BiopolymerWorkspace& workspace)
-    : m_state(state), m_workspace(&workspace) {
-    // Initialize default document info
-    m_documentName = "Untitled";
+    : m_snapshot(BiopolymerExportSnapshot::capture(state, -1, 0, QStringLiteral("Untitled"))) {
+    Q_UNUSED(workspace);
 }
 
 BiopolymerExportSession::BiopolymerExportSession(const BiopolymerState& state,
                                                  const BiopolymerWorkspace* workspace)
-    : m_state(state), m_workspace(workspace) {
-    m_documentName = "Untitled";
+    : m_snapshot(BiopolymerExportSnapshot::capture(state, -1, 0, QStringLiteral("Untitled"))) {
+    Q_UNUSED(workspace);
 }
 
 void BiopolymerExportSession::initialize(int documentId, quint64 documentRevision, 
                                         const QString& documentName) {
-    m_documentId = documentId;
-    m_documentRevision = documentRevision;
-    m_documentName = documentName;
+    m_snapshot.documentId = documentId;
+    m_snapshot.documentRevision = documentRevision;
+    m_snapshot.documentName = documentName.isEmpty() ? QStringLiteral("Untitled") : documentName;
 }
 
 // ========== Capability Assessment ==========
 
 ExportCapability BiopolymerExportSession::assessCapability(ExportFormat format) const {
+    const BiopolymerState& bio = m_snapshot.bioState;
     ExportCapability capability;
     capability.format = format;
-    capability.documentId = m_documentId;
-    capability.documentRevision = m_documentRevision;
-    capability.documentName = m_documentName;
+    capability.documentId = m_snapshot.documentId;
+    capability.documentRevision = m_snapshot.documentRevision;
+    capability.documentName = m_snapshot.documentName;
     
     // Basic state assessment
-    capability.chainCount = m_state.chainIds().size();
-    capability.totalResidueCount = m_state.allResidueIds().size();
-    capability.hasValidMappings = m_state.hasValidMappings();
-    capability.hasInvalidMappings = m_state.hasInvalidMappings();
-    capability.hasUnsupportedModifications = m_state.hasUnsupportedModifications();
-    capability.hasUnsupportedConnections = m_state.hasUnsupportedConnections();
+    capability.chainCount = bio.chainIds().size();
+    capability.totalResidueCount = bio.allResidueIds().size();
+    capability.hasValidMappings = bio.hasValidMappings();
+    capability.hasInvalidMappings = bio.hasInvalidMappings() || (capability.chainCount > 0 && !bio.isFullyValid());
+    capability.hasUnsupportedModifications = bio.hasUnsupportedModifications() || !bio.modifications().isEmpty();
+    capability.hasUnsupportedConnections = bio.hasUnsupportedConnections() ||
+        ExtendedConnectionManager(const_cast<BiopolymerState&>(bio)).extendedConnectionCount() > 0;
     capability.hasMultipleChains = capability.chainCount > 1;
-    capability.hasTerminalGroups = m_state.hasTerminalGroups();
-    capability.hasBranchedTopology = m_state.hasBranchedTopology();
+    capability.hasTerminalGroups = bio.hasTerminalGroups();
+    capability.hasBranchedTopology = bio.hasBranchedTopology();
     
     // Collect polymer types
-    for (int chainId : m_state.chainIds()) {
-        const BiopolymerChain* chain = m_state.chain(chainId);
+    bool has5Phos = false;
+    bool has3Phos = false;
+    for (int chainId : bio.chainIds()) {
+        const BiopolymerChain* chain = bio.chain(chainId);
         if (chain) {
             capability.polymerTypes.insert(chain->polymerType);
+            if (chain->polymerType == PolymerType::DNA || chain->polymerType == PolymerType::RNA) {
+                if (has5PrimePhos(*chain)) has5Phos = true;
+                if (has3PrimePhos(*chain)) has3Phos = true;
+            }
         }
     }
+
+    if (capability.chainCount == 0 || capability.totalResidueCount == 0) {
+        capability.blockedReasons.append(QStringLiteral("No biopolymer chains or residues to export"));
+    }
+    if (capability.hasInvalidMappings) {
+        capability.blockedReasons.append(QStringLiteral("Invalid residue-to-atom mappings"));
+    }
+    for (const QString& reason : collectM6Blockers(bio)) {
+        if (!capability.blockedReasons.contains(reason)) {
+            capability.blockedReasons.append(reason);
+        }
+    }
+
+    auto finalizeStatus = [](ExportCapability& cap) {
+        if (!cap.blockedReasons.isEmpty()) {
+            cap.isSupported = false;
+            cap.statusMessage = QStringLiteral("Unsupported");
+        } else if (cap.requiresExplicitConversion) {
+            cap.isSupported = true;
+            cap.statusMessage = QStringLiteral("ConversionRequired");
+        } else {
+            cap.isSupported = true;
+            cap.statusMessage = QStringLiteral("Success");
+        }
+    };
     
     // Check format-specific support
     switch (format) {
         case ExportFormat::Sequence: {
-            // Plain sequence export
-            // Block if multiple chains (unless overridden by options)
             if (capability.hasMultipleChains) {
-                capability.isSupported = false;
-                capability.blockedReasons.append("Multiple chains - plain sequence only supports single chain");
+                capability.blockedReasons.append(QStringLiteral("Multiple chains - plain sequence only supports single chain"));
             }
-            
-            // Block if has invalid mappings
-            if (capability.hasInvalidMappings) {
-                capability.isSupported = false;
-                capability.blockedReasons.append("Invalid residue-to-atom mappings");
-            }
-            
-            // Check if modifications require conversion
-            if (capability.hasUnsupportedModifications) {
+            if (has5Phos) {
                 capability.requiresExplicitConversion = true;
-                capability.changedFeatures.append("Modified residues will be simplified to standard");
+                capability.omittedFeatures.append(QStringLiteral("5'-PO4 terminal phosphate"));
             }
-            
-            capability.isSupported = capability.blockedReasons.isEmpty();
-            capability.statusMessage = capability.isSupported ? "Success" : 
-                                       (capability.requiresExplicitConversion ? "ConversionRequired" : "Unsupported");
+            if (has3Phos) {
+                capability.requiresExplicitConversion = true;
+                capability.omittedFeatures.append(QStringLiteral("3'-PO4 terminal phosphate"));
+            }
+            finalizeStatus(capability);
             break;
         }
         
         case ExportFormat::Fasta: {
-            // FASTA format supports multiple chains
-            if (capability.hasInvalidMappings) {
-                capability.isSupported = false;
-                capability.blockedReasons.append("Invalid residue-to-atom mappings");
-            }
-            
-            if (capability.hasUnsupportedModifications) {
+            if (has5Phos) {
                 capability.requiresExplicitConversion = true;
-                capability.changedFeatures.append("Modified residues will be represented as standard");
+                capability.omittedFeatures.append(QStringLiteral("5'-PO4 terminal phosphate"));
             }
-            
-            capability.isSupported = capability.blockedReasons.isEmpty();
-            capability.statusMessage = capability.isSupported ? "Success" : 
-                                       (capability.requiresExplicitConversion ? "ConversionRequired" : "Unsupported");
+            if (has3Phos) {
+                capability.requiresExplicitConversion = true;
+                capability.omittedFeatures.append(QStringLiteral("3'-PO4 terminal phosphate"));
+            }
+            finalizeStatus(capability);
             break;
         }
         
         case ExportFormat::Helm: {
-            // HELM can represent complex structures
-            if (capability.hasInvalidMappings) {
-                capability.isSupported = false;
-                capability.blockedReasons.append("Invalid residue-to-atom mappings");
-            }
-            
-            // HELM can represent modifications and connections
-            if (capability.hasUnsupportedModifications) {
-                capability.requiresExplicitConversion = true;
-                capability.changedFeatures.append("Some modifications may not be fully represented");
-            }
-            
-            if (capability.hasUnsupportedConnections) {
-                capability.requiresExplicitConversion = true;
-                capability.changedFeatures.append("Some connections may not be fully represented");
-            }
-            
-            capability.isSupported = capability.blockedReasons.isEmpty();
-            capability.statusMessage = capability.isSupported ? "Success" : 
-                                       (capability.requiresExplicitConversion ? "ConversionRequired" : "Unsupported");
+            finalizeStatus(capability);
             break;
         }
         
         case ExportFormat::Idt: {
             if (capability.hasMultipleChains) {
-                capability.isSupported = false;
-                capability.blockedReasons.append("Multiple chains - IDT format only supports a single chain");
-            }
-            if (capability.hasInvalidMappings) {
-                capability.isSupported = false;
-                capability.blockedReasons.append("Invalid residue-to-atom mappings");
+                capability.blockedReasons.append(QStringLiteral("Multiple chains - IDT format only supports a single chain"));
             }
             bool hasOnlyNucleotides = !capability.polymerTypes.isEmpty();
             for (PolymerType type : capability.polymerTypes) {
@@ -418,23 +512,16 @@ ExportCapability BiopolymerExportSession::assessCapability(ExportFormat format) 
                     break;
                 }
             }
-            if (!hasOnlyNucleotides) {
-                capability.isSupported = false;
-                capability.blockedReasons.append("IDT format only supports DNA/RNA");
+            if (!hasOnlyNucleotides && capability.chainCount > 0) {
+                capability.blockedReasons.append(QStringLiteral("IDT format only supports DNA/RNA"));
             }
-            capability.isSupported = capability.blockedReasons.isEmpty();
-            capability.statusMessage = capability.isSupported ? "Success" : "Unsupported";
+            finalizeStatus(capability);
             break;
         }
         
         case ExportFormat::AxoLabs: {
             if (capability.hasMultipleChains) {
-                capability.isSupported = false;
-                capability.blockedReasons.append("Multiple chains - AxoLabs format only supports a single chain");
-            }
-            if (capability.hasInvalidMappings) {
-                capability.isSupported = false;
-                capability.blockedReasons.append("Invalid residue-to-atom mappings");
+                capability.blockedReasons.append(QStringLiteral("Multiple chains - AxoLabs format only supports a single chain"));
             }
             bool hasOnlyNucleotides = !capability.polymerTypes.isEmpty();
             for (PolymerType type : capability.polymerTypes) {
@@ -443,19 +530,17 @@ ExportCapability BiopolymerExportSession::assessCapability(ExportFormat format) 
                     break;
                 }
             }
-            if (!hasOnlyNucleotides) {
-                capability.isSupported = false;
-                capability.blockedReasons.append("AxoLabs format only supports DNA/RNA");
+            if (!hasOnlyNucleotides && capability.chainCount > 0) {
+                capability.blockedReasons.append(QStringLiteral("AxoLabs format only supports DNA/RNA"));
             }
-            capability.isSupported = capability.blockedReasons.isEmpty();
-            capability.statusMessage = capability.isSupported ? "Success" : "Unsupported";
+            finalizeStatus(capability);
             break;
         }
         
         case ExportFormat::Unknown: {
             capability.isSupported = false;
-            capability.statusMessage = "Unsupported";
-            capability.blockedReasons.append("Unknown export format");
+            capability.statusMessage = QStringLiteral("Unsupported");
+            capability.blockedReasons.append(QStringLiteral("Unknown export format"));
             break;
         }
     }
@@ -494,7 +579,7 @@ ExportValidation BiopolymerExportSession::validateForExport(ExportFormat format)
     validation.isValid = true;
     
     // Check mappings
-    if (m_state.hasInvalidMappings()) {
+    if (m_snapshot.bioState.hasInvalidMappings()) {
         validation.isValid = false;
         validation.diagnostics.append({
             "Mapping", "Error", 
@@ -505,18 +590,18 @@ ExportValidation BiopolymerExportSession::validateForExport(ExportFormat format)
     
     // Check chain count for single-chain formats
     if ((format == ExportFormat::Sequence || format == ExportFormat::Idt || format == ExportFormat::AxoLabs) &&
-        m_state.chainIds().size() > 1) {
+        m_snapshot.bioState.chainIds().size() > 1) {
         validation.isValid = false;
         validation.diagnostics.append({
             "Format", "Error",
             QString("%1 format only supports single chain, document has %2 chains")
-                .arg(formatDisplayName(format)).arg(m_state.chainIds().size()),
+                .arg(formatDisplayName(format)).arg(m_snapshot.bioState.chainIds().size()),
             -1, -1, "chainCount"
         });
     }
     
     // Check for unsupported modifications
-    if (m_state.hasUnsupportedModifications()) {
+    if (m_snapshot.bioState.hasUnsupportedModifications()) {
         validation.diagnostics.append({
             "Chemistry", "Warning",
             "Document contains unsupported modifications",
@@ -525,7 +610,7 @@ ExportValidation BiopolymerExportSession::validateForExport(ExportFormat format)
     }
     
     // Check for unsupported connections
-    if (m_state.hasUnsupportedConnections()) {
+    if (m_snapshot.bioState.hasUnsupportedConnections()) {
         validation.diagnostics.append({
             "Topology", "Warning",
             "Document contains unsupported connections",
@@ -534,7 +619,7 @@ ExportValidation BiopolymerExportSession::validateForExport(ExportFormat format)
     }
     
     // Check for terminal groups (may be a warning for some formats)
-    if (m_state.hasTerminalGroups()) {
+    if (m_snapshot.bioState.hasTerminalGroups()) {
         validation.diagnostics.append({
             "Chemistry", "Info",
             "Document contains terminal groups",
@@ -544,8 +629,8 @@ ExportValidation BiopolymerExportSession::validateForExport(ExportFormat format)
     
     // Format-specific validation
     if (format == ExportFormat::Idt || format == ExportFormat::AxoLabs) {
-        for (int chainId : m_state.chainIds()) {
-            const BiopolymerChain* chain = m_state.chain(chainId);
+        for (int chainId : m_snapshot.bioState.chainIds()) {
+            const BiopolymerChain* chain = m_snapshot.bioState.chain(chainId);
             if (chain && chain->polymerType != PolymerType::DNA &&
                 chain->polymerType != PolymerType::RNA) {
                 validation.isValid = false;
@@ -560,21 +645,50 @@ ExportValidation BiopolymerExportSession::validateForExport(ExportFormat format)
             }
         }
     }
+
+    // Align validation with execution capability policy (including M6/terminal blockers)
+    const ExportCapability cap = assessCapability(format);
+    if (!cap.isSupported) {
+        validation.isValid = false;
+        for (const QString& reason : cap.blockedReasons) {
+            bool alreadyPresent = false;
+            for (const ExportDiagnostic& d : validation.diagnostics) {
+                if (d.severity == QLatin1String("Error") && d.message == reason) {
+                    alreadyPresent = true;
+                    break;
+                }
+            }
+            if (!alreadyPresent) {
+                validation.diagnostics.append({
+                    "Capability", "Error", reason, -1, -1, "capability"
+                });
+            }
+        }
+    }
+    if (cap.requiresExplicitConversion) {
+        for (const QString& feat : cap.omittedFeatures) {
+            validation.diagnostics.append({
+                "Conversion", "Warning",
+                QStringLiteral("Export requires explicit conversion (omits %1)").arg(feat),
+                -1, -1, "conversion"
+            });
+        }
+    }
     
     return validation;
 }
 
 bool BiopolymerExportSession::validateAllMappings() const {
-    return m_state.hasValidMappings() && !m_state.hasInvalidMappings();
+    return m_snapshot.bioState.hasValidMappings() && !m_snapshot.bioState.hasInvalidMappings();
 }
 
 bool BiopolymerExportSession::validateNoUnsupportedModifications() const {
-    return !m_state.hasUnsupportedModifications();
+    return !m_snapshot.bioState.hasUnsupportedModifications();
 }
 
 bool BiopolymerExportSession::validateChainCount(ExportFormat format) const {
     if (format == ExportFormat::Sequence || format == ExportFormat::Idt || format == ExportFormat::AxoLabs) {
-        return m_state.chainIds().size() <= 1;
+        return m_snapshot.bioState.chainIds().size() <= 1;
     }
     return true;
 }
@@ -585,11 +699,27 @@ ExportResult BiopolymerExportSession::generateExport(ExportFormat format,
                                                    const ExportOptions& options) const {
     ExportResult result;
     result.format = format;
-    result.documentId = m_documentId;
-    result.documentRevision = m_documentRevision;
-    result.chainCount = m_state.chainIds().size();
-    result.residueCount = m_state.allResidueIds().size();
+    result.documentId = m_snapshot.documentId;
+    result.documentRevision = m_snapshot.documentRevision;
+    result.chainCount = m_snapshot.bioState.chainIds().size();
+    result.residueCount = m_snapshot.bioState.allResidueIds().size();
     result.mappingsValid = validateAllMappings();
+
+    const ExportCapability cap = assessCapability(format);
+    if (!cap.isSupported) {
+        result.success = false;
+        result.errorMessage = cap.blockedReasons.join(QStringLiteral("; "));
+        result.validationIssues = cap.blockedReasons;
+        m_lastResult = result;
+        return result;
+    }
+    if (cap.requiresExplicitConversion && !options.forceSimplification) {
+        result.success = false;
+        result.errorMessage = QStringLiteral("Lossy simplification requires explicit confirmation");
+        result.validationIssues = cap.omittedFeatures;
+        m_lastResult = result;
+        return result;
+    }
     
     switch (format) {
         case ExportFormat::Sequence:
@@ -620,104 +750,93 @@ ExportResult BiopolymerExportSession::generateExport(ExportFormat format,
 ExportResult BiopolymerExportSession::generateSequenceExport(const ExportOptions& options) const {
     ExportResult result;
     result.format = ExportFormat::Sequence;
-    result.documentId = m_documentId;
-    result.documentRevision = m_documentRevision;
-    
-    // Validate
-    if (m_state.chainIds().size() > 1) {
+    result.documentId = m_snapshot.documentId;
+    result.documentRevision = m_snapshot.documentRevision;
+
+    const ExportCapability cap = assessCapability(ExportFormat::Sequence);
+    if (!cap.isSupported) {
         result.success = false;
-        result.errorMessage = "Sequence export only supports single chain";
-        result.validationIssues.append("Multiple chains not supported");
+        result.errorMessage = cap.blockedReasons.join(QStringLiteral("; "));
+        result.validationIssues = cap.blockedReasons;
+        return result;
+    }
+    if (cap.requiresExplicitConversion && !options.forceSimplification) {
+        result.success = false;
+        result.errorMessage = QStringLiteral("Lossy simplification requires explicit confirmation");
+        result.validationIssues = cap.omittedFeatures;
         return result;
     }
     
-    if (!validateAllMappings()) {
-        result.success = false;
-        result.errorMessage = "Invalid residue-to-atom mappings";
-        result.validationIssues.append("Invalid mappings");
-        return result;
-    }
-    
-    // Build sequence from first chain
-    if (m_state.chainIds().isEmpty()) {
-        result.success = false;
-        result.errorMessage = "No chains in document";
-        return result;
-    }
-    
-    int chainId = m_state.chainIds().first();
+    int chainId = m_snapshot.bioState.chainIds().first();
     QString sequence = buildSequenceString(chainId, options.includeResidueNumbers);
-    
-    // Check for modifications
-    if (m_state.hasUnsupportedModifications() && options.sequenceWarnOnModifications) {
-        result.warnings.append("Document contains modifications that may not be fully represented");
-    }
-    
     result.success = true;
+    result.mappingsValid = true;
     result.outputText = sequence;
-    result.residueCount = m_state.chainResidueCount(chainId);
+    result.residueCount = m_snapshot.bioState.chainResidueCount(chainId);
     result.chainCount = 1;
-    
+    if (!cap.omittedFeatures.isEmpty()) {
+        result.warnings.append(QStringLiteral("Omitted for plain sequence: %1").arg(cap.omittedFeatures.join(QStringLiteral(", "))));
+    }
     return result;
 }
 
 ExportResult BiopolymerExportSession::generateFastaExport(const ExportOptions& options) const {
     ExportResult result;
     result.format = ExportFormat::Fasta;
-    result.documentId = m_documentId;
-    result.documentRevision = m_documentRevision;
-    
-    // Validate
-    if (!validateAllMappings()) {
+    result.documentId = m_snapshot.documentId;
+    result.documentRevision = m_snapshot.documentRevision;
+
+    const ExportCapability cap = assessCapability(ExportFormat::Fasta);
+    if (!cap.isSupported) {
         result.success = false;
-        result.errorMessage = "Invalid residue-to-atom mappings";
-        result.validationIssues.append("Invalid mappings");
+        result.errorMessage = cap.blockedReasons.join(QStringLiteral("; "));
+        result.validationIssues = cap.blockedReasons;
+        return result;
+    }
+    if (cap.requiresExplicitConversion && !options.forceSimplification) {
+        result.success = false;
+        result.errorMessage = QStringLiteral("Lossy simplification requires explicit confirmation");
+        result.validationIssues = cap.omittedFeatures;
         return result;
     }
     
     // Build FASTA for all chains
     QString fastaTitle = options.fastaTitle;
     if (fastaTitle.isEmpty()) {
-        fastaTitle = m_documentName;
+        fastaTitle = m_snapshot.documentName;
     }
     
     result.outputText = buildFastaForAllChains(fastaTitle, options.fastaLineWrap);
     result.success = true;
-    result.residueCount = m_state.allResidueIds().size();
-    result.chainCount = m_state.chainIds().size();
-    
-    // Check for modifications
-    if (m_state.hasUnsupportedModifications()) {
-        result.warnings.append("Document contains modifications that may not be fully represented in FASTA");
+    result.mappingsValid = true;
+    result.residueCount = m_snapshot.bioState.allResidueIds().size();
+    result.chainCount = m_snapshot.bioState.chainIds().size();
+    if (!cap.omittedFeatures.isEmpty()) {
+        result.warnings.append(QStringLiteral("Omitted for FASTA: %1").arg(cap.omittedFeatures.join(QStringLiteral(", "))));
     }
-    
     return result;
 }
 
 ExportResult BiopolymerExportSession::generateHelmExport(const ExportOptions& options) const {
+    Q_UNUSED(options);
     ExportResult result;
     result.format = ExportFormat::Helm;
-    result.documentId = m_documentId;
-    result.documentRevision = m_documentRevision;
-    
-    // Validate
-    if (!validateAllMappings()) {
+    result.documentId = m_snapshot.documentId;
+    result.documentRevision = m_snapshot.documentRevision;
+
+    const ExportCapability cap = assessCapability(ExportFormat::Helm);
+    if (!cap.isSupported) {
         result.success = false;
-        result.errorMessage = "Invalid residue-to-atom mappings";
-        result.validationIssues.append("Invalid mappings");
+        result.errorMessage = cap.blockedReasons.join(QStringLiteral("; "));
+        result.validationIssues = cap.blockedReasons;
         return result;
     }
     
-    // Build HELM notation
     result.outputText = buildHelmNotation();
     result.success = !result.outputText.isEmpty();
-    result.residueCount = m_state.allResidueIds().size();
-    result.chainCount = m_state.chainIds().size();
-    
-    if (m_state.hasUnsupportedModifications() || m_state.hasUnsupportedConnections()) {
-        result.warnings.append("Some features may not be fully represented in HELM");
-    }
-    
+    result.mappingsValid = true;
+    result.residueCount = m_snapshot.bioState.allResidueIds().size();
+    result.chainCount = m_snapshot.bioState.chainIds().size();
     return result;
 }
 
@@ -725,38 +844,22 @@ ExportResult BiopolymerExportSession::generateIdtExport(const ExportOptions& opt
     Q_UNUSED(options);
     ExportResult result;
     result.format = ExportFormat::Idt;
-    result.documentId = m_documentId;
-    result.documentRevision = m_documentRevision;
-    
-    if (m_state.chainIds().size() > 1) {
+    result.documentId = m_snapshot.documentId;
+    result.documentRevision = m_snapshot.documentRevision;
+
+    const ExportCapability cap = assessCapability(ExportFormat::Idt);
+    if (!cap.isSupported) {
         result.success = false;
-        result.errorMessage = "IDT format only supports a single chain";
-        result.validationIssues.append("Multiple chains not supported");
-        return result;
-    }
-    for (int chainId : m_state.chainIds()) {
-        const BiopolymerChain* chain = m_state.chain(chainId);
-        if (chain && chain->polymerType != PolymerType::DNA && 
-            chain->polymerType != PolymerType::RNA) {
-            result.success = false;
-            result.errorMessage = QString("IDT format only supports DNA/RNA, chain %1 is %2")
-                .arg(chainId).arg(BiopolymerState::polymerTypeToString(chain->polymerType));
-            return result;
-        }
-    }
-    
-    if (!validateAllMappings()) {
-        result.success = false;
-        result.errorMessage = "Invalid residue-to-atom mappings";
-        result.validationIssues.append("Invalid mappings");
+        result.errorMessage = cap.blockedReasons.join(QStringLiteral("; "));
+        result.validationIssues = cap.blockedReasons;
         return result;
     }
     
     result.outputText = buildIdtSequence();
     result.success = !result.outputText.isEmpty();
-    result.residueCount = m_state.allResidueIds().size();
-    result.chainCount = m_state.chainIds().size();
-    
+    result.mappingsValid = true;
+    result.residueCount = m_snapshot.bioState.allResidueIds().size();
+    result.chainCount = m_snapshot.bioState.chainIds().size();
     return result;
 }
 
@@ -764,50 +867,34 @@ ExportResult BiopolymerExportSession::generateAxoLabsExport(const ExportOptions&
     Q_UNUSED(options);
     ExportResult result;
     result.format = ExportFormat::AxoLabs;
-    result.documentId = m_documentId;
-    result.documentRevision = m_documentRevision;
+    result.documentId = m_snapshot.documentId;
+    result.documentRevision = m_snapshot.documentRevision;
 
-    if (m_state.chainIds().size() > 1) {
+    const ExportCapability cap = assessCapability(ExportFormat::AxoLabs);
+    if (!cap.isSupported) {
         result.success = false;
-        result.errorMessage = "AxoLabs format only supports a single chain";
-        result.validationIssues.append("Multiple chains not supported");
-        return result;
-    }
-    for (int chainId : m_state.chainIds()) {
-        const BiopolymerChain* chain = m_state.chain(chainId);
-        if (chain && chain->polymerType != PolymerType::DNA &&
-            chain->polymerType != PolymerType::RNA) {
-            result.success = false;
-            result.errorMessage = QString("AxoLabs format only supports DNA/RNA, chain %1 is %2")
-                .arg(chainId).arg(BiopolymerState::polymerTypeToString(chain->polymerType));
-            return result;
-        }
-    }
-    
-    if (!validateAllMappings()) {
-        result.success = false;
-        result.errorMessage = "Invalid residue-to-atom mappings";
-        result.validationIssues.append("Invalid mappings");
+        result.errorMessage = cap.blockedReasons.join(QStringLiteral("; "));
+        result.validationIssues = cap.blockedReasons;
         return result;
     }
     
     result.outputText = buildAxoLabsFormat();
     result.success = !result.outputText.isEmpty();
-    result.residueCount = m_state.allResidueIds().size();
-    result.chainCount = m_state.chainIds().size();
-    
+    result.mappingsValid = true;
+    result.residueCount = m_snapshot.bioState.allResidueIds().size();
+    result.chainCount = m_snapshot.bioState.chainIds().size();
     return result;
 }
 
 // ========== Format-Specific Builders ==========
 
 QString BiopolymerExportSession::buildSequenceString(int chainId, bool includeNumbers) const {
-    const BiopolymerChain* chain = m_state.chain(chainId);
+    const BiopolymerChain* chain = m_snapshot.bioState.chain(chainId);
     if (!chain) return "";
     
     QStringList symbols;
     for (int residueId : chain->residueIds) {
-        const BiopolymerResidue* residue = m_state.residue(residueId);
+        const BiopolymerResidue* residue = m_snapshot.bioState.residue(residueId);
         if (residue) {
             QString symbol = residue->identity.symbol;
             if (includeNumbers) {
@@ -822,14 +909,14 @@ QString BiopolymerExportSession::buildSequenceString(int chainId, bool includeNu
 
 QMap<int, QString> BiopolymerExportSession::buildAllSequenceStrings(bool includeNumbers) const {
     QMap<int, QString> sequences;
-    for (int chainId : m_state.chainIds()) {
+    for (int chainId : m_snapshot.bioState.chainIds()) {
         sequences[chainId] = buildSequenceString(chainId, includeNumbers);
     }
     return sequences;
 }
 
 QString BiopolymerExportSession::buildFastaRecord(int chainId, const QString& title, int lineWrap) const {
-    const BiopolymerChain* chain = m_state.chain(chainId);
+    const BiopolymerChain* chain = m_snapshot.bioState.chain(chainId);
     if (!chain) return "";
     
     QString sequence = buildSequenceString(chainId, false);
@@ -863,8 +950,8 @@ QString BiopolymerExportSession::buildFastaRecord(int chainId, const QString& ti
 
 QString BiopolymerExportSession::buildFastaForAllChains(const QString& baseTitle, int lineWrap) const {
     QStringList records;
-    for (int chainId : m_state.chainIds()) {
-        if (m_state.chain(chainId)) {
+    for (int chainId : m_snapshot.bioState.chainIds()) {
+        if (m_snapshot.bioState.chain(chainId)) {
             records.append(buildFastaRecord(chainId, baseTitle, lineWrap));
         }
     }
@@ -872,14 +959,15 @@ QString BiopolymerExportSession::buildFastaForAllChains(const QString& baseTitle
 }
 
 QString BiopolymerExportSession::buildHelmNotation() const {
+    const BiopolymerState& bio = m_snapshot.bioState;
     QStringList polymerSections;
     QHash<int, QString> helmPolymerIds;
     int peptideIdx = 1;
     int rnaIdx = 1;
     int chemIdx = 1;
 
-    for (int chainId : m_state.chainIds()) {
-        const BiopolymerChain* chain = m_state.chain(chainId);
+    for (int chainId : bio.chainIds()) {
+        const BiopolymerChain* chain = bio.chain(chainId);
         if (!chain) continue;
 
         QString helmId;
@@ -893,14 +981,36 @@ QString BiopolymerExportSession::buildHelmNotation() const {
         helmPolymerIds.insert(chainId, helmId);
 
         QStringList residueSymbols;
-        for (int residueId : chain->residueIds) {
-            const BiopolymerResidue* residue = m_state.residue(residueId);
-            if (!residue) continue;
-            QString sym = residue->identity.symbol.isEmpty() ? residue->identity.alias : residue->identity.symbol;
-            if (sym.size() > 1 && !sym.startsWith('[')) {
-                sym = QStringLiteral("[%1]").arg(sym);
+        if (chain->polymerType == PolymerType::DNA || chain->polymerType == PolymerType::RNA) {
+            if (has5PrimePhos(*chain)) {
+                residueSymbols.append(QStringLiteral("P"));
             }
-            residueSymbols.append(sym);
+            const QString sugar = (chain->polymerType == PolymerType::DNA)
+                ? QStringLiteral("[dR]")
+                : QStringLiteral("R");
+            const bool trailing3P = has3PrimePhos(*chain);
+            const qsizetype count = chain->residueIds.size();
+            for (qsizetype i = 0; i < count; ++i) {
+                const BiopolymerResidue* residue = bio.residue(chain->residueIds[i]);
+                if (!residue) continue;
+                const QString base = residue->identity.symbol.isEmpty()
+                    ? residue->identity.alias.toUpper()
+                    : residue->identity.symbol.toUpper();
+                const bool needP = (i < count - 1) || trailing3P;
+                residueSymbols.append(needP
+                    ? QStringLiteral("%1(%2)P").arg(sugar, base)
+                    : QStringLiteral("%1(%2)").arg(sugar, base));
+            }
+        } else {
+            for (int residueId : chain->residueIds) {
+                const BiopolymerResidue* residue = bio.residue(residueId);
+                if (!residue) continue;
+                QString sym = residue->identity.symbol.isEmpty() ? residue->identity.alias : residue->identity.symbol;
+                if (sym.size() > 1 && !sym.startsWith('[')) {
+                    sym = QStringLiteral("[%1]").arg(sym);
+                }
+                residueSymbols.append(sym);
+            }
         }
 
         if (!residueSymbols.isEmpty()) {
@@ -913,13 +1023,13 @@ QString BiopolymerExportSession::buildHelmNotation() const {
     }
 
     QStringList connectionSections;
-    for (const BiopolymerConnection& conn : m_state.allConnections()) {
+    for (const BiopolymerConnection& conn : bio.allConnections()) {
         const QString connType = conn.type.trimmed().toLower();
         if (connType == QLatin1String("peptide") || connType == QLatin1String("phosphodiester")) {
             continue;
         }
-        const BiopolymerResidue* fromResidue = m_state.residue(conn.fromResidueId);
-        const BiopolymerResidue* toResidue = m_state.residue(conn.toResidueId);
+        const BiopolymerResidue* fromResidue = bio.residue(conn.fromResidueId);
+        const BiopolymerResidue* toResidue = bio.residue(conn.toResidueId);
         if (!fromResidue || !toResidue) continue;
         const QString fromHelmId = helmPolymerIds.value(fromResidue->chainId);
         const QString toHelmId = helmPolymerIds.value(toResidue->chainId);
@@ -936,72 +1046,90 @@ QString BiopolymerExportSession::buildHelmNotation() const {
 }
 
 QString BiopolymerExportSession::buildIdtSequence() const {
-    // IDT format: just the sequence with optional modifications
-    // For simplicity, we'll just build the sequence string
-    
-    if (m_state.chainIds().isEmpty()) {
-        return "";
-    }
-    
-    // For IDT, we typically use the first chain or concatenate all
-    QStringList sequences;
-    for (int chainId : m_state.chainIds()) {
-        const BiopolymerChain* chain = m_state.chain(chainId);
-        if (chain) {
-            QString sequence = buildSequenceString(chainId, false);
-            if (!sequence.isEmpty()) {
-                sequences.append(sequence);
-            }
+    const BiopolymerState& bio = m_snapshot.bioState;
+    if (bio.chainIds().isEmpty()) return QString();
+
+    const BiopolymerChain* chain = bio.chain(bio.chainIds().first());
+    if (!chain) return QString();
+
+    QString out;
+    if (has5PrimePhos(*chain)) out += QStringLiteral("/5Phos/");
+    for (int residueId : chain->residueIds) {
+        const BiopolymerResidue* residue = bio.residue(residueId);
+        if (!residue) continue;
+        const QString sym = residue->identity.symbol.toUpper();
+        if (chain->polymerType == PolymerType::RNA) {
+            out += QLatin1Char('r') + sym;
+        } else {
+            out += sym;
         }
     }
-    
-    return sequences.join("");
+    if (has3PrimePhos(*chain)) out += QStringLiteral("/3Phos/");
+    return out;
 }
 
 QString BiopolymerExportSession::buildAxoLabsFormat() const {
-    // AxoLabs format - simplified implementation
-    // Similar to IDT, just the sequence
-    return buildIdtSequence();
+    const BiopolymerState& bio = m_snapshot.bioState;
+    if (bio.chainIds().isEmpty()) return QString();
+
+    const BiopolymerChain* chain = bio.chain(bio.chainIds().first());
+    if (!chain) return QString();
+
+    QString out = QStringLiteral("5'-");
+    if (has5PrimePhos(*chain)) out += QLatin1Char('p');
+    for (int residueId : chain->residueIds) {
+        const BiopolymerResidue* residue = bio.residue(residueId);
+        if (!residue) continue;
+        const QString sym = residue->identity.symbol.toUpper();
+        if (chain->polymerType == PolymerType::DNA) {
+            out += QLatin1Char('d') + sym;
+        } else {
+            out += sym;
+        }
+    }
+    if (has3PrimePhos(*chain)) out += QLatin1Char('p');
+    out += QStringLiteral("-3'");
+    return out;
 }
 
 // ========== Utility Methods ==========
 
 int BiopolymerExportSession::documentId() const {
-    return m_documentId;
+    return m_snapshot.documentId;
 }
 
 quint64 BiopolymerExportSession::documentRevision() const {
-    return m_documentRevision;
+    return m_snapshot.documentRevision;
 }
 
 QString BiopolymerExportSession::documentName() const {
-    return m_documentName;
+    return m_snapshot.documentName;
 }
 
 const BiopolymerState& BiopolymerExportSession::state() const {
-    return m_state;
+    return m_snapshot.bioState;
 }
 
 const BiopolymerWorkspace* BiopolymerExportSession::workspacePtr() const {
-    return m_workspace;
+    return nullptr;
 }
 
 bool BiopolymerExportSession::hasWorkspace() const {
-    return m_workspace != nullptr;
+    return false;
 }
 
 int BiopolymerExportSession::chainCount() const {
-    return m_state.chainIds().size();
+    return m_snapshot.bioState.chainIds().size();
 }
 
 int BiopolymerExportSession::totalResidueCount() const {
-    return m_state.allResidueIds().size();
+    return m_snapshot.bioState.allResidueIds().size();
 }
 
 QList<PolymerType> BiopolymerExportSession::polymerTypes() const {
     QList<PolymerType> types;
-    for (int chainId : m_state.chainIds()) {
-        const BiopolymerChain* chain = m_state.chain(chainId);
+    for (int chainId : m_snapshot.bioState.chainIds()) {
+        const BiopolymerChain* chain = m_snapshot.bioState.chain(chainId);
         if (chain) {
             if (!types.contains(chain->polymerType)) {
                 types.append(chain->polymerType);
@@ -1012,15 +1140,15 @@ QList<PolymerType> BiopolymerExportSession::polymerTypes() const {
 }
 
 bool BiopolymerExportSession::hasValidMappings() const {
-    return m_state.hasValidMappings();
+    return m_snapshot.bioState.hasValidMappings();
 }
 
 bool BiopolymerExportSession::hasInvalidMappings() const {
-    return m_state.hasInvalidMappings();
+    return m_snapshot.bioState.hasInvalidMappings();
 }
 
 bool BiopolymerExportSession::hasMultipleChains() const {
-    return m_state.chainIds().size() > 1;
+    return m_snapshot.bioState.chainIds().size() > 1;
 }
 
 bool BiopolymerExportSession::supportsPolymerType(PolymerType type) const {
@@ -1031,11 +1159,11 @@ bool BiopolymerExportSession::supportsPolymerType(PolymerType type) const {
 }
 
 bool BiopolymerExportSession::allResiduesStandard(int chainId) const {
-    const BiopolymerChain* chain = m_state.chain(chainId);
+    const BiopolymerChain* chain = m_snapshot.bioState.chain(chainId);
     if (!chain) return false;
     
     for (int residueId : chain->residueIds) {
-        const BiopolymerResidue* residue = m_state.residue(residueId);
+        const BiopolymerResidue* residue = m_snapshot.bioState.residue(residueId);
         if (residue && (residue->identity.symbol.isEmpty() || residue->identity.ambiguous)) {
             return false;
         }
@@ -1046,10 +1174,10 @@ bool BiopolymerExportSession::allResiduesStandard(int chainId) const {
 QList<QString> BiopolymerExportSession::unsupportedModifications() const {
     QList<QString> modifications;
     
-    for (int residueId : m_state.allResidueIds()) {
-        const BiopolymerResidue* residue = m_state.residue(residueId);
+    for (int residueId : m_snapshot.bioState.allResidueIds()) {
+        const BiopolymerResidue* residue = m_snapshot.bioState.residue(residueId);
         if (residue) {
-            QList<BiopolymerModification> mods = m_state.modificationsForResidue(residueId);
+            QList<BiopolymerModification> mods = m_snapshot.bioState.modificationsForResidue(residueId);
             for (const BiopolymerModification& mod : mods) {
                 // Since BiopolymerModification doesn't have isSupported, report all
                 modifications.append(QString("%1 at position %2")
@@ -1064,11 +1192,11 @@ QList<QString> BiopolymerExportSession::unsupportedModifications() const {
 QList<QString> BiopolymerExportSession::unsupportedConnections() const {
     QList<QString> connections;
     
-    for (const BiopolymerConnection& conn : m_state.allConnections()) {
+    for (const BiopolymerConnection& conn : m_snapshot.bioState.allConnections()) {
         // For now, check if connection type is unsupported
         // BiopolymerConnection has no isSupported field, so we check the type
-        const BiopolymerResidue* fromResidue = m_state.residue(conn.fromResidueId);
-        const BiopolymerResidue* toResidue = m_state.residue(conn.toResidueId);
+        const BiopolymerResidue* fromResidue = m_snapshot.bioState.residue(conn.fromResidueId);
+        const BiopolymerResidue* toResidue = m_snapshot.bioState.residue(conn.toResidueId);
         
         if (fromResidue && toResidue) {
             // Check if this is an unsupported connection type

@@ -1715,6 +1715,54 @@ static void test_textBoldItalic() {
     CHECK(!m.textAnnotationContent(9999, x, y, content, bold, italic), "textAnnotationContent fails for an unknown id");
 }
 
+static void test_richTextAnnotationFields() {
+    std::printf("--- Test: rich text annotation styling & sanitization ---\n");
+    EditableMolecule m;
+    TextAnnotation in;
+    in.x = 3.0; in.y = 4.0;
+    in.content = QStringLiteral("Aspirin\nC9H8O4");
+    in.bold = true; in.italic = false; in.underline = true;
+    in.fontFamily = QStringLiteral("Times New Roman");
+    in.fontSize = 14.0;
+    in.color = QStringLiteral("#C42B1C");
+    in.align = QStringLiteral("center");
+
+    TextId id = m.addTextAnnotation(in);
+    TextAnnotation out;
+    CHECK(m.textAnnotation(id, out), "rich textAnnotation lookup succeeds");
+    CHECK(out.content == in.content && out.bold && !out.italic && out.underline &&
+          out.fontFamily == QStringLiteral("Times New Roman") &&
+          out.fontSize == 14.0 &&
+          out.color == QStringLiteral("#C42B1C") &&
+          out.align == QStringLiteral("center"),
+          "all rich text annotation fields round-trip");
+
+    // 4-arg setTextAnnotation must preserve extended style fields
+    CHECK(m.setTextAnnotation(id, QStringLiteral("2-acetoxybenzoic acid"), false, true), "legacy setTextAnnotation succeeds");
+    CHECK(m.textAnnotation(id, out), "re-read after legacy update");
+    CHECK(out.content == QStringLiteral("2-acetoxybenzoic acid") && !out.bold && out.italic &&
+          out.underline && out.fontFamily == QStringLiteral("Times New Roman") &&
+          out.fontSize == 14.0 && out.color == QStringLiteral("#C42B1C") &&
+          out.align == QStringLiteral("center"),
+          "legacy setTextAnnotation preserves underline, fontFamily, fontSize, color, align");
+
+    // scaleExtensionGeometry scales coordinates while preserving styles
+    m.scaleExtensionGeometry(2.0, 0.0, 0.0);
+    CHECK(m.textAnnotation(id, out) && out.x == 6.0 && out.y == 8.0 &&
+          out.fontSize == 14.0 && out.fontFamily == QStringLiteral("Times New Roman"),
+          "scaleExtensionGeometry moves position without losing rich text style");
+
+    // Invalid fields sanitized
+    TextAnnotation bad;
+    bad.content = QStringLiteral("bad");
+    bad.fontSize = -5.0;
+    bad.color = QStringLiteral("not-a-color");
+    bad.align = QStringLiteral("justify");
+    TextId badId = m.addTextAnnotation(bad);
+    CHECK(m.textAnnotation(badId, out) && out.fontSize == 0.0 && out.color.isEmpty() && out.align == QStringLiteral("left"),
+          "invalid fontSize/color/align sanitized cleanly");
+}
+
 static void test_bracketStack() {
     std::printf("--- Test 30: bracket push/pop stack ---\n");
     EditableMolecule m;
@@ -2675,6 +2723,7 @@ int main() {
     test_stereoFlagsDocumentMutator();
     test_rgroupStorageAndFragmentIndex();
     test_textBoldItalic();
+    test_richTextAnnotationFields();
     test_bracketStack();
     test_loadFrom();
     test_submoleculeMolfile();

@@ -4,6 +4,7 @@
 #include "BiopolymerWorkspace.h"
 #include "BiopolymerImportSession.h"
 #include "BiopolymerExportSession.h"
+#include "BiopolymerVectorExport.h"
 #include <QThreadPool>
 #include <QtConcurrent/QtConcurrent>
 #include <QThread>
@@ -534,11 +535,52 @@ OperationId BiopolymerAsyncOperations::startImport(const QString& format,
     return id;
 }
 
-OperationId BiopolymerAsyncOperations::startExport(const QString& format, 
-                                                  const BiopolymerState& state) {
+OperationId BiopolymerAsyncOperations::startExport(const QString& format,
+                                                  BiopolymerExportSnapshot snapshot,
+                                                  const ExportOptions& options) {
     OperationId id = generateOperationId();
     
-    ExportTask* task = new ExportTask(id, m_workspace, format, state);
+    ExportTask* task = new ExportTask(id, m_workspace, format, std::move(snapshot), options);
+    
+    connect(task, &AsyncTask::started, this, [this, type = task->type()](OperationId id) {
+        emit operationStarted(id, type);
+    });
+    connect(task, static_cast<void (AsyncTask::*)(OperationId, int, const QString&)>(&AsyncTask::progress),
+            this, &BiopolymerAsyncOperations::operationProgress);
+    connect(task, &AsyncTask::stepChanged, this, &BiopolymerAsyncOperations::operationStepChanged);
+    connect(task, &AsyncTask::statusChanged, this, &BiopolymerAsyncOperations::onStatusChanged);
+    connect(task, &AsyncTask::finished, this, &BiopolymerAsyncOperations::onTaskFinished);
+    
+    addOperation(task);
+
+    ensureThreadPool();
+    (void)QtConcurrent::run(m_threadPool, [task]() {
+        struct DoneGuard {
+            AsyncTask* t;
+            ~DoneGuard() {
+                if (!t->hasDeferredWorkerDone()) {
+                    t->markWorkerDone();
+                }
+            }
+        } guard{task};
+        task->execute();
+    });
+    
+    return id;
+}
+
+OperationId BiopolymerAsyncOperations::startExport(const QString& format, 
+                                                  const BiopolymerState& state) {
+    return startExport(format, BiopolymerExportSnapshot::capture(state));
+}
+
+OperationId BiopolymerAsyncOperations::startVectorExport(
+    const QString& format, BiopolymerExportSnapshot snapshot,
+    const QMap<QString, QVariant>& options) {
+    
+    OperationId id = generateOperationId();
+    
+    VectorExportTask* task = new VectorExportTask(id, m_workspace, format, std::move(snapshot), options);
     
     connect(task, &AsyncTask::started, this, [this, type = task->type()](OperationId id) {
         emit operationStarted(id, type);
@@ -570,36 +612,7 @@ OperationId BiopolymerAsyncOperations::startExport(const QString& format,
 OperationId BiopolymerAsyncOperations::startVectorExport(
     const QString& format, const BiopolymerState& state,
     const QMap<QString, QVariant>& options) {
-    
-    OperationId id = generateOperationId();
-    
-    VectorExportTask* task = new VectorExportTask(id, m_workspace, format, state, options);
-    
-    connect(task, &AsyncTask::started, this, [this, type = task->type()](OperationId id) {
-        emit operationStarted(id, type);
-    });
-    connect(task, static_cast<void (AsyncTask::*)(OperationId, int, const QString&)>(&AsyncTask::progress),
-            this, &BiopolymerAsyncOperations::operationProgress);
-    connect(task, &AsyncTask::stepChanged, this, &BiopolymerAsyncOperations::operationStepChanged);
-    connect(task, &AsyncTask::statusChanged, this, &BiopolymerAsyncOperations::onStatusChanged);
-    connect(task, &AsyncTask::finished, this, &BiopolymerAsyncOperations::onTaskFinished);
-    
-    addOperation(task);
-
-    ensureThreadPool();
-    (void)QtConcurrent::run(m_threadPool, [task]() {
-        struct DoneGuard {
-            AsyncTask* t;
-            ~DoneGuard() {
-                if (!t->hasDeferredWorkerDone()) {
-                    t->markWorkerDone();
-                }
-            }
-        } guard{task};
-        task->execute();
-    });
-    
-    return id;
+    return startVectorExport(format, BiopolymerExportSnapshot::capture(state), options);
 }
 
 OperationId BiopolymerAsyncOperations::startValidation(const BiopolymerState& state) {
@@ -950,30 +963,31 @@ void ImportTask::execute() {
 // ========== ExportTask ==========
 
 ExportTask::ExportTask(OperationId id, const BiopolymerWorkspace& workspace,
-                       const QString& format, const BiopolymerState& state,
+                       const QString& format, BiopolymerExportSnapshot snapshot,
+                       const ExportOptions& options,
                        QObject* parent)
     : AsyncTask(id, AsyncOperationType::ExportSequence, workspace, parent),
       m_format(format),
-      m_state(state) {
+      m_snapshot(std::move(snapshot)),
+      m_options(options) {
 }
 
 void ExportTask::execute() {
     if (!markRunning()) return;
     
     try {
-        // Create export session
-        BiopolymerExportSession exportSession(m_state, workspace());
+        // Snapshot-isolated export: never dereferences live workspace/DocumentState
+        BiopolymerExportSession exportSession(m_snapshot);
         
-        // Set progress
         updateStep(1, 2, "Preparing export");
+        if (shouldStop()) return;
         
-        // Determine export format
         ExportFormat fmt = exportFormatFromString(m_format);
-        
-        // Generate export
-        ExportResult result = exportSession.generateExport(fmt);
+        ExportResult result = exportSession.generateExport(fmt, m_options);
+        if (shouldStop()) return;
         
         updateStep(2, 2, "Finalizing");
+        if (shouldStop()) return;
         
         if (result.isSuccess()) {
             reportSuccess(result.outputText);
@@ -982,21 +996,21 @@ void ExportTask::execute() {
         }
         
     } catch (const std::exception& e) {
-        reportError(QString("Export failed: %1").arg(e.what()));
+        if (!shouldStop()) reportError(QString("Export failed: %1").arg(e.what()));
     } catch (...) {
-        reportError("Export failed: Unknown error");
+        if (!shouldStop()) reportError("Export failed: Unknown error");
     }
 }
 
 // ========== VectorExportTask ==========
 
 VectorExportTask::VectorExportTask(OperationId id, const BiopolymerWorkspace& workspace,
-                                   const QString& format, const BiopolymerState& state,
+                                   const QString& format, BiopolymerExportSnapshot snapshot,
                                    const QMap<QString, QVariant>& options,
                                    QObject* parent)
     : AsyncTask(id, AsyncOperationType::ExportVector, workspace, parent),
       m_format(format),
-      m_state(state),
+      m_snapshot(std::move(snapshot)),
       m_options(options) {
 }
 
@@ -1004,49 +1018,37 @@ void VectorExportTask::execute() {
     if (!markRunning()) return;
     
     try {
-        // Note: This is a placeholder implementation
-        // In a real implementation, this would use BiopolymerVectorExport
-        
-        updateStep(1, 3, "Processing residues");
-        
-        // Simulate processing
-        for (int chainId : m_state.chainIds()) {
-            if (shouldStop()) {
-                return;
-            }
-            
-            const BiopolymerChain* chain = m_state.chain(chainId);
-            if (!chain) continue;
-            for (int residueId : chain->residueIds) {
-                if (shouldStop()) {
-                    return;
-                }
-                
-                const BiopolymerResidue* residue = m_state.residue(residueId);
-                Q_UNUSED(residue);
-            }
-        }
-        
+        updateStep(1, 3, "Preparing snapshot");
+        if (shouldStop()) return;
+
+        VectorExportOptions opts = VectorExportOptions::fromJson(m_options);
+        opts.format = vectorExportFormatFromString(m_format);
+
+        BiopolymerVectorExport exporter(m_snapshot.bioState);
+        exporter.initialize(m_snapshot.documentId, m_snapshot.documentRevision, m_snapshot.documentName);
+
         updateStep(2, 3, "Generating vector graphics");
-        
-        // Simulate vector generation
-        sleepWithCancellation(100);
-        
+        if (shouldStop()) return;
+
+        const VectorExportResult result = exporter.generateExport(opts.format, opts);
+        if (shouldStop()) return;
+
         updateStep(3, 3, "Finalizing");
-        
-        // Generate a simple SVG as result
-        QString svg = QString("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
-                             "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"800\" height=\"600\">\n"
-                             "  <rect x=\"50\" y=\"50\" width=\"700\" height=\"500\" fill=\"white\" stroke=\"black\"/>\n"
-                             "  <text x=\"400\" y=\"300\" text-anchor=\"middle\">Vector Export Placeholder</text>\n"
-                             "</svg>");
-        
-        reportSuccess(svg);
-        
+        if (shouldStop()) return;
+
+        if (result.isSuccess()) {
+            if (opts.format == VectorExportFormat::Pdf) {
+                reportSuccess(QString::fromLatin1(result.toByteArray().toBase64()));
+            } else {
+                reportSuccess(result.outputData);
+            }
+        } else {
+            reportError(result.errorMessage);
+        }
     } catch (const std::exception& e) {
-        reportError(QString("Vector export failed: %1").arg(e.what()));
+        if (!shouldStop()) reportError(QString("Vector export failed: %1").arg(e.what()));
     } catch (...) {
-        reportError("Vector export failed: Unknown error");
+        if (!shouldStop()) reportError("Vector export failed: Unknown error");
     }
 }
 
@@ -1055,35 +1057,27 @@ void VectorExportTask::execute() {
 ValidationTask::ValidationTask(OperationId id, const BiopolymerWorkspace& workspace,
                                const BiopolymerState& state, QObject* parent)
     : AsyncTask(id, AsyncOperationType::ValidateStructure, workspace, parent),
-      m_state(state) {
+      m_snapshot(BiopolymerExportSnapshot::capture(state)) {
 }
 
 void ValidationTask::execute() {
     if (!markRunning()) return;
     
     try {
-        // Validate the state
+        const BiopolymerState& state = m_snapshot.bioState;
         updateStep(1, 3, "Checking chain connectivity");
         
         bool allValid = true;
         QStringList errors;
         
-        // Check each chain
-        for (int chainId : m_state.chainIds()) {
-            if (shouldStop()) {
-                return;
-            }
-            
-            const BiopolymerChain* chain = m_state.chain(chainId);
+        for (int chainId : state.chainIds()) {
+            if (shouldStop()) return;
+            const BiopolymerChain* chain = state.chain(chainId);
             if (!chain) continue;
             
-            // Check residues
             for (int residueId : chain->residueIds) {
-                if (shouldStop()) {
-                    return;
-                }
-                
-                const BiopolymerResidue* residue = m_state.residue(residueId);
+                if (shouldStop()) return;
+                const BiopolymerResidue* residue = state.residue(residueId);
                 if (residue && !residue->isValid) {
                     allValid = false;
                     errors << QString("Invalid residue %1 in chain %2").arg(residueId).arg(chainId);
@@ -1093,20 +1087,17 @@ void ValidationTask::execute() {
         
         updateStep(2, 3, "Checking connections");
         
-        // Check connections
-        for (const BiopolymerConnection& conn : m_state.allConnections()) {
-            if (shouldStop()) {
-                return;
-            }
-            
-            if (m_state.residue(conn.fromResidueId) == nullptr || 
-                m_state.residue(conn.toResidueId) == nullptr) {
+        for (const BiopolymerConnection& conn : state.allConnections()) {
+            if (shouldStop()) return;
+            if (state.residue(conn.fromResidueId) == nullptr || 
+                state.residue(conn.toResidueId) == nullptr) {
                 allValid = false;
                 errors << QString("Invalid connection %1: missing residue").arg(conn.id);
             }
         }
         
         updateStep(3, 3, "Finalizing validation");
+        if (shouldStop()) return;
         
         QString result;
         if (allValid) {
@@ -1121,9 +1112,9 @@ void ValidationTask::execute() {
         reportSuccess(result);
         
     } catch (const std::exception& e) {
-        reportError(QString("Validation failed: %1").arg(e.what()));
+        if (!shouldStop()) reportError(QString("Validation failed: %1").arg(e.what()));
     } catch (...) {
-        reportError("Validation failed: Unknown error");
+        if (!shouldStop()) reportError("Validation failed: Unknown error");
     }
 }
 

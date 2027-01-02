@@ -10,7 +10,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 # development stays as fast as possible -- -O2 on a file the size of IupacNamer.cpp would
 # add real seconds to every single-file rebuild for no benefit to a test binary.
 
-find_package(Qt6 6.8 REQUIRED COMPONENTS Core Gui Qml Quick QuickControls2 Concurrent Svg SvgWidgets Test)
+find_package(Qt6 6.8 REQUIRED COMPONENTS Core Gui Qml Quick QuickControls2 Concurrent Svg SvgWidgets Network Test)
 qt_standard_project_setup(REQUIRES 6.8)
 qt_policy(SET QTP0004 OLD)
 
@@ -297,7 +297,7 @@ set(IUPAC_NAMING_SOURCES
 set_source_files_properties(Theme.qml PROPERTIES QT_QML_SINGLETON_TYPE TRUE)
 set_source_files_properties(StyleSheets.qml PROPERTIES QT_QML_SINGLETON_TYPE TRUE)
 
-qt_add_executable(sketch src/app/main.cpp src/app/IndigoService.h src/app/IndigoServiceInternal.h src/app/IndigoService.cpp src/app/IndigoServiceAnalysis.cpp src/app/IndigoServiceBatch.cpp src/app/IndigoServiceScaffold.cpp src/app/IndigoServiceBio.cpp src/app/ImagoService.h src/app/ImagoService.cpp src/v8_process.h src/v8_process.cpp src/app/FileIO.h src/app/PlacementEngines.h src/app/PlacementEngines.cpp src/app/PlacementPreviewManager.h src/app/PlacementPreviewManager.cpp src/app/AppController.h src/app/AppController.cpp src/app/DocumentManager.h src/app/DocumentManager.cpp src/app/molecule/SettingsService.h src/app/molecule/SettingsService.cpp src/app/render/ExportManager.h src/app/render/ExportManager.cpp src/app/ms/SpectrumPlotItem.h src/app/ms/SpectrumPlotItem.cpp src/app/ms/SpectrumPlotInteraction.cpp src/app/ms/MSFacade.h src/app/ms/MSFacade.cpp)
+qt_add_executable(sketch src/app/main.cpp src/app/IndigoService.h src/app/IndigoServiceInternal.h src/app/IndigoService.cpp src/app/IndigoServiceAnalysis.cpp src/app/IndigoServiceBatch.cpp src/app/IndigoServiceScaffold.cpp src/app/IndigoServiceBio.cpp src/app/NameToStructure.h src/app/NameToStructure.cpp src/app/ImagoService.h src/app/ImagoService.cpp src/v8_process.h src/v8_process.cpp src/app/FileIO.h src/app/PlacementEngines.h src/app/PlacementEngines.cpp src/app/PlacementPreviewManager.h src/app/PlacementPreviewManager.cpp src/app/AppController.h src/app/AppController.cpp src/app/DocumentManager.h src/app/DocumentManager.cpp src/app/molecule/SettingsService.h src/app/molecule/SettingsService.cpp src/app/render/ExportManager.h src/app/render/ExportManager.cpp src/app/ms/SpectrumPlotItem.h src/app/ms/SpectrumPlotItem.cpp src/app/ms/SpectrumPlotInteraction.cpp src/app/ms/MSFacade.h src/app/ms/MSFacade.cpp)
 if (WIN32)
     target_sources(sketch PRIVATE src/app/app_icon.rc)
 endif()
@@ -340,6 +340,7 @@ qt_add_qml_module(sketch
         MainWindow.qml
         AppMenus.qml
         MainToolbar.qml
+        RibbonBar.qml
         dialogs/FileDialogs.qml
         dialogs/TaskDialogs.qml
         dialogs/MessageDialogs.qml
@@ -356,15 +357,17 @@ qt_add_qml_module(sketch
         StyleSheets.qml
         PeriodicTablePopup.qml
         BiopolymerDialog.qml
-        BiopolymerSequenceView.qml
+        BiopolymerWorkspacePane.qml
         AtomPropertiesDialog.qml
         RGroupPanel.qml
         MSPanel.qml
+        StoichiometryPanel.qml
         SdfRecordPicker.qml
         SubstructureSearchPopup.qml
 
         components/FocusRing.qml
         components/IconCell.qml
+        components/RibbonButton.qml
         components/FlyoutToolButton.qml
         components/ThumbnailGridItem.qml
         components/StatusPlaceholder.qml
@@ -376,12 +379,18 @@ qt_add_qml_module(sketch
         components/MenuItemRow.qml
         components/TaskDialog.qml
         components/PreviewCanvas.qml
+        components/InlineTextEditor.qml
+        components/TextFormatBar.qml
+        components/BiopolymerImportExportDrawer.qml
 
         js/Selection.js
         js/ToolLabels.js
         js/PageSizes.js
         js/RecentFiles.js
         js/ThumbnailPainter.js
+        js/Stoichiometry.js
+        js/TextFormatting.js
+        js/BiopolymerUi.js
     RESOURCES
         fonts/materialdesignicons-webfont.ttf
         icons/app_icon.png
@@ -456,9 +465,19 @@ qt_add_qml_module(sketch
         icons/salts-solvents.svg
         icons/add-image.svg
         icons/search.svg
+        icons/align.svg
+        icons/distribute.svg
+        icons/iupac-name.svg
+        icons/name-to-structure.svg
+        icons/tautomers.svg
+        icons/invert-stereo.svg
+        icons/stereo-group.svg
+        icons/stereoisomers.svg
+        icons/check-balance.svg
+        icons/stoichiometry-table.svg
 )
 
-target_link_libraries(sketch PRIVATE Qt6::Core Qt6::Gui Qt6::Qml Qt6::Quick Qt6::QuickControls2 Qt6::Concurrent Qt6::Svg Qt6::SvgWidgets molecule_model iupac_naming ms_engine
+target_link_libraries(sketch PRIVATE Qt6::Core Qt6::Gui Qt6::Qml Qt6::Quick Qt6::QuickControls2 Qt6::Concurrent Qt6::Svg Qt6::SvgWidgets Qt6::Network molecule_model iupac_naming ms_engine
 )
 
 # Shipped-binary runtime perf: -O2, scoped to only this target (test executables stay
@@ -703,6 +722,12 @@ add_library(molecule_model STATIC
     src/app/molecule/EditCommand.h
     src/app/molecule/EditableMolecule.h
     src/app/molecule/EditableMolecule.cpp
+    src/app/molecule/StructureScope.h
+    src/app/molecule/StructureScope.cpp
+    src/app/molecule/ReactionAnalysis.h
+    src/app/molecule/ReactionAnalysisInternal.h
+    src/app/molecule/ReactionAnalysis.cpp
+    src/app/molecule/ReactionAnalysisFormat.cpp
     src/app/molecule/DocumentState.h
     src/app/molecule/DocumentState.cpp
     src/app/molecule/TemplateLibrary.h
@@ -714,8 +739,6 @@ add_library(molecule_model STATIC
     src/app/molecule/SdfBatch.cpp
     src/app/molecule/ClipboardPreview.h
     src/app/molecule/ClipboardPreview.cpp
-    src/app/molecule/BiopolymerSequenceView.h
-    src/app/molecule/BiopolymerSequenceView.cpp
     src/app/molecule/DrawingStyle.h
     src/app/molecule/DrawingStyle.cpp
     src/app/molecule/PageSettings.h
@@ -725,7 +748,9 @@ add_library(molecule_model STATIC
     src/app/molecule/BiopolymerEditCommands.h
     src/app/molecule/BiopolymerEditCommands.cpp
     src/app/molecule/BiopolymerEditCommandWrapper.h
+    src/app/molecule/BiopolymerEditInternal.h
     src/app/molecule/BiopolymerEditCommandWrapper.cpp
+    src/app/molecule/BiopolymerStateMutatorOps.cpp
     src/app/molecule/BiopolymerImportSession.h
     src/app/molecule/BiopolymerImportSession.cpp
     src/app/molecule/BiopolymerImportCommands.h
@@ -799,6 +824,11 @@ qt_add_executable(editable_molecule_test tests/editable_molecule_test.cpp)
 target_link_libraries(editable_molecule_test PRIVATE molecule_model)
 target_compile_definitions(editable_molecule_test PRIVATE SKETCH_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
 add_test(NAME editable_molecule_test COMMAND editable_molecule_test)
+
+qt_add_executable(structure_scope_test tests/structure_scope_test.cpp)
+target_link_libraries(structure_scope_test PRIVATE molecule_model)
+target_compile_definitions(structure_scope_test PRIVATE SKETCH_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
+add_test(NAME structure_scope_test COMMAND structure_scope_test)
 
 qt_add_executable(placement_engines_test tests/placement_engines_test.cpp src/app/PlacementEngines.h src/app/PlacementEngines.cpp)
 target_include_directories(placement_engines_test PRIVATE
@@ -877,14 +907,35 @@ target_link_libraries(clipboard_preview_test PRIVATE molecule_model)
 target_compile_definitions(clipboard_preview_test PRIVATE SKETCH_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
 add_test(NAME clipboard_preview_test COMMAND clipboard_preview_test)
 
-qt_add_executable(biopolymer_sequence_view_test tests/biopolymer_sequence_view_test.cpp)
-target_link_libraries(biopolymer_sequence_view_test PRIVATE molecule_model)
-add_test(NAME biopolymer_sequence_view_test COMMAND biopolymer_sequence_view_test)
-
 qt_add_executable(biopolymer_state_test tests/biopolymer_state_test.cpp)
 target_include_directories(biopolymer_state_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/app/molecule)
 target_link_libraries(biopolymer_state_test PRIVATE Qt6::Core Qt6::Gui Qt6::Test molecule_model)
 add_test(NAME biopolymer_state_test COMMAND biopolymer_state_test)
+
+qt_add_executable(biopolymer_adapter_test tests/biopolymer_adapter_test.cpp)
+target_include_directories(biopolymer_adapter_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/app/molecule)
+target_link_libraries(biopolymer_adapter_test PRIVATE Qt6::Core Qt6::Gui Qt6::Test molecule_model)
+add_test(NAME biopolymer_adapter_test COMMAND biopolymer_adapter_test)
+
+qt_add_executable(biopolymer_import_test tests/biopolymer_import_test.cpp tests/biopolymer_import_tab_test_part.cpp)
+target_include_directories(biopolymer_import_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/app/molecule)
+target_link_libraries(biopolymer_import_test PRIVATE Qt6::Core Qt6::Gui molecule_model)
+add_test(NAME biopolymer_import_test COMMAND biopolymer_import_test)
+
+qt_add_executable(biopolymer_transaction_test tests/biopolymer_transaction_test.cpp)
+target_include_directories(biopolymer_transaction_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/app/molecule)
+target_link_libraries(biopolymer_transaction_test PRIVATE Qt6::Core Qt6::Gui molecule_model)
+add_test(NAME biopolymer_transaction_test COMMAND biopolymer_transaction_test)
+
+qt_add_executable(biopolymer_workspace_test tests/biopolymer_workspace_test.cpp)
+target_include_directories(biopolymer_workspace_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/app/molecule)
+target_link_libraries(biopolymer_workspace_test PRIVATE Qt6::Core Qt6::Gui Qt6::Test molecule_model)
+add_test(NAME biopolymer_workspace_test COMMAND biopolymer_workspace_test)
+
+qt_add_executable(biopolymer_export_test tests/biopolymer_export_test.cpp)
+target_include_directories(biopolymer_export_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/app/molecule)
+target_link_libraries(biopolymer_export_test PRIVATE Qt6::Core Qt6::Gui Qt6::Svg Qt6::Test molecule_model)
+add_test(NAME biopolymer_export_test COMMAND biopolymer_export_test)
 
 qt_add_executable(imago_service_test tests/imago_service_test.cpp src/app/ImagoService.h src/app/ImagoService.cpp)
 target_compile_definitions(imago_service_test PRIVATE QTSKETCH_HAS_IMAGO=${QTSKETCH_HAS_IMAGO})
@@ -907,7 +958,7 @@ target_include_directories(imago_service_stub_test PRIVATE
 target_link_libraries(imago_service_stub_test PRIVATE Qt6::Core Qt6::Gui Qt6::Qml Qt6::Concurrent ${INDIGO_LIB})
 add_test(NAME imago_service_stub_test COMMAND imago_service_stub_test)
 
-qt_add_executable(indigo_service_test tests/indigo_service_test.cpp src/app/IndigoService.h src/app/IndigoServiceInternal.h src/app/IndigoService.cpp src/app/IndigoServiceAnalysis.cpp src/app/IndigoServiceBatch.cpp src/app/IndigoServiceScaffold.cpp src/app/IndigoServiceBio.cpp)
+qt_add_executable(indigo_service_test tests/indigo_service_test.cpp tests/indigo_service_tier1_test_part.cpp src/app/IndigoService.h src/app/IndigoServiceInternal.h src/app/IndigoService.cpp src/app/IndigoServiceAnalysis.cpp src/app/IndigoServiceBatch.cpp src/app/IndigoServiceScaffold.cpp src/app/IndigoServiceBio.cpp src/app/NameToStructure.h src/app/NameToStructure.cpp)
 target_include_directories(indigo_service_test PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src
     ${CMAKE_CURRENT_SOURCE_DIR}/src/app
@@ -916,7 +967,7 @@ target_include_directories(indigo_service_test PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/indigo/api/c/indigo-inchi
     ${CMAKE_CURRENT_SOURCE_DIR}/indigo/api/c/indigo-renderer
 )
-target_link_libraries(indigo_service_test PRIVATE Qt6::Core Qt6::Gui Qt6::Qml Qt6::Concurrent molecule_model iupac_naming
+target_link_libraries(indigo_service_test PRIVATE Qt6::Core Qt6::Gui Qt6::Qml Qt6::Concurrent Qt6::Network molecule_model iupac_naming
     ${INDIGO_LIB} ${INDIGO_INCHI_LIB} ${INDIGO_RENDERER_LIB})
 add_test(NAME indigo_service_test COMMAND indigo_service_test WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 
